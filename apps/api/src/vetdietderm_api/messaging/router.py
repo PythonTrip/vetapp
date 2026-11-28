@@ -1,9 +1,9 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from loguru import logger
-from sqlalchemy import select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, with_expression
 
@@ -12,15 +12,21 @@ from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
 from vetdietderm_api.messaging.content import validate_staff_composition
-from vetdietderm_api.messaging.models import ClinicContact, ConversationMessage
+from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
+from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_conversation_count, unread_message_exists
 from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages
 from vetdietderm_api.messaging.schemas import (
     ContactClientUpdate,
     ContactLinkEventRead,
     ContactRead,
     ContactUpdate,
+    ConversationMessagePage,
     ConversationMessageRead,
+    ConversationReadMark,
+    InboxConversationRead,
+    InboxUnreadCount,
     MessagePatientUpdate,
+    PatientConversationLink,
 )
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.owners.schemas import ClinicBotStatus
@@ -31,6 +37,7 @@ from vetdietderm_api.patients.schemas import ClientCreate
 router = APIRouter()
 contacts = APIRouter(prefix="/contacts", tags=["contacts"])
 messages = APIRouter(prefix="/messages", tags=["messages"])
+inbox = APIRouter(prefix="/inbox", tags=["inbox"])
 DatabaseSession = Annotated[Session, Depends(get_session)]
 
 
@@ -76,6 +83,27 @@ def get_contact(contact_id: UUID, request: Request, db: DatabaseSession) -> Cont
     return contact_read(*get_clinic_contact(contact_id, UUID(str(request.state.tenant_id)), db))
 
 
+@contacts.post("/{contact_id}/read")
+def mark_contact_read(
+    contact_id: UUID, body: ConversationReadMark, request: Request, db: DatabaseSession,
+) -> None:
+    clinic_id = UUID(str(request.state.tenant_id))
+    user_id = UUID(str(request.state.user["user_id"]))
+    through = body.through_message_uuid
+    _, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db, for_update=through is None)
+    messages = clinic_messages(clinic_id).where(ConversationMessage.conversation_uuid == conversation_uuid)
+    message = None
+    if through is None:
+        if db.scalar(select(messages.exists())):
+            raise HTTPException(404, "Запись не найдена")
+    else:
+        message = db.scalar(messages.where(ConversationMessage.uuid == through))
+        if message is None:
+            raise HTTPException(404, "Запись не найдена")
+    advance_read_cursor(db, clinic_id, user_id, conversation_uuid, message)
+    db.commit()
+
+
 def messages_with_patient(clinic_id: UUID):
     return (
         clinic_messages(clinic_id)
@@ -86,6 +114,43 @@ def messages_with_patient(clinic_id: UUID):
             & (Patient.tenant_id == ClinicContact.clinic_id),
         )
         .options(with_expression(ConversationMessage.patient_current, Patient.uuid.is_not(None)))
+    )
+
+
+@contacts.get("/{contact_id}/messages/page")
+def get_contact_message_page(
+    contact_id: UUID,
+    request: Request,
+    db: DatabaseSession,
+    before: Annotated[UUID | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 50,
+) -> ConversationMessagePage:
+    clinic_id = UUID(str(request.state.tenant_id))
+    _, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db)
+    statement = messages_with_patient(clinic_id).where(
+        ConversationMessage.conversation_uuid == conversation_uuid,
+    )
+    if before is not None:
+        cursor = db.scalar(statement.where(ConversationMessage.uuid == before))
+        if cursor is None:
+            raise HTTPException(404, "Запись не найдена")
+        statement = statement.where(or_(
+            ConversationMessage.occurred_at < cursor.occurred_at,
+            and_(
+                ConversationMessage.occurred_at == cursor.occurred_at,
+                ConversationMessage.uuid < cursor.uuid,
+            ),
+        ))
+    loaded = list(db.scalars(
+        statement.order_by(
+            ConversationMessage.occurred_at.desc(), ConversationMessage.uuid.desc(),
+        ).limit(limit + 1)
+    ))
+    has_earlier = len(loaded) > limit
+    selected = list(reversed(loaded[:limit]))
+    return ConversationMessagePage(
+        messages=[ConversationMessageRead.model_validate(message) for message in selected],
+        has_earlier=has_earlier,
     )
 
 
@@ -115,6 +180,8 @@ def send_contact_message(
     file: Annotated[list[UploadFile] | None, File(max_length=1)] = None,
 ) -> ConversationMessageRead:
     clinic_id = UUID(str(request.state.tenant_id))
+    user = request.state.user
+    user_id = UUID(str(user["user_id"]))
     # Serialize identical sends through file storage and let replays find the row
     # even if its bot has since been disconnected or replaced.
     contact, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db, for_update=True)
@@ -123,6 +190,9 @@ def send_contact_message(
         ConversationMessage.idempotency_key == idempotency_key,
     ))
     if existing is not None:
+        if existing.author_user_id == user_id:
+            advance_read_cursor(db, clinic_id, user_id, conversation_uuid, existing)
+            db.commit()
         response.status_code = 200
         return ConversationMessageRead.model_validate(existing)
 
@@ -140,7 +210,6 @@ def send_contact_message(
     if not db.scalar(select(has_inbound)):
         raise HTTPException(422, "Контакт ещё не писал текущему боту клиники")
 
-    user = request.state.user
     display_name = user.get("display_name")
     message = ConversationMessage(
         clinic_id=clinic_id,
@@ -151,7 +220,7 @@ def send_contact_message(
         occurred_at=utc_now(),
         telegram_chat_id=contact.telegram_chat_id,
         body=body,
-        author_user_id=UUID(str(user["user_id"])),
+        author_user_id=user_id,
         author_label=display_name if isinstance(display_name, str) and display_name else user["email"],
         patient_current=False,
         delivery_status="queued",
@@ -169,6 +238,7 @@ def send_contact_message(
             message.attachment_byte_size = len(payload)
         db.add(message)
         db.flush()
+        advance_read_cursor(db, clinic_id, user_id, conversation_uuid, message)
         result = ConversationMessageRead.model_validate(message)
         committing_message_id = result.uuid
         db.commit()
@@ -335,5 +405,184 @@ def get_contact_link_events(contact_id: UUID, request: Request, db: DatabaseSess
     return [ContactLinkEventRead.model_validate(event) for event in list_link_events(db, clinic_id, contact_id)]
 
 
+def conversation_preview(
+    body: str | None,
+    *,
+    has_attachment: bool,
+    content_type: str | None,
+    unsupported_attachment: bool,
+) -> str:
+    collapsed = (body or "").replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
+    if collapsed.strip():
+        return collapsed
+    media_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if has_attachment and media_type.startswith("image/"):
+        return "Изображение"
+    if has_attachment and media_type == "application/pdf":
+        return "PDF"
+    if not has_attachment and unsupported_attachment:
+        return "Файл не сохранён"
+    return "Сообщение без текста"
+
+
+def _latest_message_rows(clinic_id: UUID):
+    ranked = (
+        select(
+            ConversationMessage.conversation_uuid.label("conversation_uuid"),
+            ConversationMessage.occurred_at.label("occurred_at"),
+            ConversationMessage.uuid.label("message_uuid"),
+            ConversationMessage.body.label("body"),
+            ConversationMessage.attachment_storage_key.label("attachment_storage_key"),
+            ConversationMessage.attachment_content_type.label("attachment_content_type"),
+            ConversationMessage.unsupported_attachment.label("unsupported_attachment"),
+            func.row_number().over(
+                partition_by=ConversationMessage.conversation_uuid,
+                order_by=(ConversationMessage.occurred_at.desc(), ConversationMessage.uuid.desc()),
+            ).label("rank"),
+        )
+        .where(ConversationMessage.clinic_id == clinic_id)
+        .subquery()
+    )
+    return (
+        select(
+            ranked.c.conversation_uuid,
+            ranked.c.occurred_at,
+            ranked.c.message_uuid,
+            ranked.c.body,
+            ranked.c.attachment_storage_key,
+            ranked.c.attachment_content_type,
+            ranked.c.unsupported_attachment,
+        )
+        .where(ranked.c.rank == 1)
+        .subquery()
+    )
+
+
+def _patient_names(db: Session, clinic_id: UUID, client_ids: set[UUID]) -> dict[UUID, list[str]]:
+    if not client_ids:
+        return {}
+    names: dict[UUID, list[str]] = {}
+    rows = db.execute(
+        select(Patient.client_uuid, Patient.name)
+        .where(Patient.tenant_id == clinic_id, Patient.client_uuid.in_(client_ids))
+        .order_by(Patient.name, Patient.uuid)
+    )
+    for client_uuid, name in rows:
+        names.setdefault(client_uuid, []).append(name)
+    return names
+
+
+@inbox.get("/conversations")
+def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[InboxConversationRead]:
+    clinic_id = UUID(str(request.state.tenant_id))
+    user_id = UUID(str(request.state.user["user_id"]))
+    latest = _latest_message_rows(clinic_id)
+    rows = db.execute(
+        select(
+            ClinicConversation,
+            ClinicContact,
+            Client.name,
+            latest.c.occurred_at,
+            latest.c.body,
+            latest.c.attachment_storage_key,
+            latest.c.attachment_content_type,
+            latest.c.unsupported_attachment,
+        )
+        .join(
+            ClinicContact,
+            (ClinicContact.uuid == ClinicConversation.contact_uuid) & (ClinicContact.clinic_id == clinic_id),
+        )
+        .outerjoin(Client, (Client.uuid == ClinicContact.client_uuid) & (Client.tenant_id == clinic_id))
+        .outerjoin(latest, latest.c.conversation_uuid == ClinicConversation.uuid)
+        .where(ClinicConversation.clinic_id == clinic_id)
+        .order_by(
+            latest.c.occurred_at.desc().nulls_last(),
+            latest.c.message_uuid.desc().nulls_last(),
+            ClinicConversation.created_at.desc(),
+            ClinicConversation.uuid.desc(),
+        )
+    ).all()
+    names = _patient_names(db, clinic_id, {contact.client_uuid for _, contact, *_ in rows if contact.client_uuid})
+    listed: list[InboxConversationRead] = []
+    for conversation, contact, client_name, occurred_at, body, storage_key, content_type, unsupported in rows:
+        listed.append(InboxConversationRead(
+            contact_uuid=contact.uuid,
+            conversation_uuid=conversation.uuid,
+            local_name=contact.local_name,
+            profile_name=contact.profile_name,
+            username=contact.username,
+            client_uuid=contact.client_uuid,
+            client_name=client_name,
+            patient_names=names.get(contact.client_uuid, []) if contact.client_uuid else [],
+            latest_at=occurred_at,
+            preview=None if occurred_at is None else conversation_preview(
+                body,
+                has_attachment=storage_key is not None,
+                content_type=content_type,
+                unsupported_attachment=bool(unsupported),
+            ),
+            unread=unread_message_exists(db, clinic_id, user_id, conversation.uuid),
+        ))
+    return listed
+
+
+@inbox.get("/unread-count")
+def get_inbox_unread_count(request: Request, db: DatabaseSession) -> InboxUnreadCount:
+    clinic_id = UUID(str(request.state.tenant_id))
+    user_id = UUID(str(request.state.user["user_id"]))
+    return InboxUnreadCount(count=unread_conversation_count(db, clinic_id, user_id))
+
+
+patient_conversations = APIRouter(prefix="/patients", tags=["patients"])
+
+
+def _current_patient_tag(patient_id: UUID, clinic_id: UUID):
+    # Same current-client join as messages_with_patient: a historical tag stays false.
+    return (
+        select(ConversationMessage.uuid)
+        .join(
+            Patient,
+            and_(
+                Patient.uuid == ConversationMessage.patient_uuid,
+                Patient.uuid == patient_id,
+                Patient.client_uuid == ClinicContact.client_uuid,
+                Patient.tenant_id == ClinicContact.clinic_id,
+            ),
+        )
+        .where(
+            ConversationMessage.conversation_uuid == ClinicConversation.uuid,
+            ConversationMessage.clinic_id == clinic_id,
+        )
+        .exists()
+    )
+
+
+@patient_conversations.get("/{patient_id}/conversations")
+def list_patient_conversations(
+    patient_id: UUID, request: Request, db: DatabaseSession,
+) -> list[PatientConversationLink]:
+    clinic_id = UUID(str(request.state.tenant_id))
+    patient = db.scalar(select(Patient).where(Patient.uuid == patient_id, Patient.tenant_id == clinic_id))
+    if patient is None:
+        raise HTTPException(404, "Запись не найдена")
+    rows = db.execute(
+        clinic_contacts(clinic_id)
+        .where(ClinicContact.client_uuid == patient.client_uuid)
+        .add_columns(_current_patient_tag(patient.uuid, clinic_id).label("has_current_patient_tag"))
+        .order_by(ClinicContact.local_name, ClinicContact.uuid)
+    ).all()
+    return [
+        PatientConversationLink(
+            contact_uuid=contact.uuid,
+            conversation_uuid=conversation_uuid,
+            local_name=contact.local_name,
+            has_current_patient_tag=bool(tagged),
+        )
+        for contact, conversation_uuid, tagged in rows
+    ]
+
+
 router.include_router(contacts)
 router.include_router(messages)
+router.include_router(inbox)
+router.include_router(patient_conversations)

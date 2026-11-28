@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Calculator, CalendarDays, PawPrint, Users } from "lucide-react";
+import { Calculator, CalendarDays, MessageCircle, PawPrint, Users } from "lucide-react";
 
 export default function Home() {
   return (
@@ -17,16 +17,22 @@ export default function Home() {
             характер и не заменяют клиническое решение.
           </p>
         </div>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Link
             href="/patients"
             className="rounded-2xl border bg-card p-5 shadow-sm transition-colors hover:border-primary/40"
           >
             <Users className="mb-3 h-5 w-5 text-primary" />
             <h2 className="font-semibold">Пациенты</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Карточки, приёмы, галерея и коммуникации.
-            </p>
+            <p className="mt-1 text-sm text-muted-foreground">Карточки, приёмы и галерея.</p>
+          </Link>
+          <Link
+            href="/messages"
+            className="rounded-2xl border bg-card p-5 shadow-sm transition-colors hover:border-primary/40"
+          >
+            <MessageCircle className="mb-3 h-5 w-5 text-primary" />
+            <h2 className="font-semibold">Сообщения</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Связь с владельцами</p>
           </Link>
           <Link
             href="/schedule"

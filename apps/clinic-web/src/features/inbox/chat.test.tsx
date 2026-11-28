@@ -1,0 +1,818 @@
+import * as React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+import { ChatPanel } from "@/features/inbox/components/chat-panel";
+import { clearPendingSendKeys } from "@/features/inbox/components/composer";
+import { INBOX_REFRESH_MS, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
+import { InboxWorkspaceLayout } from "@/features/inbox/workspace";
+import { ApiConnectionError, ApiError } from "@/shared/api/client";
+
+const CONTACT = "11111111-1111-4111-8111-111111111111";
+const CLIENT = "33333333-3333-4333-8333-333333333333";
+const PATIENT = "44444444-4444-4444-8444-444444444444";
+const HISTORICAL = "55555555-5555-4555-8555-555555555555";
+
+const navigation = vi.hoisted(() => ({ params: new URLSearchParams() }));
+const auth = vi.hoisted(() => ({ role: "member" }));
+const state = vi.hoisted(() => ({
+  messages: [] as Record<string, unknown>[],
+  hasEarlier: false,
+  botStatus: "connected" as string | null,
+  clientUuid: "33333333-3333-4333-8333-333333333333" as string | null,
+  patients: [] as { uuid: string; name: string }[],
+  lastError: null as string | null,
+  botError: null as Error | null,
+  earlierPage: null as { messages: Record<string, unknown>[]; has_earlier: boolean } | null,
+}));
+const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
+const binaryApi = vi.hoisted(() => ({ apiUpload: vi.fn(), apiBlob: vi.fn(), apiRequest: vi.fn() }));
+
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => navigation.params,
+  usePathname: () => "/messages",
+}));
+vi.mock("@/features/authentication/auth-provider", () => ({
+  useAuth: () => ({ user: { organization: { org_role: auth.role } } }),
+}));
+vi.mock("@/shared/api/client", () => {
+  class ApiError extends Error {
+    constructor(message: string, readonly status: number) {
+      super(message);
+      this.name = "ApiError";
+    }
+  }
+  class ApiConnectionError extends Error {
+    constructor(message = "API unavailable") {
+      super(message);
+      this.name = "ApiConnectionError";
+    }
+  }
+  return {
+    api: clientApi,
+    apiUpload: binaryApi.apiUpload,
+    apiBlob: binaryApi.apiBlob,
+    apiRequest: binaryApi.apiRequest,
+    ApiError,
+    ApiConnectionError,
+  };
+});
+
+function message(partial: Record<string, unknown>): Record<string, unknown> {
+  return {
+    uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    direction: "inbound",
+    origin: "telegram",
+    occurred_at: "2026-11-28T09:00:00.000Z",
+    edited_at: null,
+    body: null,
+    unsupported_attachment: false,
+    attachment_content_type: null,
+    has_attachment: false,
+    author_label: null,
+    patient_uuid: null,
+    patient_current: false,
+    delivery_status: null,
+    delivery_error: null,
+    created_at: "2026-11-28T19:00:00.000Z",
+    ...partial,
+  };
+}
+
+function renderChat(withWorkspace = false) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Probe() {
+    const inbox = useInbox();
+    return (
+      <>
+        <span data-testid="pinned">{inbox.pinnedToLatest ? "yes" : "no"}</span>
+        <span data-testid="newest">{inbox.newestVisibleMessageId ?? ""}</span>
+        <span data-testid="draft">{inbox.drafts[CONTACT]?.text ?? ""}</span>
+        <span data-testid="contact">{inbox.contactId ?? ""}</span>
+        <button type="button" onClick={() => inbox.setContactId(CONTACT)}>Открыть</button>
+      </>
+    );
+  }
+  return render(
+    <QueryClientProvider client={client}>
+      <InboxProvider>
+        {withWorkspace ? <InboxWorkspaceLayout /> : <div className="flex h-96 min-h-0 flex-col">
+          <ChatPanel />
+        </div>}
+        <Probe />
+      </InboxProvider>
+    </QueryClientProvider>,
+  );
+}
+
+async function openChat(withWorkspace = false) {
+  renderChat(withWorkspace);
+  fireEvent.click(screen.getByRole("button", { name: "Открыть" }));
+  await waitFor(() => expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT));
+}
+
+beforeEach(() => {
+  navigation.params = new URLSearchParams();
+  auth.role = "member";
+  state.messages = [];
+  state.hasEarlier = false;
+  state.botStatus = "connected";
+  state.clientUuid = CLIENT;
+  state.patients = [];
+  state.lastError = null;
+  state.botError = null;
+  state.earlierPage = null;
+  clearPendingSendKeys();
+  clientApi.get.mockReset();
+  clientApi.post.mockReset();
+  clientApi.patch.mockReset();
+  binaryApi.apiUpload.mockReset();
+  binaryApi.apiBlob.mockReset();
+  binaryApi.apiRequest.mockReset();
+  Object.assign(HTMLElement.prototype, {
+    hasPointerCapture: () => false,
+    setPointerCapture: () => undefined,
+    releasePointerCapture: () => undefined,
+  });
+  clientApi.get.mockImplementation((url: string) => {
+    if (url.includes("/messages/page")) {
+      if (url.includes("before=") && state.earlierPage) return Promise.resolve(state.earlierPage);
+      return Promise.resolve({ messages: state.messages, has_earlier: state.hasEarlier });
+    }
+    if (url.startsWith("/clinic-bot")) {
+      if (state.botError) return Promise.reject(state.botError);
+      return Promise.resolve({ status: state.botStatus, last_error: state.lastError, webhook_secret: "whsec-hidden" });
+    }
+    if (url.startsWith("/patients")) return Promise.resolve(state.patients);
+    if (url.includes("/link-events")) return Promise.resolve([]);
+    if (url.startsWith("/clients/")) return Promise.resolve({ uuid: CLIENT, name: "Клиент Анны" });
+    if (url.startsWith("/contacts/")) {
+      return Promise.resolve({ uuid: CONTACT, client_uuid: state.clientUuid, local_name: "Анна" });
+    }
+    return Promise.resolve(null);
+  });
+});
+
+it("shows an empty thread until messages arrive", async () => {
+  await openChat();
+  expect(await screen.findByText("В переписке пока нет сообщений")).toBeInTheDocument();
+  expect(screen.getByText("Ответ в Telegram")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
+  expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
+});
+
+it("renders direction, line breaks, edits, owner history, and delivery without the raw error", async () => {
+  const inboundAt = "2026-11-20T10:30:00.000Z";
+  const outboundAt = "2026-11-28T08:15:00.000Z";
+  state.messages = [
+    message({
+      uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01",
+      occurred_at: "2026-11-20T10:30:00.000Z",
+      edited_at: inboundAt,
+      body: "строка\nещё",
+    }),
+    message({
+      uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02",
+      direction: "outbound",
+      origin: "owner_cabinet",
+      occurred_at: outboundAt,
+      author_label: "Доктор",
+      body: "из кабинета",
+      delivery_status: "queued",
+      delivery_error: "blocked by the user",
+    }),
+    message({
+      uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03",
+      direction: "outbound",
+      origin: "telegram",
+      occurred_at: "2026-11-28T08:16:00.000Z",
+      author_label: "Смена",
+      body: "в очереди",
+      delivery_status: "queued",
+    }),
+    message({
+      uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04",
+      direction: "outbound",
+      origin: "telegram",
+      occurred_at: "2026-11-28T08:17:00.000Z",
+      body: "ушло",
+      delivery_status: "sent",
+    }),
+    message({
+      uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa05",
+      direction: "outbound",
+      origin: "telegram",
+      occurred_at: "2026-11-28T08:18:00.000Z",
+      body: "блок",
+      delivery_status: "failed",
+      delivery_error: "Forbidden: bot was blocked by the user",
+    }),
+    message({
+      uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06",
+      direction: "outbound",
+      origin: "telegram",
+      occurred_at: "2026-11-28T08:19:00.000Z",
+      body: "отказ",
+      delivery_status: "failed",
+      delivery_error: "telegram 400",
+    }),
+    message({
+      uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
+      direction: "outbound",
+      origin: "telegram",
+      occurred_at: "2026-11-28T08:20:00.000Z",
+      body: "неясно",
+      delivery_status: "unconfirmed",
+      delivery_error: "timeout secret",
+    }),
+  ];
+  await openChat();
+  expect(await screen.findByText("Входящее")).toBeInTheDocument();
+  const broken = document.querySelector(".whitespace-pre-wrap");
+  expect(broken?.textContent).toBe("строка\nещё");
+  expect(screen.getByText("изменено")).toBeInTheDocument();
+  expect(screen.getAllByText("Исходящее").length).toBeGreaterThan(1);
+  expect(screen.getByText("Доктор")).toBeInTheDocument();
+  expect(screen.getByText("из кабинета")).toBeInTheDocument();
+  const cabinet = document.querySelector("[data-message-id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02']");
+  expect(cabinet?.textContent).not.toContain("Ожидает отправки");
+  expect(cabinet?.textContent).toContain(
+    new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" }).format(new Date(outboundAt)),
+  );
+  expect(screen.getByText("Ожидает отправки")).toBeInTheDocument();
+  expect(screen.getByText("Отправлено")).toBeInTheDocument();
+  expect(screen.getByText("Получатель заблокировал бота")).toBeInTheDocument();
+  expect(screen.getByText("Сообщение не принято")).toBeInTheDocument();
+  expect(screen.getAllByText("Не удалось отправить")).toHaveLength(2);
+  expect(screen.getByText("Отправка не подтверждена")).toBeInTheDocument();
+  expect(screen.getByText("Telegram мог принять сообщение. Отправить эту запись ещё раз нельзя.")).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("blocked by the user");
+  expect(document.body.textContent).not.toContain("telegram 400");
+  expect(document.body.textContent).not.toContain("timeout secret");
+  expect(document.body.textContent).not.toContain("whsec-hidden");
+  expect(screen.getAllByRole("button", { name: "Повторить отправку" })).toHaveLength(2);
+  const unconfirmed = document.querySelector("[data-message-id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07']");
+  expect(unconfirmed?.textContent).not.toContain("Повторить отправку");
+  expect(document.querySelector("[data-direction='inbound'] > div")?.className).toContain("me-auto");
+  expect(document.querySelector("[data-direction='outbound'] > div")?.className).toContain("ms-auto");
+  expect(await screen.findByTestId("newest")).toHaveTextContent("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07");
+  expect(screen.getByRole("heading", {
+    name: new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" }).format(new Date(inboundAt)),
+  })).toBeInTheDocument();
+  expect(screen.getByRole("heading", {
+    name: new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" }).format(new Date(outboundAt)),
+  })).toBeInTheDocument();
+});
+
+it("loads an older page without sending the draft or leaving the top message", async () => {
+  const topId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa10";
+  const olderId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa09";
+  state.hasEarlier = true;
+  state.messages = [
+    message({ uuid: topId, occurred_at: "2026-11-28T09:00:00.000Z", body: "старое" }),
+    message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa11", occurred_at: "2026-11-28T09:05:00.000Z", body: "новое" }),
+  ];
+  state.earlierPage = {
+    messages: [message({ uuid: olderId, occurred_at: "2026-11-28T08:00:00.000Z", body: "раньше" })],
+    has_earlier: false,
+  };
+  await openChat();
+  fireEvent.change(await screen.findByLabelText("Ответ в Telegram"), { target: { value: "черновик ранее" } });
+  const scroller = document.querySelector("[data-inbox-scroll='chat']");
+  if (!(scroller instanceof HTMLElement)) throw new Error("Missing chat scroll");
+  const originalRect = HTMLElement.prototype.getBoundingClientRect;
+  const box = (top: number, height: number) => ({
+    top, bottom: top + height, left: 0, right: 120, width: 120, height, x: 0, y: top, toJSON() { return {}; },
+  });
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.dataset.inboxScroll === "chat") return box(0, 200);
+    if (this.dataset.messageId === topId) {
+      const shifted = document.querySelector(`[data-message-id="${olderId}"]`) !== null;
+      return box(shifted ? 90 : 20, 30);
+    }
+    return box(0, 0);
+  };
+  try {
+    scroller.scrollTop = 40;
+    fireEvent.click(await screen.findByRole("button", { name: "Ранее" }));
+    expect(await screen.findByText("раньше")).toBeInTheDocument();
+    await waitFor(() => expect(clientApi.get).toHaveBeenCalledWith(
+      `/contacts/11111111-1111-4111-8111-111111111111/messages/page?limit=50&before=${topId}`,
+      "Не удалось загрузить переписку",
+    ));
+    expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+    expect(clientApi.post).not.toHaveBeenCalled();
+    expect(screen.getByTestId("draft")).toHaveTextContent("черновик ранее");
+    expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT);
+    expect(scroller.scrollTop).toBe(110);
+    expect(screen.getByText("старое")).toBeInTheDocument();
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = originalRect;
+  }
+});
+
+it("tracks whether the thread is pinned to the latest message", async () => {
+  state.messages = [message({ body: "одно" })];
+  await openChat();
+  await screen.findByText("одно");
+  const scroller = document.querySelector("[data-inbox-scroll='chat']");
+  if (!(scroller instanceof HTMLElement)) throw new Error("Missing chat scroll");
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 800 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  expect(screen.getByTestId("pinned")).toHaveTextContent("no");
+  scroller.scrollTop = 600;
+  fireEvent.scroll(scroller);
+  expect(screen.getByTestId("pinned")).toHaveTextContent("yes");
+});
+
+it("shows a stored image or PDF and the two missing-file sentences", async () => {
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:message");
+  const revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  binaryApi.apiBlob.mockImplementation((url: string) => {
+    if (url.includes("file-missing")) return Promise.reject(new ApiError("Файл не найден", 404));
+    return Promise.resolve(new Blob(["file"]));
+  });
+  state.messages = [
+    message({
+      uuid: "file-image",
+      body: "снимок",
+      has_attachment: true,
+      attachment_content_type: "image/png",
+    }),
+    message({
+      uuid: "file-pdf",
+      occurred_at: "2026-11-28T09:01:00.000Z",
+      body: "бланк",
+      has_attachment: true,
+      attachment_content_type: "application/pdf",
+    }),
+    message({
+      uuid: "file-missing",
+      occurred_at: "2026-11-28T09:02:00.000Z",
+      has_attachment: true,
+      attachment_content_type: "image/jpeg",
+    }),
+    message({
+      uuid: "file-unstored",
+      occurred_at: "2026-11-28T09:03:00.000Z",
+      unsupported_attachment: true,
+      has_attachment: false,
+    }),
+  ];
+  try {
+    await openChat();
+    expect(await screen.findByRole("img", { name: "Изображение" })).toHaveAttribute("src", "blob:message");
+    expect(screen.getByRole("link", { name: "Скачать" })).toHaveAttribute("href", "blob:message");
+    expect(screen.getByRole("link", { name: "Скачать PDF" })).toBeInTheDocument();
+    expect(await screen.findByText("Вложение недоступно")).toBeInTheDocument();
+    expect(screen.getByText("Пришёл файл, он не сохранён")).toBeInTheDocument();
+    const urls = binaryApi.apiBlob.mock.calls.map((call) => String(call[0]));
+    expect(urls).toEqual(["/messages/file-image/file", "/messages/file-pdf/file", "/messages/file-missing/file"]);
+    expect(clientApi.get.mock.calls.some((call) => String(call[0]).includes("/attachments"))).toBe(false);
+  } finally {
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+  }
+});
+
+it("tags a current patient, keeps a historical tag, and shows a rejected tag", async () => {
+  state.patients = [{ uuid: PATIENT, name: "Бруно" }, { uuid: HISTORICAL, name: "Бонни" }];
+  state.messages = [message({
+    uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20",
+    body: "вопрос",
+    patient_uuid: HISTORICAL,
+    patient_current: false,
+  })];
+  clientApi.patch.mockImplementation(async (_url: string, body: { patient_uuid: string | null }) => {
+    if (body.patient_uuid === "foreign") throw new ApiError("Пациент не относится к текущему клиенту контакта", 422);
+    const current = state.messages[0] ?? {};
+    current.patient_uuid = body.patient_uuid;
+    current.patient_current = body.patient_uuid !== null;
+    return current;
+  });
+  await openChat();
+  expect(await screen.findByRole("button", { name: "историческая метка" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "историческая метка" }));
+  expect(await screen.findByRole("button", { name: "Бруно" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Бонни" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Бруно" }));
+  await waitFor(() => expect(clientApi.patch).toHaveBeenCalledWith(
+    "/messages/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20",
+    { patient_uuid: PATIENT },
+    "Не удалось обновить метку",
+  ));
+  fireEvent.click(await screen.findByRole("button", { name: "Снять метку" }));
+  await waitFor(() => expect(clientApi.patch).toHaveBeenCalledWith(
+    "/messages/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20",
+    { patient_uuid: null },
+    "Не удалось обновить метку",
+  ));
+  clientApi.patch.mockRejectedValueOnce(new ApiError("Пациент не относится к текущему клиенту контакта", 422));
+  const trigger = document.querySelector("[data-slot='popover-trigger']");
+  if (!(trigger instanceof HTMLElement)) throw new Error("Missing tag trigger");
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("button", { name: "Бруно" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Пациент не относится к текущему клиенту контакта");
+});
+
+it("retries only a failed telegram send and shows the conflict detail", async () => {
+  state.messages = [message({
+    uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa30",
+    direction: "outbound",
+    body: "ещё раз",
+    delivery_status: "failed",
+    delivery_error: "telegram 400",
+  })];
+  binaryApi.apiRequest.mockRejectedValueOnce(new ApiError("Повторить можно только неудачную отправку", 409));
+  await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Повторить отправку" }));
+  await waitFor(() => expect(binaryApi.apiRequest).toHaveBeenCalledWith(
+    "/messages/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa30/retry",
+    { method: "POST" },
+    "Не удалось повторить отправку",
+  ));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Повторить можно только неудачную отправку");
+});
+
+it("keeps the draft, refuses a second or invalid file, and reuses the idempotency key", async () => {
+  await openChat();
+  const reply = await screen.findByLabelText("Ответ в Telegram");
+  const send = screen.getByRole("button", { name: "Отправить" });
+  expect(send).toBeDisabled();
+  fireEvent.change(reply, { target: { value: "   " } });
+  expect(send).toBeDisabled();
+  fireEvent.change(reply, { target: { value: "привет клиенту" } });
+  expect(send).toBeEnabled();
+
+  const input = screen.getByLabelText("Файл");
+  fireEvent.change(input, { target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Допустимы JPEG, PNG, WebP, GIF и PDF");
+  fireEvent.change(input, { target: { files: [new File([new Uint8Array(8 * 1024 * 1024 + 1)], "big.png", { type: "image/png" })] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Файл больше 8 МБ");
+
+  const picture = new File(["png"], "skin.png", { type: "image/png" });
+  fireEvent.change(input, { target: { files: [picture] } });
+  expect(await screen.findByText("skin.png")).toBeInTheDocument();
+  expect(screen.getByLabelText("Файл")).toBeDisabled();
+  fireEvent.change(input, { target: { files: [new File(["pdf"], "second.pdf", { type: "application/pdf" })] } });
+  expect(screen.getByText("skin.png")).toBeInTheDocument();
+  expect(screen.queryByText("second.pdf")).not.toBeInTheDocument();
+
+  binaryApi.apiUpload.mockRejectedValueOnce(new ApiConnectionError("API unavailable"));
+  fireEvent.click(send);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1));
+  const firstKey = (binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  const payload = binaryApi.apiUpload.mock.calls[0]?.[1] as FormData;
+  expect(payload.get("text")).toBe("привет клиенту");
+  expect(payload.get("file")).toBe(picture);
+  expect([...payload.keys()]).toEqual(["text", "file"]);
+  expect(screen.getByTestId("draft")).toHaveTextContent("привет клиенту");
+
+  binaryApi.apiUpload.mockRejectedValueOnce(new ApiConnectionError("API unavailable"));
+  fireEvent.click(send);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2));
+  const secondKey = (binaryApi.apiUpload.mock.calls[1]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  expect(secondKey).toBe(firstKey);
+
+  fireEvent.change(reply, { target: { value: "другой текст" } });
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent" });
+  fireEvent.click(send);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(3));
+  const thirdKey = (binaryApi.apiUpload.mock.calls[2]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  expect(thirdKey).not.toBe(firstKey);
+  await waitFor(() => expect(screen.getByTestId("draft")).toHaveTextContent(""));
+  expect(screen.queryByText("skin.png")).not.toBeInTheDocument();
+});
+
+it("uses a new idempotency key after a server response or a draft edit", async () => {
+  await openChat();
+  const reply = await screen.findByLabelText("Ответ в Telegram");
+  const send = screen.getByRole("button", { name: "Отправить" });
+  fireEvent.change(reply, { target: { value: "тот же текст" } });
+  binaryApi.apiUpload.mockRejectedValueOnce(new ApiError("Подключите бота", 422));
+  fireEvent.click(send);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1));
+  const rejectedKey = (binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  const rejectedBody = binaryApi.apiUpload.mock.calls[0]?.[1] as FormData;
+  expect([...rejectedBody.keys()]).toEqual(["text"]);
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent-1" });
+  fireEvent.click(send);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2));
+  const acceptedKey = (binaryApi.apiUpload.mock.calls[1]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  expect(acceptedKey).not.toBe(rejectedKey);
+
+  fireEvent.change(await screen.findByLabelText("Ответ в Telegram"), { target: { value: "сеть" } });
+  binaryApi.apiUpload.mockRejectedValueOnce(new ApiConnectionError("API unavailable"));
+  fireEvent.click(send);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(3));
+  const networkKey = (binaryApi.apiUpload.mock.calls[2]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  fireEvent.change(reply, { target: { value: "сеть " } });
+  fireEvent.change(reply, { target: { value: "сеть" } });
+  binaryApi.apiUpload.mockRejectedValueOnce(new ApiConnectionError("API unavailable"));
+  fireEvent.click(send);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(4));
+  const editedKey = (binaryApi.apiUpload.mock.calls[3]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  expect(editedKey).not.toBe(networkKey);
+  expect(screen.getByTestId("draft")).toHaveTextContent("сеть");
+  expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT);
+});
+
+it("disables reply, attach, and retry when the bot is not connected", async () => {
+  state.botStatus = null;
+  state.lastError = "123456:bot-token";
+  state.messages = [message({
+    direction: "outbound",
+    body: "не ушло",
+    delivery_status: "failed",
+    delivery_error: "telegram 400",
+  })];
+  await openChat();
+  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
+  expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Прикрепить файл" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("123456:bot-token");
+  expect(document.body.textContent).not.toContain("whsec-hidden");
+});
+
+it("shows the bot warning when loading the clinic bot fails", async () => {
+  state.botError = new ApiError("Не удалось проверить бота", 400);
+  state.messages = [message({
+    direction: "outbound",
+    body: "не ушло",
+    delivery_status: "failed",
+    delivery_error: "telegram 400",
+  })];
+  await openChat();
+  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
+  expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Прикрепить файл" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("telegram 400");
+  expect(document.body.textContent).not.toContain("Не удалось проверить бота");
+});
+
+it("lets a viewer read a tag without sending, attaching, tagging, or retrying", async () => {
+  auth.role = "viewer";
+  state.messages = [message({
+    direction: "outbound",
+    body: "только чтение",
+    delivery_status: "failed",
+    patient_uuid: HISTORICAL,
+    patient_current: false,
+  })];
+  await openChat();
+  expect(await screen.findByText("историческая метка")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "историческая метка" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Метка пациента" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Прикрепить файл" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
+});
+
+it("marks pinned messages and preserves the draft and cursor while scrolled up during refresh", async () => {
+  const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40";
+  const newest = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa41";
+  state.messages = [message({ uuid: first, body: "первое" })];
+  clientApi.post.mockResolvedValue(null);
+  let onInterval: (() => void) | undefined;
+  const realSetInterval = window.setInterval.bind(window);
+  const interval = vi.spyOn(window, "setInterval").mockImplementation((handler, timeout, ...args) => {
+    if (timeout === INBOX_REFRESH_MS && typeof handler === "function") {
+      onInterval = () => { handler(); };
+      return 1 as unknown as ReturnType<typeof setInterval>;
+    }
+    return realSetInterval(handler, timeout, ...args);
+  });
+  try {
+    await openChat(true);
+    fireEvent.change(await screen.findByLabelText("Ответ в Telegram"), { target: { value: "черновик обновления" } });
+    await screen.findByText("первое");
+    expect(screen.getByTestId("newest")).toHaveTextContent(first);
+    expect(clientApi.post.mock.calls.map(([path, body]) => [path, body])).toEqual([
+      [`/contacts/${CONTACT}/read`, { through_message_uuid: first }],
+    ]);
+    const scroller = document.querySelector("[data-inbox-scroll='chat']");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing chat scroll");
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 800 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+    expect(screen.getByTestId("pinned")).toHaveTextContent("no");
+    state.messages = [
+      message({ uuid: first, body: "первое" }),
+      message({ uuid: newest, occurred_at: "2026-11-28T09:10:00.000Z", body: "свежее" }),
+    ];
+    await act(async () => {
+      onInterval?.();
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("свежее")).toBeInTheDocument();
+    expect(screen.getByTestId("newest")).toHaveTextContent(newest);
+    expect(screen.getByTestId("pinned")).toHaveTextContent("no");
+    expect(scroller.scrollTop).toBe(0);
+    expect(screen.getByTestId("draft")).toHaveTextContent("черновик обновления");
+    expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT);
+    expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+    expect(clientApi.post).toHaveBeenCalledTimes(1);
+    scroller.scrollTop = 600;
+    fireEvent.scroll(scroller);
+    expect(clientApi.post.mock.calls.map(([path, body]) => [path, body])).toEqual([
+      [`/contacts/${CONTACT}/read`, { through_message_uuid: first }],
+      [`/contacts/${CONTACT}/read`, { through_message_uuid: newest }],
+    ]);
+    await act(async () => { onInterval?.(); });
+    expect(clientApi.post).toHaveBeenCalledTimes(2);
+    const later = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa42";
+    state.messages = [...state.messages, message({
+      uuid: later, occurred_at: "2026-11-28T09:20:00.000Z", body: "ещё одно",
+    })];
+    await act(async () => { onInterval?.(); });
+    expect(await screen.findByText("ещё одно")).toBeInTheDocument();
+    expect(clientApi.post).toHaveBeenCalledTimes(3);
+    expect(clientApi.post.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      `/contacts/${CONTACT}/read`, { through_message_uuid: later },
+    ]);
+    expect(screen.getByLabelText("Ответ в Telegram")).toHaveValue("черновик обновления");
+    expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+  } finally {
+    interval.mockRestore();
+  }
+});
+
+const NEXT_CONTACT = "22222222-2222-4222-8222-222222222222";
+const SHORT_CONTACT = "66666666-6666-4666-8666-666666666666";
+const NEXT_LATEST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa61";
+const SHORT_LATEST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa70";
+
+function installChatScrollbox(box: { scrollHeight: number; clientHeight: number }) {
+  const elementProto = Element.prototype;
+  const scrollHeightDesc = Object.getOwnPropertyDescriptor(elementProto, "scrollHeight");
+  const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  if (!scrollHeightDesc?.get) throw new Error("Missing scrollHeight descriptor");
+  const isChat = (node: Element) => node instanceof HTMLElement && node.dataset.inboxScroll === "chat";
+  Object.defineProperty(elementProto, "scrollHeight", {
+    configurable: true,
+    get() {
+      if (isChat(this)) return box.scrollHeight;
+      return scrollHeightDesc.get!.call(this);
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      if (isChat(this)) return box.clientHeight;
+      return clientHeightDesc?.get ? clientHeightDesc.get.call(this) : 0;
+    },
+  });
+  return {
+    restore() {
+      Object.defineProperty(elementProto, "scrollHeight", scrollHeightDesc);
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDesc);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    },
+  };
+}
+
+function renderContactSwitch() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Frame() {
+    const inbox = useInbox();
+    return (
+      <>
+        <div className="flex h-96 min-h-0 flex-col">
+          {inbox.contactId ? <ChatPanel key={inbox.contactId} /> : <h2>Выберите переписку</h2>}
+        </div>
+        <span data-testid="pinned">{inbox.pinnedToLatest ? "yes" : "no"}</span>
+        <span data-testid="newest">{inbox.newestVisibleMessageId ?? ""}</span>
+        <span data-testid="contact">{inbox.contactId ?? ""}</span>
+        <button type="button" onClick={() => inbox.setContactId(CONTACT)}>Первая</button>
+        <button type="button" onClick={() => inbox.setContactId(NEXT_CONTACT)}>Вторая</button>
+        <button type="button" onClick={() => inbox.setContactId(SHORT_CONTACT)}>Короткая</button>
+      </>
+    );
+  }
+  return render(
+    <QueryClientProvider client={client}>
+      <InboxProvider>
+        <Frame />
+      </InboxProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function chatScroller(): HTMLElement {
+  const scroller = document.querySelector("[data-inbox-scroll='chat']");
+  if (!(scroller instanceof HTMLElement)) throw new Error("Missing chat scroll");
+  return scroller;
+}
+
+function stubContactPages(pages: Record<string, { messages: Record<string, unknown>[]; has_earlier: boolean }>) {
+  clientApi.get.mockImplementation((url: string) => {
+    if (url.includes("/messages/page")) {
+      const id = /\/contacts\/([^/]+)\/messages\/page/.exec(url)?.[1] ?? "";
+      return Promise.resolve(pages[id] ?? { messages: [], has_earlier: false });
+    }
+    if (url.startsWith("/clinic-bot")) {
+      return Promise.resolve({ status: "connected", last_error: null, webhook_secret: "whsec-hidden" });
+    }
+    if (url.startsWith("/patients")) return Promise.resolve([]);
+    const contact = /^\/contacts\/([^/]+)$/.exec(url);
+    if (contact?.[1]) return Promise.resolve({ uuid: contact[1], client_uuid: CLIENT, local_name: "Анна" });
+    return Promise.resolve(null);
+  });
+}
+
+const switchPages = () => ({
+  [CONTACT]: {
+    messages: [
+      message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa50", occurred_at: "2026-11-28T09:00:00.000Z", body: "раннее A" }),
+      message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa51", occurred_at: "2026-11-28T09:05:00.000Z", body: "конец A" }),
+    ],
+    has_earlier: false,
+  },
+  [NEXT_CONTACT]: {
+    messages: [
+      message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa60", occurred_at: "2026-11-28T10:00:00.000Z", body: "старое следующей" }),
+      message({ uuid: NEXT_LATEST, occurred_at: "2026-11-28T10:05:00.000Z", body: "свежее следующей" }),
+    ],
+    has_earlier: false,
+  },
+  [SHORT_CONTACT]: {
+    messages: [
+      message({ uuid: SHORT_LATEST, occurred_at: "2026-11-28T11:00:00.000Z", body: "короткое" }),
+    ],
+    has_earlier: false,
+  },
+});
+
+async function openScrolledUpThread(box: { scrollHeight: number; clientHeight: number }) {
+  box.scrollHeight = 800;
+  box.clientHeight = 200;
+  renderContactSwitch();
+  fireEvent.click(screen.getByRole("button", { name: "Первая" }));
+  expect(await screen.findByText("конец A")).toBeInTheDocument();
+  const first = chatScroller();
+  expect(first.scrollTop).toBe(800);
+  first.dataset.probe = "first";
+  first.scrollTop = 0;
+  fireEvent.scroll(first);
+  expect(screen.getByTestId("pinned")).toHaveTextContent("no");
+}
+
+it("opens the next long thread on its latest message after the previous thread was scrolled up", async () => {
+  const box = { scrollHeight: 800, clientHeight: 200 };
+  const scroll = installChatScrollbox(box);
+  stubContactPages(switchPages());
+  try {
+    await openScrolledUpThread(box);
+    fireEvent.click(screen.getByRole("button", { name: "Вторая" }));
+    expect(await screen.findByText("свежее следующей")).toBeInTheDocument();
+    const next = chatScroller();
+    expect(next.dataset.probe).not.toBe("first");
+    expect(screen.getByTestId("newest").textContent).toBe(NEXT_LATEST);
+    expect(screen.getByTestId("contact").textContent).toBe(NEXT_CONTACT);
+    expect({
+      scrollTop: next.scrollTop,
+      pinned: screen.getByTestId("pinned").textContent,
+    }).toEqual({
+      scrollTop: next.scrollHeight,
+      pinned: "yes",
+    });
+  } finally {
+    scroll.restore();
+  }
+});
+
+it("sets pinnedToLatest when a short next thread already shows its latest message", async () => {
+  const box = { scrollHeight: 800, clientHeight: 200 };
+  const scroll = installChatScrollbox(box);
+  stubContactPages(switchPages());
+  try {
+    await openScrolledUpThread(box);
+    box.scrollHeight = 40;
+    box.clientHeight = 200;
+    fireEvent.click(screen.getByRole("button", { name: "Короткая" }));
+    expect(await screen.findByText("короткое")).toBeInTheDocument();
+    const next = chatScroller();
+    const distance = next.scrollHeight - next.scrollTop - next.clientHeight;
+    expect(next.dataset.probe).not.toBe("first");
+    expect(screen.getByTestId("newest").textContent).toBe(SHORT_LATEST);
+    expect({
+      latestInView: distance <= 8,
+      pinned: screen.getByTestId("pinned").textContent,
+    }).toEqual({
+      latestInView: true,
+      pinned: "yes",
+    });
+  } finally {
+    scroll.restore();
+  }
+});

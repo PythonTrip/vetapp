@@ -23,6 +23,12 @@ class MessagePatientUpdate(BaseModel):
     patient_uuid: UUID | None
 
 
+class ConversationReadMark(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    through_message_uuid: UUID | None
+
+
 class ContactLinkEventRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -79,3 +85,33 @@ class ConversationMessageRead(BaseModel):
     next_attempt_at: datetime | None
     delivery_error: str | None
     created_at: datetime
+
+
+class ConversationMessagePage(BaseModel):
+    messages: list[ConversationMessageRead]
+    has_earlier: bool
+
+
+class InboxConversationRead(BaseModel):
+    contact_uuid: UUID
+    conversation_uuid: UUID
+    local_name: str
+    profile_name: str | None
+    username: str | None
+    client_uuid: UUID | None
+    client_name: str | None
+    patient_names: list[str]
+    latest_at: datetime | None
+    preview: str | None
+    unread: bool
+
+
+class InboxUnreadCount(BaseModel):
+    count: int
+
+
+class PatientConversationLink(BaseModel):
+    contact_uuid: UUID
+    conversation_uuid: UUID
+    local_name: str
+    has_current_patient_tag: bool

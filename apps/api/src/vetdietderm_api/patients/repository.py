@@ -8,6 +8,7 @@ from vetdietderm_api.patients.models import Client, Patient, utc_now
 from vetdietderm_api.patients.schemas import ClientCreate, ClientUpdate, PatientCreate, PatientUpdate
 
 LIST_CAP = 50
+CLIENT_LIST_CAP = 200
 
 
 def _ilike_pattern(query: str) -> str:
@@ -72,6 +73,16 @@ def get_patient(session: Session, patient_uuid: UUID) -> Patient:
     if patient is None:
         raise _not_found("Пациент не найден")
     return patient
+
+
+def list_client_patients(session: Session, client_uuid: UUID, clinic_id: UUID) -> list[Patient]:
+    stmt = (
+        _patient_stmt()
+        .where(Patient.client_uuid == client_uuid, Patient.tenant_id == clinic_id)
+        .order_by(Patient.name, Patient.uuid)
+        .limit(CLIENT_LIST_CAP)
+    )
+    return list(session.scalars(stmt).unique().all())
 
 
 def search_patients(session: Session, query: str) -> list[Patient]:

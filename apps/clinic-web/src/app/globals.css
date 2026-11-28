@@ -28,6 +28,30 @@
   display: none;
 }
 
+/* 960px is a container query inside the inbox workspace, not a shell breakpoint. */
+@media (min-width: 48rem) {
+  @container inbox (min-width: 960px) {
+    [data-inbox-workspace] [data-inbox-slot="context"][data-open="true"] {
+      position: static;
+      inset: auto;
+      z-index: auto;
+      width: 20rem;
+      flex: none;
+      box-shadow: none;
+    }
+  }
+
+  @container inbox (max-width: 959px) {
+    [data-inbox-workspace] [data-inbox-slot="context"][data-open="true"] {
+      position: absolute;
+      inset: 0 0 0 auto;
+      z-index: 20;
+      width: min(20rem, 100%);
+      box-shadow: 0 8px 24px -12px color-mix(in oklch, var(--foreground) 16%, transparent);
+    }
+  }
+}
+
 /* Print styles for the PDF report */
 @media print {
   body * {

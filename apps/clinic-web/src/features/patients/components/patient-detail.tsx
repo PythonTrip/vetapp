@@ -1,14 +1,16 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { Check, Loader2, Mail, PanelLeft, Pencil, Phone, UserRound, X } from "lucide-react";
 import { toast } from "sonner";
 
+import { patientsApi, type PatientConversationLink, type PatientRecord } from "@/features/patients/api";
 import { ClientContactFields, PatientFormFields } from "@/features/patients/components/form-fields";
 import { Button } from "@/shared/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/dialog";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
-import type { PatientRecord } from "@/features/patients/api";
 
 import { usePatientQuery, useUpdateClient, useUpdatePatient } from "@/features/patients/hooks";
 import { ACTIVITY_OPTIONS, clientFormToPayload, emptyClientForm, emptyPatientForm, formToPatientPayload, formatWeightKg, LIFE_STAGE_OPTIONS, patientToForm, speciesLabel, sexLabel, type ClientFormValues, type PatientFormValues } from "@/features/patients/form";
@@ -351,6 +353,59 @@ function Fact({ label, value }: { label: string; value: string }) {
 }
 
 function OwnerPanel({ patient }: { patient: PatientRecord }) {
+  const router = useRouter();
+  const pending = React.useRef(false);
+  const requestId = React.useRef(0);
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [empty, setEmpty] = React.useState(false);
+  const [choices, setChoices] = React.useState<PatientConversationLink[] | null>(null);
+
+  React.useEffect(() => {
+    requestId.current += 1;
+    pending.current = false;
+    setLoading(false);
+    setError(null);
+    setEmpty(false);
+    setChoices(null);
+  }, [patient.uuid]);
+
+  function openConversation(contactUuid: string) {
+    setChoices(null);
+    router.push(`/messages?contact=${contactUuid}`);
+  }
+
+  async function loadConversations() {
+    if (pending.current) return;
+    const id = requestId.current + 1;
+    requestId.current = id;
+    pending.current = true;
+    setLoading(true);
+    setError(null);
+    setEmpty(false);
+    try {
+      const rows = await patientsApi.conversations(patient.uuid);
+      if (id !== requestId.current) return;
+      if (rows.length === 0) {
+        setEmpty(true);
+        return;
+      }
+      if (rows.length === 1) {
+        openConversation(rows[0].contact_uuid);
+        return;
+      }
+      setChoices(rows);
+    } catch (caught) {
+      if (id !== requestId.current) return;
+      setError(apiErrorMessage(caught));
+    } finally {
+      if (id === requestId.current) {
+        pending.current = false;
+        setLoading(false);
+      }
+    }
+  }
+
   return (
     <aside className="h-fit rounded-xl bg-muted/60 p-4" aria-labelledby="patient-owner">
       <div className="flex items-center gap-2">
@@ -372,6 +427,60 @@ function OwnerPanel({ patient }: { patient: PatientRecord }) {
           </a>
         ) : <p className="text-muted-foreground">Email не указан</p>}
       </div>
+      <div className="mt-4 space-y-3">
+        <Button
+          type="button"
+          variant="outline"
+          className="h-11 min-h-11 w-full"
+          onClick={() => void loadConversations()}
+          disabled={loading}
+        >
+          {loading ? "Загрузка переписок…" : "Сообщения"}
+        </Button>
+        {error ? (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-destructive">{error}</p>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 min-h-11 w-full"
+              onClick={() => void loadConversations()}
+              disabled={loading}
+            >
+              Повторить
+            </Button>
+          </div>
+        ) : null}
+        {empty ? (
+          <div className="space-y-1 text-sm">
+            <p className="font-medium text-foreground">Нет связанного Telegram-контакта</p>
+            <p className="text-muted-foreground">Переписка появится, когда контакт будет привязан к этому клиенту.</p>
+          </div>
+        ) : null}
+      </div>
+      <Dialog open={choices !== null} onOpenChange={(open) => { if (!open) setChoices(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Переписки владельца</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2">
+            {choices?.map((link) => (
+              <Button
+                key={link.contact_uuid}
+                type="button"
+                variant="outline"
+                className="h-auto min-h-11 w-full flex-col items-start gap-1 whitespace-normal py-2 text-left"
+                onClick={() => openConversation(link.contact_uuid)}
+              >
+                <span className="text-sm font-medium">{link.local_name}</span>
+                {link.has_current_patient_tag ? (
+                  <span className="text-sm font-normal text-muted-foreground">Есть сообщения о {patient.name}</span>
+                ) : null}
+              </Button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
     </aside>
   );
 }

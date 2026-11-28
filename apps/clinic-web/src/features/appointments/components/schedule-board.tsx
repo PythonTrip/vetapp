@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Loader2, Plus, Stethoscope, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/shared/ui/badge";
@@ -96,6 +97,27 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
   const [amountRub, setAmountRub] = React.useState("");
   const [paid, setPaid] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const requestedPatient = useSearchParams().get("patient");
+  const consumedPatient = React.useRef(false);
+  React.useEffect(() => {
+    if (consumedPatient.current) return;
+    const patient = requestedPatient?.trim() ?? "";
+    if (!patient) return;
+    consumedPatient.current = true;
+    if (viewer) return;
+    setPatientSearch("");
+    setEditing(null);
+    setPatientId(patient);
+    setStartsAt("");
+    setDurationMin("30");
+    setVisitType("consultation");
+    setStatus("scheduled");
+    setNotes("");
+    setAmountRub("");
+    setPaid(false);
+    setError(null);
+    setOpen(true);
+  }, [requestedPatient, viewer]);
   const chargeLocked = viewer || Boolean(editing?.paid);
 
   function openNew() {

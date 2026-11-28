@@ -4,10 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clientsApi, patientsApi, type ClientWrite, type PatientPatch, type PatientWrite } from "@/features/patients/api";
 import { retryUnlessClientError } from "@/shared/api/query";
 
-export function useClientsQuery(q: string) {
+export function useClientsQuery(q: string, enabled = true) {
   return useQuery({
     queryKey: ["clients", q],
     queryFn: () => clientsApi.list(q),
+    enabled,
     retry: retryUnlessClientError,
   });
 }

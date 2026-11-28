@@ -23,6 +23,7 @@ const publicDependencies: Record<string, string[]> = {
     "appointments/api", "appointments/labels", "authentication/auth-provider",
     "patients/form", "patients/hooks",
   ],
+  inbox: ["authentication/auth-provider", "patients/api", "patients/hooks"],
 };
 
 const contractOnly = new Set([
