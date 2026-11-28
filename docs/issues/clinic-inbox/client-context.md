@@ -4,7 +4,7 @@ prd_id: 2026-11-28-clinic-inbox
 cycle_id: 2026-11-28-clinic-inbox
 cycle_slug: clinic-inbox
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Client Context
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 The context panel tells the staff member who the Telegram contact is in this clinic. A write-role member can rename the contact locally, link or replace or clear the Client, and create a Client from the local name. Patients of that Client open the existing card and the existing appointment flow. The panel also shows whether the clinic bot can send, without revealing the token.
@@ -48,14 +48,14 @@ The context panel tells the staff member who the Telegram contact is in this cli
 - `apps/clinic-web/src/app/schedule/page.tsx`
 
 ## Implementation Steps
-- [ ] Step 1: Add inbox client functions for get contact, patch local name, put client link, create client, list link events, get client, list patients by `client_uuid`, and get clinic bot.
-- [ ] Step 2: Build the contact identity block and the write-role local-name editor.
-- [ ] Step 3: Build the linked and unlinked client states, the existing client search, and the create-client action.
-- [ ] Step 4: Render the link-event history with the three Russian lines and `ru-RU` timestamps.
-- [ ] Step 5: Render patient rows with «Карточка» and write-role «Запись», and the empty-patient explanation linking to `/patients`.
-- [ ] Step 6: Teach `ScheduleBoard` to open the existing create dialog from `?patient=` for a non-viewer, with the patient selected and the start time empty.
-- [ ] Step 7: Add the bot channel block and the viewer sentences. Hide the settings link from member and viewer.
-- [ ] Step 8: Run `pnpm --filter vetdietderm-web check` and walk the Acceptance Criteria as a write role and as a viewer.
+- [x] Step 1: Add inbox client functions for get contact, patch local name, put client link, create client, list link events, get client, list patients by `client_uuid`, and get clinic bot.
+- [x] Step 2: Build the contact identity block and the write-role local-name editor.
+- [x] Step 3: Build the linked and unlinked client states, the existing client search, and the create-client action.
+- [x] Step 4: Render the link-event history with the three Russian lines and `ru-RU` timestamps.
+- [x] Step 5: Render patient rows with «Карточка» and write-role «Запись», and the empty-patient explanation linking to `/patients`.
+- [x] Step 6: Teach `ScheduleBoard` to open the existing create dialog from `?patient=` for a non-viewer, with the patient selected and the start time empty.
+- [x] Step 7: Add the bot channel block and the viewer sentences. Hide the settings link from member and viewer.
+- [x] Step 8: Run `pnpm --filter vetdietderm-web check` and walk the Acceptance Criteria as a write role and as a viewer.
 
 ## Verification
 - Link a client through search, clear the link, and create a client. Confirm the audit lines appear for a second staff member with the viewer role, and that the viewer has no write controls.

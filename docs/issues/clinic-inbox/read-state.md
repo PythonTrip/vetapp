@@ -4,7 +4,7 @@ prd_id: 2026-11-28-clinic-inbox
 cycle_id: 2026-11-28-clinic-inbox
 cycle_slug: clinic-inbox
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Read State
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 Each staff member has a private read cursor for each clinic conversation. Opening the visible latest messages marks them read for that person only. A later inbound message, or another staff member's reply, makes the conversation unread again. The author's own send marks it read for the author. A viewer has the same read state and still cannot write.
@@ -53,14 +53,14 @@ Each staff member has a private read cursor for each clinic conversation. Openin
 - `packages/api-contract/src/generated.ts`
 
 ## Implementation Steps
-- [ ] Step 1: Add the Alembic revision and the `ConversationReadState` model with the columns and unique constraint in Requirements.
-- [ ] Step 2: Add `unread_message_exists` and `unread_conversation_count` using the `(occurred_at, uuid)` comparison.
-- [ ] Step 3: Add `POST /contacts/{contact_id}/read` and the viewer exception limited to that path.
-- [ ] Step 4: Advance the author's cursor inside `send_contact_message` before commit, including an idempotent replay that is still behind.
-- [ ] Step 5: Run `pnpm api:generate`.
-- [ ] Step 6: Add `markConversationRead` on the inbox API client and `use-read-state.ts` that posts when the workspace is pinned to a visible message id.
-- [ ] Step 7: Confirm a scrolled-up thread does not post a newer cursor and that the draft is untouched.
-- [ ] Step 8: Run `pnpm api:check` and walk the two-user, viewer, and own-send cases in Acceptance Criteria.
+- [x] Step 1: Add the Alembic revision and the `ConversationReadState` model with the columns and unique constraint in Requirements.
+- [x] Step 2: Add `unread_message_exists` and `unread_conversation_count` using the `(occurred_at, uuid)` comparison.
+- [x] Step 3: Add `POST /contacts/{contact_id}/read` and the viewer exception limited to that path.
+- [x] Step 4: Advance the author's cursor inside `send_contact_message` before commit, including an idempotent replay that is still behind.
+- [x] Step 5: Run `pnpm api:generate`.
+- [x] Step 6: Add `markConversationRead` on the inbox API client and `use-read-state.ts` that posts when the workspace is pinned to a visible message id.
+- [x] Step 7: Confirm a scrolled-up thread does not post a newer cursor and that the draft is untouched.
+- [x] Step 8: Run `pnpm api:check` and walk the two-user, viewer, and own-send cases in Acceptance Criteria.
 
 ## Verification
 - Apply the migration on a local database and confirm `conversation_read_states` exists with the unique user constraint.

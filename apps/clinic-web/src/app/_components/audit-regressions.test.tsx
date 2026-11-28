@@ -9,6 +9,9 @@ import { clinicalCatalogApi, encounterTemplatesApi } from "@/features/clinical-b
 import { EncounterWorkspace } from "@/app/_components/encounter-workspace";
 import { ScheduleBoard } from "@/features/appointments/components/schedule-board";
 
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(),
+}));
 vi.mock("@/features/authentication/auth-provider", () => ({ useAuth: () => ({ user: { user_id: "doctor-1", display_name: "Врач" } }) }));
 vi.mock("@/features/clinical-builder/components/clinical-form-builder", () => ({ ClinicalFormBuilder: () => null }));
 vi.mock("@/features/encounters/components/plan-editor", () => ({ PlanEditor: () => null }));

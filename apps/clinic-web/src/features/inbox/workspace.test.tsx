@@ -61,6 +61,7 @@ function installInboxGets() {
     if (url.includes("/messages/page")) return Promise.resolve({ messages: [], has_earlier: false });
     if (url.startsWith("/clinic-bot")) return Promise.resolve({ status: "connected" });
     if (url.startsWith("/patients")) return Promise.resolve([]);
+    if (url.includes("/link-events")) return Promise.resolve([]);
     const contact = /^\/contacts\/([^/]+)$/.exec(url);
     if (contact?.[1]) return Promise.resolve({ uuid: contact[1], client_uuid: null, local_name: "Контакт" });
     return Promise.resolve(null);
@@ -135,6 +136,7 @@ it("renders the workspace inside the current shell", async () => {
   expect(slot("list")).toBeInTheDocument();
   expect(slot("chat")).toBeInTheDocument();
   expect(slot("context")).toBeInTheDocument();
+  expect(document.querySelector("[data-inbox-slot-body='context']")).toBeEmptyDOMElement();
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Переключить тему" }).length).toBeGreaterThan(0));
 });
 

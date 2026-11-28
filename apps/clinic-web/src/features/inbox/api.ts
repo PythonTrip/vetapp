@@ -2,6 +2,7 @@ import type { Schemas } from "@/shared/api/schema";
 import { api, apiBlob, apiRequest, apiUpload } from "@/shared/api/client";
 
 export type ContactRecord = Schemas["ContactRead"];
+export type ContactLinkEvent = Schemas["ContactLinkEventRead"];
 export type ConversationMessage = Schemas["ConversationMessageRead"];
 export type ConversationMessagePage = Schemas["ConversationMessagePage"];
 export type ClinicBotRecord = Schemas["ClinicBotRead"];
@@ -9,6 +10,22 @@ export type ClinicBotRecord = Schemas["ClinicBotRead"];
 export const inboxApi = {
   getContact: (contactId: string) =>
     api.get<ContactRecord>(`/contacts/${contactId}`, "Запись не найдена"),
+  updateLocalName: (contactId: string, localName: string) =>
+    api.patch<ContactRecord>(
+      `/contacts/${contactId}`,
+      { local_name: localName } satisfies Schemas["ContactUpdate"],
+      "Не удалось сохранить имя",
+    ),
+  setClient: (contactId: string, clientUuid: string | null) =>
+    api.put<ContactRecord>(
+      `/contacts/${contactId}/client`,
+      { client_uuid: clientUuid } satisfies Schemas["ContactClientUpdate"],
+      "Не удалось изменить связь с клиентом",
+    ),
+  createClient: (contactId: string) =>
+    api.post<ContactRecord>(`/contacts/${contactId}/client`, {}, "Не удалось создать клиента"),
+  linkEvents: (contactId: string) =>
+    api.get<ContactLinkEvent[]>(`/contacts/${contactId}/link-events`, "Не удалось загрузить историю связи"),
   markConversationRead: (contactId: string, throughMessageUuid: string | null) => {
     const body: Schemas["ConversationReadMark"] = { through_message_uuid: throughMessageUuid };
     return api.post<void>(`/contacts/${contactId}/read`, body, "Не удалось отметить переписку прочитанной");

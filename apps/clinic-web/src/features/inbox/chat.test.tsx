@@ -144,6 +144,8 @@ beforeEach(() => {
       return Promise.resolve({ status: state.botStatus, last_error: state.lastError, webhook_secret: "whsec-hidden" });
     }
     if (url.startsWith("/patients")) return Promise.resolve(state.patients);
+    if (url.includes("/link-events")) return Promise.resolve([]);
+    if (url.startsWith("/clients/")) return Promise.resolve({ uuid: CLIENT, name: "Клиент Анны" });
     if (url.startsWith("/contacts/")) {
       return Promise.resolve({ uuid: CONTACT, client_uuid: state.clientUuid, local_name: "Анна" });
     }
