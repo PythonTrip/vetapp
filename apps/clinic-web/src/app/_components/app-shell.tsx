@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import {
   Calculator,
   CalendarDays,
+  MessageCircle,
   Moon,
   PawPrint,
   Settings,
@@ -33,6 +34,13 @@ const NAV_ITEMS: {
     label: "Пациенты",
     desc: "Клиенты и животные",
     icon: Users,
+  },
+  {
+    id: "messages",
+    href: "/messages",
+    label: "Сообщения",
+    desc: "Связь с владельцами",
+    icon: MessageCircle,
   },
   {
     id: "schedule",
@@ -129,7 +137,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     style={{ width: 18, height: 18 }}
                   />
                   <div className="flex min-w-0 flex-col">
-                    <span className="text-[13px] font-semibold leading-tight">{item.label}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="text-[13px] font-semibold leading-tight">{item.label}</span>
+                    </span>
                     <span
                       className={cn(
                         "mt-0.5 text-[11px] leading-tight",
@@ -159,7 +169,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <ThemeToggle />
           </header>
 
-          <nav className="grid shrink-0 grid-cols-5 gap-1 border-b px-2 py-2 md:hidden" aria-label="Основная навигация">
+          <nav className="grid shrink-0 grid-cols-6 gap-1 border-b px-2 py-2 md:hidden" aria-label="Основная навигация">
             {NAV_ITEMS.map((item) => {
               const active = activeSection === item.id;
               return (
@@ -172,8 +182,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     active ? "bg-primary text-primary-foreground" : "bg-muted/60 text-muted-foreground",
                   )}
                 >
-                  <item.icon className="h-3.5 w-3.5" />
-                  {item.label}
+                  <item.icon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="flex w-full min-w-0 items-center justify-center gap-0.5">
+                    <span className="min-w-0 max-w-full truncate">{item.label}</span>
+                  </span>
                 </Link>
               );
             })}

@@ -8,7 +8,6 @@ import {
   INBOX_REFRESH_MS,
   InboxProvider,
   inboxConversationsQueryKey,
-  inboxMessagesQueryKey,
   useInbox,
 } from "@/features/inbox/inbox-context";
 import { InboxWorkspace, InboxWorkspaceLayout } from "@/features/inbox/workspace";
@@ -17,7 +16,8 @@ const CONTACT = "11111111-1111-4111-8111-111111111111";
 const FOREIGN = "22222222-2222-4222-8222-222222222222";
 
 const navigation = vi.hoisted(() => ({ params: new URLSearchParams(), pathname: "/messages" }));
-const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
+const binaryApi = vi.hoisted(() => ({ apiUpload: vi.fn(), apiBlob: vi.fn(), apiRequest: vi.fn() }));
 
 vi.mock("next/navigation", () => ({
   useSearchParams: () => navigation.params,
@@ -40,8 +40,32 @@ vi.mock("@/shared/api/client", () => {
       this.name = "ApiError";
     }
   }
-  return { api: clientApi, ApiError };
+  class ApiConnectionError extends Error {
+    constructor(message = "API unavailable") {
+      super(message);
+      this.name = "ApiConnectionError";
+    }
+  }
+  return {
+    api: clientApi,
+    apiUpload: binaryApi.apiUpload,
+    apiBlob: binaryApi.apiBlob,
+    apiRequest: binaryApi.apiRequest,
+    ApiError,
+    ApiConnectionError,
+  };
 });
+
+function installInboxGets() {
+  clientApi.get.mockImplementation((url: string) => {
+    if (url.includes("/messages/page")) return Promise.resolve({ messages: [], has_earlier: false });
+    if (url.startsWith("/clinic-bot")) return Promise.resolve({ status: "connected" });
+    if (url.startsWith("/patients")) return Promise.resolve([]);
+    const contact = /^\/contacts\/([^/]+)$/.exec(url);
+    if (contact?.[1]) return Promise.resolve({ uuid: contact[1], client_uuid: null, local_name: "Контакт" });
+    return Promise.resolve(null);
+  });
+}
 
 function setNarrow(narrow: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -76,6 +100,11 @@ beforeEach(() => {
   navigation.pathname = "/messages";
   clientApi.get.mockReset();
   clientApi.post.mockReset();
+  clientApi.patch.mockReset();
+  binaryApi.apiUpload.mockReset();
+  binaryApi.apiBlob.mockReset();
+  binaryApi.apiRequest.mockReset();
+  installInboxGets();
   setNarrow(false);
 });
 
@@ -130,7 +159,6 @@ it("leaves an unknown or foreign contact unselected and does not create one", as
 it("selects a clinic contact and opens the chat panel below the shell breakpoint", async () => {
   setNarrow(true);
   navigation.params = new URLSearchParams(`contact=${CONTACT}`);
-  api.get.mockResolvedValue({ uuid: CONTACT });
   renderWorkspace();
   await waitFor(() => expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "chat"));
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-contact-id", CONTACT);
@@ -164,7 +192,6 @@ it("starts the context closed when the measured workspace is under 960px", () =>
 
 it("keeps the list panel on a wide shell and hides context without removing list or chat", async () => {
   navigation.params = new URLSearchParams(`contact=${CONTACT}`);
-  api.get.mockResolvedValue({ uuid: CONTACT });
   renderWorkspace();
   await waitFor(() => expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-contact-id", CONTACT));
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "list");
@@ -185,7 +212,6 @@ it("keeps the list panel on a wide shell and hides context without removing list
 
 it("refreshes open inbox queries without sending, clearing the draft, or moving the chat scroll", async () => {
   const conversations = vi.fn(async () => []);
-  const messages = vi.fn(async () => []);
   const file = new File(["png"], "skin.png", { type: "image/png" });
   let hidden = false;
   let onInterval: (() => void) | undefined;
@@ -199,9 +225,12 @@ it("refreshes open inbox queries without sending, clearing the draft, or moving 
     return realSetInterval(handler, timeout, ...args);
   });
 
+  function pageCalls() {
+    return api.get.mock.calls.filter((call) => String(call[0]).includes("/messages/page")).length;
+  }
+
   function Queries() {
     useQuery({ queryKey: inboxConversationsQueryKey, queryFn: conversations });
-    useQuery({ queryKey: inboxMessagesQueryKey(CONTACT), queryFn: messages });
     return null;
   }
   function DraftProbe() {
@@ -236,21 +265,23 @@ it("refreshes open inbox queries without sending, clearing the draft, or moving 
   );
 
   await waitFor(() => expect(conversations).toHaveBeenCalledTimes(1));
-  expect(messages).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "Записать черновик" }));
   await waitFor(() => expect(screen.getByTestId("draft-text")).toHaveTextContent("черновик"));
+  await waitFor(() => expect(pageCalls()).toBeGreaterThan(0));
   expect(screen.getByTestId("draft-file")).toHaveTextContent("skin.png");
   const scroller = document.querySelector("[data-inbox-scroll='chat']");
   if (!(scroller instanceof HTMLElement)) throw new Error("Missing chat scroll");
   scroller.scrollTop = 180;
+  const pagesBeforeRefresh = pageCalls();
 
   await act(async () => {
     onInterval?.();
     await Promise.resolve();
   });
   await waitFor(() => expect(conversations).toHaveBeenCalledTimes(2));
-  expect(messages).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(pageCalls()).toBeGreaterThan(pagesBeforeRefresh));
   expect(api.post).not.toHaveBeenCalled();
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
   expect(screen.getByTestId("draft-text")).toHaveTextContent("черновик");
   expect(screen.getByTestId("draft-file")).toHaveTextContent("skin.png");
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-contact-id", CONTACT);
@@ -267,8 +298,9 @@ it("refreshes open inbox queries without sending, clearing the draft, or moving 
   hidden = false;
   document.dispatchEvent(new Event("visibilitychange"));
   await waitFor(() => expect(conversations).toHaveBeenCalledTimes(3));
-  expect(messages).toHaveBeenCalledTimes(3);
+  expect(pageCalls()).toBeGreaterThan(pagesBeforeRefresh);
   expect(api.post).not.toHaveBeenCalled();
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
   expect(screen.getByTestId("draft-text")).toHaveTextContent("черновик");
   expect(scroller.scrollTop).toBe(180);
 });

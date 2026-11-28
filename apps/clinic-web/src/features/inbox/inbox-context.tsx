@@ -117,7 +117,8 @@ function useContactSelection(
 }
 
 export function InboxProvider({ children }: { children: React.ReactNode }) {
-  const [contactId, setContactId] = React.useState<string | null>(null);
+  const [contactId, setContactIdState] = React.useState<string | null>(null);
+  const contactIdRef = React.useRef<string | null>(null);
   const [panel, setPanel] = React.useState<InboxPanel>("list");
   const [contextOpen, setContextOpen] = React.useState(true);
   const [pinnedToLatest, setPinnedToLatest] = React.useState(true);
@@ -125,6 +126,13 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
   const [drafts, setDrafts] = React.useState<Record<string, InboxDraft>>({});
   const setDraft = React.useCallback((id: string, draft: InboxDraft) => {
     setDrafts((current) => ({ ...current, [id]: draft }));
+  }, []);
+  const setContactId = React.useCallback((nextId: string | null) => {
+    if (contactIdRef.current !== nextId) {
+      contactIdRef.current = nextId;
+      setPinnedToLatest(true);
+    }
+    setContactIdState(nextId);
   }, []);
   useInboxRefresh();
   useContactSelection(setContactId, setPanel);
@@ -141,7 +149,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     setPinnedToLatest,
     setNewestVisibleMessageId,
     setDraft,
-  }), [contactId, contextOpen, drafts, newestVisibleMessageId, panel, pinnedToLatest, setDraft]);
+  }), [contactId, contextOpen, drafts, newestVisibleMessageId, panel, pinnedToLatest, setContactId, setDraft]);
   return <InboxContext.Provider value={value}>{children}</InboxContext.Provider>;
 }
 

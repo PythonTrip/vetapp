@@ -152,8 +152,9 @@ export function createHttpClient(options: { audience: Audience }) {
     body: FormData,
     fallbackMessage = "Request failed",
     authRecovery = true,
+    headers?: HeadersInit,
   ): Promise<T> {
-    const response = await fetchWithAuthRecovery(input, { method: "POST", body }, authRecovery);
+    const response = await fetchWithAuthRecovery(input, { method: "POST", body, headers }, authRecovery);
 
     const payload = await readPayload(response);
     if (!response.ok) throw apiError(response, payload, fallbackMessage);

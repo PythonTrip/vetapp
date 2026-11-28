@@ -36,6 +36,11 @@ export const clientsApi = {
 export const patientsApi = {
   list: (q = "", fallbackMessage = "Не удалось загрузить пациентов") =>
     api.get<PatientRecord[]>(searchUrl("/patients", q), fallbackMessage),
+  listByClient: (clientUuid: string, fallbackMessage = "Не удалось загрузить пациентов") =>
+    api.get<PatientRecord[]>(
+      `/patients?${new URLSearchParams({ client_uuid: clientUuid }).toString()}`,
+      fallbackMessage,
+    ),
   get: (id: string, fallbackMessage = "Пациент не найден") =>
     api.get<PatientRecord>(`/patients/${id}`, fallbackMessage),
   create: (body: PatientWrite, fallbackMessage = "Не удалось создать пациента") =>

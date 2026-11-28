@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from loguru import logger
 from sqlalchemy.orm import Session
 
@@ -48,8 +48,17 @@ def patch_client(client_id: UUID, payload: ClientUpdate, session: SessionDep) ->
 
 @patients_router.get("/patients", response_model=list[PatientRead])
 @logger.catch(reraise=True)
-def list_patients(session: SessionDep, q: Annotated[str, Query()] = "") -> list[PatientRead]:
-    return [PatientRead.model_validate(row) for row in repository.search_patients(session, q)]
+def list_patients(
+    request: Request,
+    session: SessionDep,
+    q: Annotated[str, Query()] = "",
+    client_uuid: Annotated[UUID | None, Query()] = None,
+) -> list[PatientRead]:
+    if client_uuid is None:
+        rows = repository.search_patients(session, q)
+    else:
+        rows = repository.list_client_patients(session, client_uuid, UUID(str(request.state.tenant_id)))
+    return [PatientRead.model_validate(row) for row in rows]
 
 
 @patients_router.post("/patients", response_model=PatientRead, status_code=201)

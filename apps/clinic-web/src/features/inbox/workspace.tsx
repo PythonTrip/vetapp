@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { ArrowLeft, PanelRight, X } from "lucide-react";
+import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { InboxProvider, isNarrowClinicShell, useInbox, type InboxPanel } from "@/features/inbox/inbox-context";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
@@ -94,15 +95,15 @@ export function InboxWorkspaceLayout() {
               <PanelRight />
             </Button>
           </header>
-          <div data-inbox-scroll="chat" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
-            {contactId === null ? (
+          {contactId === null ? (
+            <div data-inbox-scroll="chat" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
               <div className="flex h-full min-h-40 items-center justify-center p-6 text-center">
                 <h2 className="text-lg font-semibold text-foreground">Выберите переписку</h2>
               </div>
-            ) : (
-              <div data-inbox-chat-body className="min-h-full" />
-            )}
-          </div>
+            </div>
+          ) : (
+            <ChatPanel key={contactId} />
+          )}
         </section>
 
         <aside

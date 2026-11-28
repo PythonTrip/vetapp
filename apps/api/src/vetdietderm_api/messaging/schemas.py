@@ -79,3 +79,8 @@ class ConversationMessageRead(BaseModel):
     next_attempt_at: datetime | None
     delivery_error: str | None
     created_at: datetime
+
+
+class ConversationMessagePage(BaseModel):
+    messages: list[ConversationMessageRead]
+    has_earlier: bool

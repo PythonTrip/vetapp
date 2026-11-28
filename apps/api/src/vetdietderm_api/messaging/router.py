@@ -1,9 +1,9 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from loguru import logger
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, with_expression
 
@@ -19,6 +19,7 @@ from vetdietderm_api.messaging.schemas import (
     ContactLinkEventRead,
     ContactRead,
     ContactUpdate,
+    ConversationMessagePage,
     ConversationMessageRead,
     MessagePatientUpdate,
 )
@@ -86,6 +87,43 @@ def messages_with_patient(clinic_id: UUID):
             & (Patient.tenant_id == ClinicContact.clinic_id),
         )
         .options(with_expression(ConversationMessage.patient_current, Patient.uuid.is_not(None)))
+    )
+
+
+@contacts.get("/{contact_id}/messages/page")
+def get_contact_message_page(
+    contact_id: UUID,
+    request: Request,
+    db: DatabaseSession,
+    before: Annotated[UUID | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 50,
+) -> ConversationMessagePage:
+    clinic_id = UUID(str(request.state.tenant_id))
+    _, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db)
+    statement = messages_with_patient(clinic_id).where(
+        ConversationMessage.conversation_uuid == conversation_uuid,
+    )
+    if before is not None:
+        cursor = db.scalar(statement.where(ConversationMessage.uuid == before))
+        if cursor is None:
+            raise HTTPException(404, "Запись не найдена")
+        statement = statement.where(or_(
+            ConversationMessage.occurred_at < cursor.occurred_at,
+            and_(
+                ConversationMessage.occurred_at == cursor.occurred_at,
+                ConversationMessage.uuid < cursor.uuid,
+            ),
+        ))
+    loaded = list(db.scalars(
+        statement.order_by(
+            ConversationMessage.occurred_at.desc(), ConversationMessage.uuid.desc(),
+        ).limit(limit + 1)
+    ))
+    has_earlier = len(loaded) > limit
+    selected = list(reversed(loaded[:limit]))
+    return ConversationMessagePage(
+        messages=[ConversationMessageRead.model_validate(message) for message in selected],
+        has_earlier=has_earlier,
     )
 
 

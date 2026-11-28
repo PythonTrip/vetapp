@@ -4,7 +4,7 @@ prd_id: 2026-11-28-clinic-inbox
 cycle_id: 2026-11-28-clinic-inbox
 cycle_slug: clinic-inbox
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: S
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Messages Navigation and Home Shortcuts
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 The clinic shell and the home shortcuts gain «Сообщения», described as «Связь с владельцами». The patients shortcut stops promising the removed communications journal. Patient, appointment, and bot-settings screens keep their current jobs. No domain status, send rule, role, or file rule changes in this issue.
@@ -54,3 +54,12 @@ The clinic shell and the home shortcuts gain «Сообщения», described a
 - Activate the other five navigation items and confirm their existing pages open.
 - Search `apps/clinic-web/src/app/page.tsx` and confirm it does not contain `коммуникации`.
 - Run `pnpm --filter vetdietderm-web check`.
+
+## SDD evidence
+- issue=messages-navigation profile=standard attempt=0 fixes=0/2 reformat=not used. Named profile mega-implementer. No fallback.
+- Prerequisite inbox-workspace is Done. Chat is Done and must not be reverted.
+- Development DONE_WITH_CONCERNS. Verification limited. HEAD d2fe6733bfb707cee45284552f6e7ad49c264e49, worktree dirty.
+- Passed: pnpm --filter vetdietderm-web check. page.tsx has no коммуникации.
+- Skipped: signed-in home, messages at desktop and below 768px, and the other five navigation items. Docker daemon is not running and localhost:3000 is down.
+- Review attempt 0: Spec PASS, Standards PASS, 0 findings. Fixes 0/2. Reformat not used. Named profiles mega-implementer and mega-reviewer. No fallback. Issue Done.
+- Cycle 2026-11-28-clinic-inbox stays In Progress. read-state, conversation-list, client-context, and patient-card-entry are not Done.

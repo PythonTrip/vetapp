@@ -4,7 +4,7 @@ prd_id: 2026-11-28-clinic-inbox
 cycle_id: 2026-11-28-clinic-inbox
 cycle_slug: clinic-inbox
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Chat
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 Choosing a conversation opens its Telegram thread in the inbox chat panel. The staff member reads the history, sees delivery on outbound Telegram messages, and replies with text, one allowed file, or both. A message can carry one Patient tag. The composer never sends staff metadata, and a stored message cannot be edited or deleted.
@@ -82,3 +82,15 @@ Choosing a conversation opens its Telegram thread in the inbox chat panel. The s
 - Tag a current patient, confirm a foreign patient is rejected, and confirm a viewer cannot open the tag actions.
 - Disconnect the bot from settings and confirm the composer shows «Бот отключён» and «Отправка сообщений недоступна» without the token.
 - Run `pnpm api:check` and `pnpm --filter vetdietderm-web check`.
+
+## SDD evidence
+- issue=chat profile=standard attempt=0 fixes=0/2 reformat=not used. Named profile mega-implementer. No fallback.
+- Development report DONE_WITH_CONCERNS. Developer verification limited. HEAD d2fe6733bfb707cee45284552f6e7ad49c264e49, worktree dirty.
+- Passed: pnpm api:check; pnpm --filter vetdietderm-web check; inbox tests 19; api-client tests 11.
+- Skipped: API integration tests because PostgreSQL timed out and the Docker daemon is not running. Signed-in browser, live Telegram, a clinic with more than 50 messages, and disconnecting the bot in settings were not run.
+- Review attempt 0: Spec FAIL (SPEC-1 Important). Standards PASS. Do not mark Done.
+- SPEC-1: pinnedToLatest is inbox-global and is not reset when contactId changes, so the next conversation can stay at the top of the latest page.
+- Diagnosis attempt 0: READY_FOR_FIX. Root cause: one inbox-wide pinnedToLatest is not reset by setContactId, and the remounted ChatPanel scrolls to the latest message only when that flag is already true. Two red tests remain in apps/clinic-web/src/features/inbox/chat.test.tsx.
+- Repair attempt 1, fixes 1/2: DONE. setContactId sets pinnedToLatest when the contact id changes. chat vitest 15 passed. clinic-web check passed. Verification remains limited: API integration, signed-in browser, live Telegram, a 50+ clinic, and settings bot disconnect were not run. HEAD d2fe6733bfb707cee45284552f6e7ad49c264e49, worktree dirty.
+- Review attempt 1: Spec PASS, Standards PASS, 0 findings. SPEC-1 closed. Fixes 1/2. Reformat not used. Named profiles mega-implementer, mega-reviewer, mega-diagnoser. No fallback. Issue Done.
+- Cycle 2026-11-28-clinic-inbox stays In Progress. Other cycle issues are not Done.
