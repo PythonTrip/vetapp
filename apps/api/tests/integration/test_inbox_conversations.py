@@ -166,7 +166,7 @@ def test_inbox_lists_newest_message_first_with_previews_and_unread_counts(api_cl
     assert text_row["profile_name"] == "Анна Профиль"
     assert text_row["username"] == "anna_pet"
     assert text_row["unread"] is True
-    assert text_row["latest_at"].startswith("2026-11-21T10:00:00")
+    assert datetime.fromisoformat(text_row["latest_at"]) == same_time
 
     assert by_contact[image_id]["preview"] == "Изображение"
     assert by_contact[image_id]["client_uuid"] is None

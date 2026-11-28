@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "@/shared/api/client";
 import { patientsApi, type PatientConversationLink, type PatientRecord } from "@/features/patients/api";
@@ -154,4 +154,22 @@ it("disables a second press while conversations are loading and retries a failed
   conversations.mockResolvedValueOnce([link({ contact_uuid: ANNA, local_name: "Анна" })]);
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
   await waitFor(() => expect(push).toHaveBeenCalledWith(`/messages?contact=${ANNA}`));
+});
+
+// The pending request currently survives unmount and still triggers navigation.
+it.fails("does not navigate to the inbox after leaving the patient card during loading", async () => {
+  let release: (rows: PatientConversationLink[]) => void = () => undefined;
+  vi.spyOn(patientsApi, "conversations").mockImplementation(
+    () => new Promise((resolve) => { release = resolve; }),
+  );
+  const card = renderCard();
+  await openMessages();
+  expect(screen.getByRole("button", { name: "Загрузка переписок…" })).toBeDisabled();
+
+  card.unmount();
+  await act(async () => {
+    release([link({ contact_uuid: ANNA, local_name: "Анна" })]);
+  });
+
+  expect(push).not.toHaveBeenCalled();
 });

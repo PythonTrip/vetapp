@@ -88,6 +88,15 @@ def test_read_cursor_is_private_and_advances_through_send_replay(delivery_app, s
         with get_session_factory()() as db:
             return unread_message_exists(db, CLINIC, user_id, conversation_id)
 
+    def assert_inbox(client, *, is_unread):
+        listed = client.get("/inbox/conversations")
+        assert listed.status_code == 200, listed.text
+        rows = {row["conversation_uuid"]: row["unread"] for row in listed.json()}
+        assert rows == {str(conversation_id): is_unread, str(empty.uuid): False}
+        count = client.get("/inbox/unread-count")
+        assert count.status_code == 200, count.text
+        assert count.json() == {"count": int(is_unread)}
+
     with (
         staff_client(delivery_app, "editor@example.test") as staff,
         staff_client(delivery_app) as other,
@@ -111,6 +120,9 @@ def test_read_cursor_is_private_and_advances_through_send_replay(delivery_app, s
         assert not unread(colleague)
         assert unread(author)
 
+        assert_inbox(other, is_unread=False)
+        assert_inbox(staff, is_unread=True)
+
         advance = router.advance_read_cursor
 
         def fail_after_advancing(*args):
@@ -127,6 +139,8 @@ def test_read_cursor_is_private_and_advances_through_send_replay(delivery_app, s
         assert sent.status_code == 201, sent.text
         assert not unread(author)
         assert unread(colleague)
+        assert_inbox(staff, is_unread=False)
+        assert_inbox(other, is_unread=True)
         with get_session_factory().begin() as db:
             db.execute(delete(ConversationReadState).where(ConversationReadState.user_id == author))
         assert unread(author)

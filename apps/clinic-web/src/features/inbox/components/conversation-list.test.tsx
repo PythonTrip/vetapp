@@ -303,6 +303,23 @@ it("shows the API error and retry", async () => {
   expect(await screen.findByRole("button", { name: /Анна/ })).toBeInTheDocument();
 });
 
+// Cached rows currently suppress the refresh error and the retry control.
+it.fails("shows a retry when refreshing the conversation list fails after a successful load", async () => {
+  seedRows();
+  renderList();
+  await screen.findByRole("button", { name: /Анна/ });
+
+  state.conversationsError = new ApiError("Список диалогов недоступен", 422);
+  fireEvent(document, new Event("visibilitychange"));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("Список диалогов недоступен");
+  state.conversationsError = null;
+  state.rows = [row({ local_name: "Анна Петрова" })];
+  fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByRole("button", { name: /Анна Петрова/ })).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("selects a conversation, keeps another draft, and opens chat below md", async () => {
   seedRows();
   const view = renderList();
