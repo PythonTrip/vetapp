@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/features/authentication/auth-provider";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -16,7 +17,10 @@ import {
   Users,
 } from "lucide-react";
 import { useTheme } from "next-themes";
+import { inboxApi, inboxUnreadCountQueryKey } from "@/features/inbox/api";
+import { unreadDialogLabel } from "@/features/inbox/plural";
 import { cn } from "@/shared/lib/utils";
+import { retryUnlessClientError } from "@/shared/api/query";
 import { Button } from "@/shared/ui/button";
 import { sectionFromPathname, type AppSection } from "@/app/_lib/navigation";
 import { ConnectionStatus } from "@/shared/ui/connection-status";
@@ -72,6 +76,32 @@ const NAV_ITEMS: {
   },
 ];
 
+function useInboxUnreadCount(): number | null {
+  const { user } = useAuth();
+  const unread = useQuery({
+    queryKey: inboxUnreadCountQueryKey,
+    queryFn: () => inboxApi.unreadCount(),
+    enabled: Boolean(user?.organization?.org_id),
+    retry: retryUnlessClientError,
+  });
+  return typeof unread.data?.count === "number" ? unread.data.count : null;
+}
+
+function UnreadCountBadge({ count, active }: { count: number; active: boolean }) {
+  if (count <= 0) return null;
+  return (
+    <span
+      aria-label={unreadDialogLabel(count)}
+      className={cn(
+        "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none",
+        active ? "bg-primary-foreground text-primary" : "bg-primary text-primary-foreground",
+      )}
+    >
+      {count}
+    </span>
+  );
+}
+
 function ThemeToggle() {
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
@@ -92,6 +122,7 @@ function ThemeToggle() {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
+  const unreadCount = useInboxUnreadCount();
   const clinicName = user?.organization?.name;
   const pathname = usePathname();
   const activeSection = sectionFromPathname(pathname);
@@ -139,6 +170,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div className="flex min-w-0 flex-col">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="text-[13px] font-semibold leading-tight">{item.label}</span>
+                      {item.id === "messages" && unreadCount !== null ? (
+                        <UnreadCountBadge count={unreadCount} active={active} />
+                      ) : null}
                     </span>
                     <span
                       className={cn(
@@ -185,6 +219,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <item.icon className="h-3.5 w-3.5 shrink-0" />
                   <span className="flex w-full min-w-0 items-center justify-center gap-0.5">
                     <span className="min-w-0 max-w-full truncate">{item.label}</span>
+                    {item.id === "messages" && unreadCount !== null ? (
+                      <UnreadCountBadge count={unreadCount} active={active} />
+                    ) : null}
                   </span>
                 </Link>
               );

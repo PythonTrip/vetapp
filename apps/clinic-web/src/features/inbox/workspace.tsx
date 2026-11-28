@@ -3,6 +3,7 @@
 import * as React from "react";
 import { ArrowLeft, PanelRight, X } from "lucide-react";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
+import { ConversationList } from "@/features/inbox/components/conversation-list";
 import { ClientContext } from "@/features/inbox/components/client-context";
 import { InboxProvider, isNarrowClinicShell, useInbox, type InboxPanel } from "@/features/inbox/inbox-context";
 import { useReadState } from "@/features/inbox/use-read-state";
@@ -69,7 +70,9 @@ export function InboxWorkspaceLayout() {
               Контекст
             </Button>
           </div>
-          <div data-inbox-slot-body="list" className="min-h-0 flex-1 overflow-y-auto" />
+          <div data-inbox-slot-body="list" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <ConversationList />
+          </div>
         </section>
 
         <section

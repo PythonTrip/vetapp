@@ -4,7 +4,7 @@ prd_id: 2026-11-28-clinic-inbox
 cycle_id: 2026-11-28-clinic-inbox
 cycle_slug: clinic-inbox
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Patient Card Entry
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 The client block on the patient card gains «Сообщения». One linked Telegram contact opens that conversation. Several contacts ask the staff member to pick one, and a conversation that currently tags this patient is marked. No linked contact explains that the thread appears after a link, and the action does not create a contact. This issue does not add a Client page.
@@ -49,12 +49,12 @@ The client block on the patient card gains «Сообщения». One linked Te
 - `packages/api-contract/src/generated.ts`
 
 ## Implementation Steps
-- [ ] Step 1: Add `PatientConversationLink` and `GET /patients/{patient_id}/conversations` with the current-tag rule and the empty-list response.
-- [ ] Step 2: Run `pnpm api:generate`.
-- [ ] Step 3: Add the client function on the patients API without importing `features/inbox`.
-- [ ] Step 4: Add the «Сообщения» button, the one-contact navigation, the multi-contact dialog, and the zero-contact copy to `OwnerPanel`.
-- [ ] Step 5: Add the loading label and the error state with «Повторить».
-- [ ] Step 6: Run `pnpm api:check` and `pnpm --filter vetdietderm-web check`, then walk the three contact counts at a desktop width and below 768px.
+- [x] Step 1: Add `PatientConversationLink` and `GET /patients/{patient_id}/conversations` with the current-tag rule and the empty-list response.
+- [x] Step 2: Run `pnpm api:generate`.
+- [x] Step 3: Add the client function on the patients API without importing `features/inbox`.
+- [x] Step 4: Add the «Сообщения» button, the one-contact navigation, the multi-contact dialog, and the zero-contact copy to `OwnerPanel`.
+- [x] Step 5: Add the loading label and the error state with «Повторить».
+- [x] Step 6: Run `pnpm api:check` and `pnpm --filter vetdietderm-web check`, then walk the three contact counts at a desktop width and below 768px.
 
 ## Verification
 - On a patient whose client has one linked contact, press «Сообщения» and confirm the inbox opens on that conversation. Repeat below 768px and confirm the chat panel is active.
@@ -62,3 +62,12 @@ The client block on the patient card gains «Сообщения». One linked Te
 - On a patient whose client has no contact, confirm the empty copy and that the contact count in the clinic does not change.
 - As a viewer, confirm the button still opens the conversation.
 - Run `pnpm api:check` and `pnpm --filter vetdietderm-web check`.
+
+## SDD Evidence
+- attempt 0, profile standard, fixes 0/2, reformat not used, named profile mega-implementer.
+- development DONE_WITH_CONCERNS. Verification limited. HEAD aa9a68304b341563ba552e27698c0f85c6656b62, worktree dirty.
+- Passed: pnpm api:check; pnpm --filter vetdietderm-web check; Happy DOM one, two, and zero contacts at 1280px and 375px; loading and retry.
+- Skipped: integration test because PostgreSQL 127.0.0.1:15432 timed out; signed-in browser walk; viewer send confirmation. Chat send rules were not changed.
+- Next: review-change, both axes.
+- review PASS. Spec PASS, Standards PASS, findings 0. Reviewer: mega-reviewer. Reformat not used.
+- Accepted. Fixes 0/2. Integration pytest, signed-in browser, and viewer send confirmation remain explicit skips.

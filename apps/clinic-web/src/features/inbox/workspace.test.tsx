@@ -1,5 +1,5 @@
 import * as React from "react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppShell } from "@/app/_components/app-shell";
@@ -7,7 +7,6 @@ import { ApiError, api } from "@/shared/api/client";
 import {
   INBOX_REFRESH_MS,
   InboxProvider,
-  inboxConversationsQueryKey,
   useInbox,
 } from "@/features/inbox/inbox-context";
 import { InboxWorkspace, InboxWorkspaceLayout } from "@/features/inbox/workspace";
@@ -144,7 +143,7 @@ it("leaves an unknown or foreign contact unselected and does not create one", as
   navigation.params = new URLSearchParams("contact=not-a-contact");
   const first = renderWorkspace();
   await act(async () => { await Promise.resolve(); });
-  expect(api.get).not.toHaveBeenCalled();
+  expect(api.get.mock.calls.some((call) => String(call[0]).startsWith("/contacts/"))).toBe(false);
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
   first.unmount();
@@ -213,7 +212,6 @@ it("keeps the list panel on a wide shell and hides context without removing list
 });
 
 it("refreshes open inbox queries without sending, clearing the draft, or moving the chat scroll", async () => {
-  const conversations = vi.fn(async () => []);
   const file = new File(["png"], "skin.png", { type: "image/png" });
   let hidden = false;
   let onInterval: (() => void) | undefined;
@@ -231,10 +229,10 @@ it("refreshes open inbox queries without sending, clearing the draft, or moving 
     return api.get.mock.calls.filter((call) => String(call[0]).includes("/messages/page")).length;
   }
 
-  function Queries() {
-    useQuery({ queryKey: inboxConversationsQueryKey, queryFn: conversations });
-    return null;
+  function listCalls() {
+    return api.get.mock.calls.filter((call) => call[0] === "/inbox/conversations").length;
   }
+
   function DraftProbe() {
     const inbox = useInbox();
     const draft = inbox.drafts[CONTACT];
@@ -259,14 +257,13 @@ it("refreshes open inbox queries without sending, clearing the draft, or moving 
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <InboxProvider>
-        <Queries />
         <InboxWorkspaceLayout />
         <DraftProbe />
       </InboxProvider>
     </QueryClientProvider>,
   );
 
-  await waitFor(() => expect(conversations).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(listCalls()).toBe(1));
   fireEvent.click(screen.getByRole("button", { name: "Записать черновик" }));
   await waitFor(() => expect(screen.getByTestId("draft-text")).toHaveTextContent("черновик"));
   await waitFor(() => expect(pageCalls()).toBeGreaterThan(0));
@@ -280,7 +277,7 @@ it("refreshes open inbox queries without sending, clearing the draft, or moving 
     onInterval?.();
     await Promise.resolve();
   });
-  await waitFor(() => expect(conversations).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(listCalls()).toBe(2));
   await waitFor(() => expect(pageCalls()).toBeGreaterThan(pagesBeforeRefresh));
   expect(api.post).not.toHaveBeenCalled();
   expect(binaryApi.apiUpload).not.toHaveBeenCalled();
@@ -295,11 +292,11 @@ it("refreshes open inbox queries without sending, clearing the draft, or moving 
     onInterval?.();
     await Promise.resolve();
   });
-  expect(conversations).toHaveBeenCalledTimes(2);
+  expect(listCalls()).toBe(2);
 
   hidden = false;
   document.dispatchEvent(new Event("visibilitychange"));
-  await waitFor(() => expect(conversations).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(listCalls()).toBe(3));
   expect(pageCalls()).toBeGreaterThan(pagesBeforeRefresh);
   expect(api.post).not.toHaveBeenCalled();
   expect(binaryApi.apiUpload).not.toHaveBeenCalled();

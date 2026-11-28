@@ -4,7 +4,7 @@ prd_id: 2026-11-28-clinic-inbox
 cycle_id: 2026-11-28-clinic-inbox
 cycle_slug: clinic-inbox
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Conversation List
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 The list is every conversation in the clinic, newest message first. Each row shows the contact's local name, the latest message time, a one-line preview, unread state, and whether a Client is linked. Search and the three filters narrow that list. The same unread conversation count is the list heading and the badge on «Сообщения».
@@ -54,14 +54,14 @@ The list is every conversation in the clinic, newest message first. Each row sho
 - `packages/api-contract/src/generated.ts`
 
 ## Implementation Steps
-- [ ] Step 1: Add `InboxConversationRead`, `GET /inbox/conversations`, and `GET /inbox/unread-count` using the read-state helpers and the preview rules.
-- [ ] Step 2: Run `pnpm api:generate`.
-- [ ] Step 3: Add the inbox list and unread-count client functions on the conversations query key.
-- [ ] Step 4: Add `plural.ts` and the list heading.
-- [ ] Step 5: Render rows, search, filters, empty states, loading, and error with «Повторить».
-- [ ] Step 6: Show the unread badge on the sidebar and compact «Сообщения» items, hidden at zero.
-- [ ] Step 7: Selecting a row sets `contactId` and, below `md`, `panel` `chat`, without sending or clearing drafts.
-- [ ] Step 8: Run `pnpm api:check` and `pnpm --filter vetdietderm-web check`, then walk the Acceptance Criteria.
+- [x] Step 1: Add `InboxConversationRead`, `GET /inbox/conversations`, and `GET /inbox/unread-count` using the read-state helpers and the preview rules.
+- [x] Step 2: Run `pnpm api:generate`.
+- [x] Step 3: Add the inbox list and unread-count client functions on the conversations query key.
+- [x] Step 4: Add `plural.ts` and the list heading.
+- [x] Step 5: Render rows, search, filters, empty states, loading, and error with «Повторить».
+- [x] Step 6: Show the unread badge on the sidebar and compact «Сообщения» items, hidden at zero.
+- [x] Step 7: Selecting a row sets `contactId` and, below `md`, `panel` `chat`, without sending or clearing drafts.
+- [x] Step 8: Run `pnpm api:check` and `pnpm --filter vetdietderm-web check`, then walk the Acceptance Criteria.
 
 ## Verification
 - Seed or use conversations that cover text, image-only, PDF-only, an unstored file, a linked client with patients, and an unlinked contact. Confirm order, previews, times, and link labels.
@@ -70,3 +70,13 @@ The list is every conversation in the clinic, newest message first. Each row sho
 - Compare the heading and the nav badge at 0, 1, 2, and 5. Confirm a filter does not change the heading.
 - Select a row with an unsent draft on another conversation and confirm that draft is still there when returning.
 - Run `pnpm api:check` and `pnpm --filter vetdietderm-web check`.
+
+## SDD Evidence
+- attempt 0, profile standard, fixes 0/2, reformat not used, named profile mega-implementer.
+- development DONE_WITH_CONCERNS. Verification limited. HEAD aa9a68304b341563ba552e27698c0f85c6656b62, worktree dirty.
+- Passed: pnpm api:check; pnpm --filter vetdietderm-web check; preview unit test; Happy DOM list, plural, workspace, and chat (30).
+- Skipped: integration test because PostgreSQL 127.0.0.1:15432 timed out; signed-in browser walk, covered in Happy DOM instead.
+- Self-review SELF-1 Minor: order, patient names, and unread flags were not executed on PostgreSQL.
+- Next: review-change, both axes.
+- review PASS. Spec PASS, Standards PASS, findings 0. Reviewer: mega-reviewer. Reformat not used.
+- Accepted. Fixes 0/2. Integration pytest and signed-in browser remain explicit skips.

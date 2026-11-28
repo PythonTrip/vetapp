@@ -16,6 +16,8 @@ export type PatientWrite = Schemas["PatientCreate"];
 
 export type PatientPatch = Schemas["PatientUpdate"];
 
+export type PatientConversationLink = Schemas["PatientConversationLink"];
+
 function searchUrl(path: string, q: string): string {
   const params = new URLSearchParams();
   params.set("q", q);
@@ -47,4 +49,6 @@ export const patientsApi = {
     api.post<PatientRecord>("/patients", body, fallbackMessage),
   update: (id: string, body: PatientPatch, fallbackMessage = "Не удалось сохранить пациента") =>
     api.patch<PatientRecord>(`/patients/${id}`, body, fallbackMessage),
+  conversations: (patientId: string, fallbackMessage = "Не удалось загрузить переписки") =>
+    api.get<PatientConversationLink[]>(`/patients/${patientId}/conversations`, fallbackMessage),
 };

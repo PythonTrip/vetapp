@@ -6,6 +6,10 @@ export type ContactLinkEvent = Schemas["ContactLinkEventRead"];
 export type ConversationMessage = Schemas["ConversationMessageRead"];
 export type ConversationMessagePage = Schemas["ConversationMessagePage"];
 export type ClinicBotRecord = Schemas["ClinicBotRead"];
+export type InboxConversation = Schemas["InboxConversationRead"];
+export type InboxUnreadCount = Schemas["InboxUnreadCount"];
+
+export const inboxUnreadCountQueryKey = ["inbox", "conversations", "unread-count"] as const;
 
 export const inboxApi = {
   getContact: (contactId: string) =>
@@ -62,4 +66,8 @@ export const inboxApi = {
       "Не удалось обновить метку",
     ),
   clinicBot: () => api.get<ClinicBotRecord>("/clinic-bot", "Не удалось проверить бота"),
+  listConversations: () =>
+    api.get<InboxConversation[]>("/inbox/conversations", "Не удалось загрузить диалоги"),
+  unreadCount: () =>
+    api.get<InboxUnreadCount>("/inbox/unread-count", "Не удалось загрузить число непрочитанных"),
 };

@@ -90,3 +90,28 @@ class ConversationMessageRead(BaseModel):
 class ConversationMessagePage(BaseModel):
     messages: list[ConversationMessageRead]
     has_earlier: bool
+
+
+class InboxConversationRead(BaseModel):
+    contact_uuid: UUID
+    conversation_uuid: UUID
+    local_name: str
+    profile_name: str | None
+    username: str | None
+    client_uuid: UUID | None
+    client_name: str | None
+    patient_names: list[str]
+    latest_at: datetime | None
+    preview: str | None
+    unread: bool
+
+
+class InboxUnreadCount(BaseModel):
+    count: int
+
+
+class PatientConversationLink(BaseModel):
+    contact_uuid: UUID
+    conversation_uuid: UUID
+    local_name: str
+    has_current_patient_tag: bool
