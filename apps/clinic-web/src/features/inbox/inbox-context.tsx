@@ -1,0 +1,152 @@
+"use client";
+
+import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
+import { ApiError } from "@/shared/api/client";
+import { inboxApi } from "@/features/inbox/api";
+
+export const INBOX_REFRESH_MS = 10_000;
+
+const NARROW_SHELL_QUERY = "(max-width: 767px)";
+const CONTACT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const inboxConversationsQueryKey = ["inbox", "conversations"] as const;
+
+export function inboxMessagesQueryKey(contactId: string | null) {
+  return ["inbox", "messages", contactId] as const;
+}
+
+export type InboxPanel = "list" | "chat" | "context";
+
+export type InboxDraft = {
+  text: string;
+  file: File | null;
+};
+
+export type InboxState = {
+  contactId: string | null;
+  panel: InboxPanel;
+  contextOpen: boolean;
+  pinnedToLatest: boolean;
+  newestVisibleMessageId: string | null;
+  drafts: Readonly<Record<string, InboxDraft>>;
+  setContactId: (contactId: string | null) => void;
+  setPanel: (panel: InboxPanel) => void;
+  setContextOpen: (open: boolean) => void;
+  setPinnedToLatest: (pinned: boolean) => void;
+  setNewestVisibleMessageId: (messageId: string | null) => void;
+  setDraft: (contactId: string, draft: InboxDraft) => void;
+};
+
+const InboxContext = React.createContext<InboxState | null>(null);
+
+export function isNarrowClinicShell(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(NARROW_SHELL_QUERY).matches;
+}
+
+function refetchOpenInbox(queryClient: ReturnType<typeof useQueryClient>) {
+  const tasks = [
+    queryClient.refetchQueries({ queryKey: inboxConversationsQueryKey, type: "active" }),
+    queryClient.refetchQueries({ queryKey: ["inbox", "messages"], type: "active" }),
+  ];
+  for (const task of tasks) void task.catch(() => undefined);
+}
+
+function useInboxRefresh() {
+  const queryClient = useQueryClient();
+  React.useEffect(() => {
+    let timer: number | undefined;
+    const stop = () => {
+      if (timer !== undefined) window.clearInterval(timer);
+      timer = undefined;
+    };
+    const start = () => {
+      stop();
+      if (document.hidden) return;
+      timer = window.setInterval(() => {
+        if (!document.hidden) refetchOpenInbox(queryClient);
+      }, INBOX_REFRESH_MS);
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stop();
+        return;
+      }
+      refetchOpenInbox(queryClient);
+      start();
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [queryClient]);
+}
+
+function useContactSelection(
+  setContactId: (contactId: string | null) => void,
+  setPanel: (panel: InboxPanel) => void,
+) {
+  const contactParam = useSearchParams().get("contact");
+  React.useEffect(() => {
+    const requested = contactParam?.trim() ?? "";
+    if (!requested) return;
+    if (!CONTACT_UUID.test(requested)) {
+      setContactId(null);
+      return;
+    }
+    let cancelled = false;
+    void inboxApi.getContact(requested).then(
+      (contact) => {
+        if (cancelled) return;
+        setContactId(contact.uuid);
+        if (isNarrowClinicShell()) setPanel("chat");
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof ApiError && (error.status === 404 || error.status === 422)) setContactId(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [contactParam, setContactId, setPanel]);
+}
+
+export function InboxProvider({ children }: { children: React.ReactNode }) {
+  const [contactId, setContactId] = React.useState<string | null>(null);
+  const [panel, setPanel] = React.useState<InboxPanel>("list");
+  const [contextOpen, setContextOpen] = React.useState(true);
+  const [pinnedToLatest, setPinnedToLatest] = React.useState(true);
+  const [newestVisibleMessageId, setNewestVisibleMessageId] = React.useState<string | null>(null);
+  const [drafts, setDrafts] = React.useState<Record<string, InboxDraft>>({});
+  const setDraft = React.useCallback((id: string, draft: InboxDraft) => {
+    setDrafts((current) => ({ ...current, [id]: draft }));
+  }, []);
+  useInboxRefresh();
+  useContactSelection(setContactId, setPanel);
+  const value = React.useMemo<InboxState>(() => ({
+    contactId,
+    panel,
+    contextOpen,
+    pinnedToLatest,
+    newestVisibleMessageId,
+    drafts,
+    setContactId,
+    setPanel,
+    setContextOpen,
+    setPinnedToLatest,
+    setNewestVisibleMessageId,
+    setDraft,
+  }), [contactId, contextOpen, drafts, newestVisibleMessageId, panel, pinnedToLatest, setDraft]);
+  return <InboxContext.Provider value={value}>{children}</InboxContext.Provider>;
+}
+
+export function useInbox(): InboxState {
+  const value = React.useContext(InboxContext);
+  if (!value) throw new Error("useInbox must be used within InboxProvider");
+  return value;
+}

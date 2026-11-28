@@ -4,7 +4,7 @@ prd_id: 2026-11-28-clinic-inbox
 cycle_id: 2026-11-28-clinic-inbox
 cycle_slug: clinic-inbox
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Inbox Workspace
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 «Сообщения» is a staff workspace inside the existing clinic shell. On a wide workspace it shows the conversation list, the chat, and the client context. Narrower desktop widths keep the list and the chat, and open the context over the workspace. The shell's existing narrow breakpoint shows one panel at a time. An open workspace refreshes in place and keeps the selected conversation, the reading scroll position, and any unsent draft.
@@ -51,14 +51,14 @@ Status: Not Started
 - `apps/clinic-web/ARCHITECTURE.md`
 
 ## Implementation Steps
-- [ ] Step 1: Add `apps/clinic-web/src/app/messages/page.tsx` that renders the inbox workspace inside the existing shell.
-- [ ] Step 2: Create `inbox-context.tsx` with `contactId`, `panel`, `contextOpen`, `pinnedToLatest`, `newestVisibleMessageId`, `drafts`, and the two query keys named in Requirements.
-- [ ] Step 3: Create `workspace.tsx` with the three slots, the narrow one-panel flow, the 960px container split, the context overlay, and the «Выберите переписку» empty chat.
-- [ ] Step 4: Read the `contact` search param and apply the selection and narrow-panel rules in Requirements.
-- [ ] Step 5: Add the 10-second visibility-aware refetch of the inbox query keys without sending or clearing selection, scroll, or drafts.
-- [ ] Step 6: Update the shell `main` overflow so `[data-inbox-workspace]` scrolls inside the panels at every breakpoint.
-- [ ] Step 7: Register the `inbox` public dependencies in `architecture.test.ts` and `ARCHITECTURE.md`.
-- [ ] Step 8: Run `pnpm --filter vetdietderm-web check` and walk the widths and the `contact` param from Acceptance Criteria.
+- [x] Step 1: Add `apps/clinic-web/src/app/messages/page.tsx` that renders the inbox workspace inside the existing shell.
+- [x] Step 2: Create `inbox-context.tsx` with `contactId`, `panel`, `contextOpen`, `pinnedToLatest`, `newestVisibleMessageId`, `drafts`, and the two query keys named in Requirements.
+- [x] Step 3: Create `workspace.tsx` with the three slots, the narrow one-panel flow, the 960px container split, the context overlay, and the «Выберите переписку» empty chat.
+- [x] Step 4: Read the `contact` search param and apply the selection and narrow-panel rules in Requirements.
+- [x] Step 5: Add the 10-second visibility-aware refetch of the inbox query keys without sending or clearing selection, scroll, or drafts.
+- [x] Step 6: Update the shell `main` overflow so `[data-inbox-workspace]` scrolls inside the panels at every breakpoint.
+- [x] Step 7: Register the `inbox` public dependencies in `architecture.test.ts` and `ARCHITECTURE.md`.
+- [x] Step 8: Run `pnpm --filter vetdietderm-web check` and walk the widths and the `contact` param from Acceptance Criteria.
 
 ## Verification
 - Open `/messages` signed in and confirm the shell, the empty chat copy, and the panel rules below 768px, between 768px and a workspace narrower than 960px, and at a workspace at least 960px wide.

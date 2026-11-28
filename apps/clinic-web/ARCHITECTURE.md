@@ -18,6 +18,7 @@ src/
     appointments/      # расписание, записи и API анкет визитов
     authentication/    # account API, auth context, workspace и организация
     owner-cabinet/     # staff-очереди регистраций/визитов, clinic bot, чат
+    inbox/             # рабочее место переписок клиники
   shared/
     api/               # транспорт, ошибки, retry и тип доступа к API-схеме
     domain/            # подписи визитов/животных для staff UI
@@ -65,6 +66,7 @@ Owner Cabinet host и owner auth удалены из runtime (архив `archiv
 | encounters | patients: `api` (типы); authentication: `auth-provider` |
 | nutrition | patients: `api`, `form`, `hooks` |
 | owner-cabinet | patients: `form`, `hooks`; appointments: `api`, `labels`; authentication: `auth-provider` |
+| inbox | authentication: `auth-provider`; patients: `api`, `hooks` |
 
 Импорты UI другой feature делаются в композиции приложения. Features не
 импортируют `app/`; `shared/` не импортирует ни features, ни `app/`.
