@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ClientContext } from "@/features/inbox/components/client-context";
 import { InboxProvider, useInbox } from "@/features/inbox/inbox-context";
@@ -301,7 +301,7 @@ it.each([
   state.botStatus = status;
   state.botExtra = { token: "123456:bot-token", last_error: "secret-error", bot_id: 99, webhook_secret: "whsec-hidden" };
   renderContext();
-  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(await screen.findByText(status === "error" ? "Ошибка подключения бота" : "Бот отключён")).toBeInTheDocument();
   expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("123456:bot-token");
   expect(document.body.textContent).not.toContain("secret-error");
@@ -316,20 +316,20 @@ it.each([
   }
 });
 
-it("treats a failed bot request as disconnected and keeps a connected bot quiet", async () => {
+it("shows a failed check and updates the channel when a retry succeeds", async () => {
+  auth.role = "owner";
   state.botError = new ApiError("Не удалось проверить бота", 400);
   state.botExtra = { token: "123456:bot-token" };
   renderContext();
-  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(await screen.findByText("Не удалось проверить подключение")).toBeInTheDocument();
+  expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
   expect(screen.queryByText("Не удалось проверить бота")).not.toBeInTheDocument();
   expect(document.body.textContent).not.toContain("123456:bot-token");
-  cleanup();
 
   state.botError = null;
   state.botStatus = "connected";
   state.botExtra = {};
-  auth.role = "owner";
-  renderContext();
+  fireEvent.click(screen.getByRole("button", { name: "Проверить снова" }));
   expect(await screen.findByText("Бот подключён")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Перейти в настройки" })).toHaveAttribute("href", "/settings");
 });

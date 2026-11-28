@@ -6,6 +6,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { ChevronDown, Ellipsis, Link2, PawPrint, Pencil, Plus } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type ContactLinkEvent, type ContactRecord } from "@/features/inbox/api";
+import { BotStatus, useInboxBot } from "@/features/inbox/components/bot-status";
 import { inboxConversationsQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
 import { clientsApi, patientsApi, type ClientRecord } from "@/features/patients/api";
 import { useClientsQuery } from "@/features/patients/hooks";
@@ -406,23 +407,11 @@ function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canW
 }
 
 function ChannelBlock({ role }: { role: string | undefined }) {
-  const botQuery = useQuery({
-    queryKey: ["inbox", "clinic-bot"],
-    queryFn: () => inboxApi.clinicBot(),
-    retry: retryUnlessClientError,
-  });
-  const connected = botQuery.isSuccess && botQuery.data.status === "connected";
+  const bot = useInboxBot();
   return (
     <section className="space-y-1.5" aria-label="Канал">
       <h3 className="text-sm font-semibold text-foreground">Канал</h3>
-      {botQuery.isPending ? <p role="status" className="text-sm text-muted-foreground">Проверка бота…</p> : null}
-      {connected ? <p className="text-xs text-muted-foreground">Бот подключён</p> : null}
-      {!botQuery.isPending && !connected ? (
-        <div className="space-y-1 text-xs text-muted-foreground">
-          <p>Бот отключён</p>
-          <p>Отправка сообщений недоступна</p>
-        </div>
-      ) : null}
+      <BotStatus bot={bot} showConnected />
       {role === "viewer" ? (
         <div className="space-y-1 text-xs text-muted-foreground">
           <p>Только просмотр</p>

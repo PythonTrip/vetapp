@@ -4,6 +4,7 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Paperclip, Send, X } from "lucide-react";
 import { inboxApi } from "@/features/inbox/api";
+import { BotStatus, type useInboxBot } from "@/features/inbox/components/bot-status";
 import { inboxMessagesQueryKey, useInbox, type InboxDraft } from "@/features/inbox/inbox-context";
 import { ApiConnectionError, ApiError } from "@/shared/api/client";
 import { Button } from "@/shared/ui/button";
@@ -62,13 +63,11 @@ function fileRejection(file: File): string | null {
 export function Composer({
   contactId,
   canWrite,
-  botConnected,
-  botUnavailable,
+  bot,
 }: {
   contactId: string;
   canWrite: boolean;
-  botConnected: boolean;
-  botUnavailable: boolean;
+  bot: ReturnType<typeof useInboxBot>;
 }) {
   const { drafts, setDraft } = useInbox();
   const queryClient = useQueryClient();
@@ -78,7 +77,7 @@ export function Composer({
   const [sendError, setSendError] = React.useState<string | null>(null);
   const [sending, setSending] = React.useState(false);
   const draft = drafts[contactId] ?? EMPTY_DRAFT;
-  const canCompose = canWrite && botConnected;
+  const canCompose = canWrite && bot.connected;
   const hasPayload = draft.text.trim().length > 0 || draft.file !== null;
 
   React.useLayoutEffect(() => {
@@ -147,13 +146,8 @@ export function Composer({
       }}
     >
       <Label htmlFor="inbox-reply" className="sr-only">Ответ в Telegram</Label>
-      {botUnavailable ? (
-        <div role="status" className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
-          <p>Бот отключён</p>
-          <p>Отправка сообщений недоступна</p>
-        </div>
-      ) : null}
-      {!canWrite && !botUnavailable ? (
+      <BotStatus bot={bot} />
+      {!canWrite && bot.connected ? (
         <p className="text-xs text-muted-foreground">В вашей роли отправка сообщений недоступна</p>
       ) : null}
       <div className="rounded-xl border border-input bg-background p-1 focus-within:border-ring">

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, Clock3, Ellipsis, PawPrint, TriangleAlert } from "lucide-react";
+import { Check, Clock3, PawPrint, TriangleAlert } from "lucide-react";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
 import type { PatientRecord } from "@/features/patients/api";
 import { ApiError } from "@/shared/api/client";
@@ -24,7 +24,9 @@ function deliveryLines(message: ConversationMessage): string[] {
   }
   if (message.delivery_status === "failed") {
     const blocked = message.delivery_error?.includes("blocked by the user") ?? false;
-    return ["Не удалось отправить", blocked ? "Получатель заблокировал бота" : "Сообщение не принято"];
+    return blocked
+      ? ["Не удалось отправить", "Получатель заблокировал бота", "Повторите после того, как получатель разблокирует бота"]
+      : ["Не удалось отправить", "Сообщение не принято"];
   }
   return [];
 }
@@ -148,7 +150,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   return (
     <article data-message-id={message.uuid} data-direction={message.direction} className={cn("flex flex-col gap-1", outbound ? "items-end" : "items-start")}>
       {message.author_label && !continuesGroup ? <p className="px-1 text-xs text-muted-foreground">{message.author_label}</p> : null}
-      <div className={cn("flex max-w-full min-w-0 items-start gap-1 sm:max-w-[min(90%,38rem)]", outbound && "flex-row-reverse")}>
+      <div className={cn("group/message flex max-w-full min-w-0 items-start gap-1 sm:max-w-[min(90%,38rem)]", outbound && "flex-row-reverse")}>
         <div className={cn(
           "min-w-0 rounded-xl px-3 py-1.5 text-sm leading-5 wrap-anywhere",
           outbound ? "bg-accent" : "border border-border bg-card",
@@ -172,19 +174,19 @@ export const MessageBubble = React.memo(function MessageBubble({
         {canWrite && (choices.length > 0 || message.patient_uuid) ? (
           <Popover open={actionsOpen} onOpenChange={setActionsOpen}>
             <PopoverTrigger asChild>
-              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label="Метка пациента" title="Метка пациента">
-                <Ellipsis />
+              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground pointer-fine:opacity-50 group-hover/message:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 any-pointer-coarse:size-11 any-pointer-coarse:opacity-100" aria-label="Метка пациента" title="Метка пациента">
+                <PawPrint aria-hidden="true" />
               </Button>
             </PopoverTrigger>
             <PopoverContent aria-label="Метка пациента" align={outbound ? "end" : "start"} collisionPadding={8} className="max-h-(--radix-popover-content-available-height) w-56 overflow-y-auto p-1.5 shadow-sm">
               <p className="px-2 py-1 text-xs font-medium text-muted-foreground">Метка пациента</p>
               {choices.map((patient) => (
-                <Button key={patient.uuid} type="button" variant="ghost" size="sm" className="h-auto min-h-9 w-full justify-start whitespace-normal text-left" disabled={busy} onClick={() => void tag(patient.uuid)}>
+                <Button key={patient.uuid} type="button" variant="ghost" size="sm" className="h-auto min-h-9 w-full justify-start whitespace-normal text-left any-pointer-coarse:min-h-11" disabled={busy} onClick={() => void tag(patient.uuid)}>
                   {patient.name}
                 </Button>
               ))}
               {message.patient_uuid ? (
-                <Button type="button" variant="ghost" size="sm" className="min-h-9 w-full justify-start" disabled={busy} onClick={() => void tag(null)}>
+                <Button type="button" variant="ghost" size="sm" className="min-h-9 w-full justify-start any-pointer-coarse:min-h-11" disabled={busy} onClick={() => void tag(null)}>
                   Снять метку
                 </Button>
               ) : null}
@@ -205,6 +207,7 @@ export const MessageBubble = React.memo(function MessageBubble({
             {lines[0]}
           </p>
           <p>{lines[1]}</p>
+          {canRetry && lines[2] ? <p>{lines[2]}</p> : null}
         </div>
       ) : null}
         {tagError ? <p role="alert" className="text-sm text-destructive">{tagError}</p> : null}

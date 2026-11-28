@@ -6,6 +6,7 @@ import { ArrowDown } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
 import { Composer } from "@/features/inbox/components/composer";
+import { useInboxBot } from "@/features/inbox/components/bot-status";
 import { MessageBubble } from "@/features/inbox/components/message-bubble";
 import { inboxMessagesQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
 import { patientsApi, type PatientRecord } from "@/features/patients/api";
@@ -90,11 +91,7 @@ export function ChatPanel() {
     enabled: Boolean(clientUuid),
     retry: retryUnlessClientError,
   });
-  const botQuery = useQuery({
-    queryKey: ["inbox", "clinic-bot"],
-    queryFn: () => inboxApi.clinicBot(),
-    retry: retryUnlessClientError,
-  });
+  const bot = useInboxBot();
   const page = latestQuery.data?.messages;
   if (page && page !== previousPage) {
     setPreviousPage(page);
@@ -109,8 +106,6 @@ export function ChatPanel() {
   const ordered = React.useMemo(() => mergeMessages(earlierMessages, page ?? []).sort(compareMessages), [earlierMessages, page]);
   const newestId = latestMessages.at(-1)?.uuid ?? null;
   const hasEarlier = hasEarlierOverride ?? Boolean(latestQuery.data?.has_earlier);
-  const botConnected = botQuery.data?.status === "connected";
-  const botUnavailable = botQuery.isError || (botQuery.isSuccess && !botConnected);
   const patients = patientsQuery.data ?? EMPTY_PATIENTS;
 
   React.useEffect(() => {
@@ -250,7 +245,7 @@ export function ChatPanel() {
                       continuesGroup={continuesGroup}
                       patients={patients}
                       canWrite={canWrite}
-                      canRetry={canWrite && botConnected}
+                      canRetry={canWrite && bot.connected}
                       onRetry={retry}
                       onTag={tag}
                     />
@@ -283,8 +278,7 @@ export function ChatPanel() {
         <Composer
           contactId={contactId}
           canWrite={canWrite}
-          botConnected={botConnected}
-          botUnavailable={botUnavailable}
+          bot={bot}
         />
       ) : null}
     </div>

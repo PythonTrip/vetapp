@@ -93,7 +93,7 @@ function renderChat(withWorkspace = false) {
       </>
     );
   }
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <InboxProvider>
         {withWorkspace ? <InboxWorkspaceLayout /> : <div className="flex h-96 min-h-0 flex-col">
@@ -103,12 +103,14 @@ function renderChat(withWorkspace = false) {
       </InboxProvider>
     </QueryClientProvider>,
   );
+  return client;
 }
 
 async function openChat(withWorkspace = false) {
-  renderChat(withWorkspace);
+  const client = renderChat(withWorkspace);
   fireEvent.click(screen.getByRole("button", { name: "Открыть" }));
   await waitFor(() => expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT));
+  return client;
 }
 
 beforeEach(() => {
@@ -244,6 +246,10 @@ it("renders direction, line breaks, edits, owner history, and delivery without t
   expect(screen.getByText("Ожидает отправки")).toBeInTheDocument();
   expect(screen.getByText("Отправлено")).toBeInTheDocument();
   expect(screen.getByText("Получатель заблокировал бота")).toBeInTheDocument();
+  const retryHint = screen.getByText("Повторите после того, как получатель разблокирует бота");
+  expect(retryHint.closest("article")).toBe(screen.getByText("блок").closest("article"));
+  expect(retryHint.closest("article")).toHaveTextContent("Повторить отправку");
+  expect(screen.getByText("отказ").closest("article")).toHaveTextContent("Повторить отправку");
   expect(screen.getByText("Сообщение не принято")).toBeInTheDocument();
   expect(screen.getAllByText("Не удалось отправить")).toHaveLength(2);
   expect(screen.getByText("Отправка не подтверждена")).toBeInTheDocument();
@@ -552,7 +558,8 @@ it("shows the bot warning when loading the clinic bot fails", async () => {
     delivery_error: "telegram 400",
   })];
   await openChat();
-  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(await screen.findByText("Не удалось проверить подключение")).toBeInTheDocument();
+  expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
   expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
   expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Прикрепить файл" })).toBeDisabled();
@@ -560,6 +567,27 @@ it("shows the bot warning when loading the clinic bot fails", async () => {
   expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
   expect(document.body.textContent).not.toContain("telegram 400");
   expect(document.body.textContent).not.toContain("Не удалось проверить бота");
+});
+
+it("blocks sending a draft after a failed refresh until the connection is verified again", async () => {
+  const client = await openChat();
+  const reply = screen.getByLabelText("Ответ в Telegram");
+  const send = screen.getByRole("button", { name: "Отправить" });
+  await waitFor(() => expect(reply).toBeEnabled());
+  fireEvent.change(reply, { target: { value: "Ответ" } });
+  expect(send).toBeEnabled();
+  state.botError = new ApiError("Не удалось проверить бота", 400);
+  await act(() => client.invalidateQueries({ queryKey: ["inbox", "clinic-bot"] }));
+  expect(await screen.findByText("Не удалось проверить подключение")).toBeInTheDocument();
+  expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
+  expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
+  expect(send).toBeDisabled();
+
+  state.botError = null;
+  fireEvent.click(screen.getByRole("button", { name: "Проверить снова" }));
+  await waitFor(() => expect(send).toBeEnabled());
+  expect(reply).toHaveValue("Ответ");
+  expect(screen.queryByText("Отправка сообщений недоступна")).not.toBeInTheDocument();
 });
 
 it("lets a viewer read a tag without sending, attaching, tagging, or retrying", async () => {
