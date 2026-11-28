@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { ApiError } from "@/shared/api/client";
+import { retryUnlessClientError } from "@/shared/api/query";
 import { inboxApi } from "@/features/inbox/api";
 
 export const INBOX_REFRESH_MS = 10_000;
@@ -158,4 +159,14 @@ export function useInbox(): InboxState {
   const value = React.useContext(InboxContext);
   if (!value) throw new Error("useInbox must be used within InboxProvider");
   return value;
+}
+
+export function useInboxContact() {
+  const { contactId } = useInbox();
+  return useQuery({
+    queryKey: ["inbox", "contact", contactId],
+    queryFn: () => inboxApi.getContact(contactId ?? ""),
+    enabled: Boolean(contactId),
+    retry: retryUnlessClientError,
+  });
 }

@@ -227,11 +227,13 @@ it("renders direction, line breaks, edits, owner history, and delivery without t
     }),
   ];
   await openChat();
-  expect(await screen.findByText("Входящее")).toBeInTheDocument();
+  expect(await screen.findByText("строка ещё")).toBeInTheDocument();
+  expect(document.querySelectorAll('[data-direction="inbound"]')).toHaveLength(1);
   const broken = document.querySelector(".whitespace-pre-wrap");
   expect(broken?.textContent).toBe("строка\nещё");
   expect(screen.getByText("изменено")).toBeInTheDocument();
-  expect(screen.getAllByText("Исходящее").length).toBeGreaterThan(1);
+  expect(document.querySelectorAll('[data-direction="outbound"]').length).toBeGreaterThan(1);
+  expect(screen.queryByText("Входящее")).not.toBeInTheDocument();
   expect(screen.getByText("Доктор")).toBeInTheDocument();
   expect(screen.getByText("из кабинета")).toBeInTheDocument();
   const cabinet = document.querySelector("[data-message-id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02']");
@@ -253,8 +255,8 @@ it("renders direction, line breaks, edits, owner history, and delivery without t
   expect(screen.getAllByRole("button", { name: "Повторить отправку" })).toHaveLength(2);
   const unconfirmed = document.querySelector("[data-message-id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07']");
   expect(unconfirmed?.textContent).not.toContain("Повторить отправку");
-  expect(document.querySelector("[data-direction='inbound'] > div")?.className).toContain("me-auto");
-  expect(document.querySelector("[data-direction='outbound'] > div")?.className).toContain("ms-auto");
+  expect(document.querySelector("[data-direction='inbound']")).toHaveClass("items-start");
+  expect(document.querySelector("[data-direction='outbound']")).toHaveClass("items-end");
   expect(await screen.findByTestId("newest")).toHaveTextContent("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07");
   expect(screen.getByRole("heading", {
     name: new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" }).format(new Date(inboundAt)),
@@ -393,8 +395,8 @@ it("tags a current patient, keeps a historical tag, and shows a rejected tag", a
     return current;
   });
   await openChat();
-  expect(await screen.findByRole("button", { name: "историческая метка" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "историческая метка" }));
+  expect(await screen.findByText("историческая метка")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Метка пациента" }));
   expect(await screen.findByRole("button", { name: "Бруно" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Бонни" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Бруно" }));
@@ -403,6 +405,8 @@ it("tags a current patient, keeps a historical tag, and shows a rejected tag", a
     { patient_uuid: PATIENT },
     "Не удалось обновить метку",
   ));
+  expect(await screen.findByText("Бруно")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Метка пациента" }));
   fireEvent.click(await screen.findByRole("button", { name: "Снять метку" }));
   await waitFor(() => expect(clientApi.patch).toHaveBeenCalledWith(
     "/messages/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20",
@@ -636,7 +640,7 @@ it("marks pinned messages and preserves the draft and cursor while scrolled up d
     })];
     await act(async () => { onInterval?.(); });
     expect(await screen.findByText("ещё одно")).toBeInTheDocument();
-    expect(clientApi.post).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(clientApi.post).toHaveBeenCalledTimes(3));
     expect(clientApi.post.mock.calls.at(-1)?.slice(0, 2)).toEqual([
       `/contacts/${CONTACT}/read`, { through_message_uuid: later },
     ]);

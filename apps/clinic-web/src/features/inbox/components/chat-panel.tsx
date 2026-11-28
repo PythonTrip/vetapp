@@ -2,15 +2,20 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
 import { Composer } from "@/features/inbox/components/composer";
 import { MessageBubble } from "@/features/inbox/components/message-bubble";
-import { inboxMessagesQueryKey, useInbox } from "@/features/inbox/inbox-context";
-import { patientsApi } from "@/features/patients/api";
+import { inboxMessagesQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
+import { patientsApi, type PatientRecord } from "@/features/patients/api";
 import { ApiError } from "@/shared/api/client";
 import { retryUnlessClientError } from "@/shared/api/query";
+import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
+
+const DAY_FORMAT = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+const EMPTY_PATIENTS: PatientRecord[] = [];
 
 function compareMessages(left: ConversationMessage, right: ConversationMessage): number {
   if (left.occurred_at < right.occurred_at) return -1;
@@ -18,6 +23,12 @@ function compareMessages(left: ConversationMessage, right: ConversationMessage):
   if (left.uuid < right.uuid) return -1;
   if (left.uuid > right.uuid) return 1;
   return 0;
+}
+
+function sameAuthor(previous: ConversationMessage | undefined, message: ConversationMessage) {
+  return previous?.direction === message.direction
+    && previous.origin === message.origin
+    && previous.author_label === message.author_label;
 }
 
 function mergeMessages(current: ConversationMessage[], incoming: ConversationMessage[]): ConversationMessage[] {
@@ -29,10 +40,6 @@ function mergeMessages(current: ConversationMessage[], incoming: ConversationMes
 function localDayKey(value: string): string {
   const date = new Date(value);
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-}
-
-function dayLabel(value: string): string {
-  return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" }).format(new Date(value));
 }
 
 function canWriteRole(role: string | undefined): boolean {
@@ -60,19 +67,16 @@ export function ChatPanel() {
   const { contactId, pinnedToLatest, setPinnedToLatest, setNewestVisibleMessageId } = useInbox();
   const queryClient = useQueryClient();
   const scrollerRef = React.useRef<HTMLDivElement>(null);
+  const contentRef = React.useRef<HTMLDivElement>(null);
   const pendingAnchor = React.useRef<{ id: string; offset: number; version: number } | null>(null);
   const [historyVersion, setHistoryVersion] = React.useState(0);
   const [earlierMessages, setEarlierMessages] = React.useState<ConversationMessage[]>([]);
+  const [previousPage, setPreviousPage] = React.useState<ConversationMessage[]>();
   const [hasEarlierOverride, setHasEarlierOverride] = React.useState<boolean | null>(null);
   const [loadingEarlier, setLoadingEarlier] = React.useState(false);
   const [earlierError, setEarlierError] = React.useState<string | null>(null);
   const canWrite = canWriteRole(user?.organization?.org_role);
-  const contactQuery = useQuery({
-    queryKey: ["inbox", "contact", contactId],
-    queryFn: () => inboxApi.getContact(contactId ?? ""),
-    enabled: Boolean(contactId),
-    retry: retryUnlessClientError,
-  });
+  const contactQuery = useInboxContact();
   const latestQuery = useQuery({
     queryKey: inboxMessagesQueryKey(contactId),
     queryFn: () => inboxApi.messagePage(contactId ?? ""),
@@ -91,13 +95,23 @@ export function ChatPanel() {
     queryFn: () => inboxApi.clinicBot(),
     retry: retryUnlessClientError,
   });
-  const latestMessages = latestQuery.data?.messages ?? [];
-  const ordered = mergeMessages(earlierMessages, latestMessages).sort(compareMessages);
+  const page = latestQuery.data?.messages;
+  if (page && page !== previousPage) {
+    setPreviousPage(page);
+    // A rolling refresh can drop messages from the first page while someone is reading them.
+    if (previousPage) {
+      const latestIds = new Set(page.map((message) => message.uuid));
+      const displaced = previousPage.filter((message) => !latestIds.has(message.uuid));
+      if (displaced.length) setEarlierMessages((current) => mergeMessages(current, displaced));
+    }
+  }
+  const latestMessages = page ?? [];
+  const ordered = React.useMemo(() => mergeMessages(earlierMessages, page ?? []).sort(compareMessages), [earlierMessages, page]);
   const newestId = latestMessages.at(-1)?.uuid ?? null;
   const hasEarlier = hasEarlierOverride ?? Boolean(latestQuery.data?.has_earlier);
   const botConnected = botQuery.data?.status === "connected";
   const botUnavailable = botQuery.isError || (botQuery.isSuccess && !botConnected);
-  const patients = patientsQuery.data ?? [];
+  const patients = patientsQuery.data ?? EMPTY_PATIENTS;
 
   React.useEffect(() => {
     if (!latestQuery.isSuccess || !latestQuery.data) return;
@@ -110,6 +124,18 @@ export function ChatPanel() {
     if (!scroller) return;
     scroller.scrollTop = scroller.scrollHeight;
   }, [contactId, newestId, pinnedToLatest]);
+
+  React.useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const content = contentRef.current;
+    if (!pinnedToLatest || !scroller || !content || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (!pendingAnchor.current && scroller.clientHeight > 0) scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(scroller);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [pinnedToLatest]);
 
   React.useLayoutEffect(() => {
     const anchor = pendingAnchor.current;
@@ -129,7 +155,7 @@ export function ChatPanel() {
 
   function onScroll() {
     const scroller = scrollerRef.current;
-    if (!scroller) return;
+    if (!scroller || scroller.clientHeight === 0) return;
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     setPinnedToLatest(distance <= 8);
   }
@@ -138,12 +164,12 @@ export function ChatPanel() {
     const scroller = scrollerRef.current;
     const oldest = ordered[0];
     if (!contactId || !scroller || !oldest || loadingEarlier) return;
-    const anchor = messageAtTop(scroller);
-    if (anchor) pendingAnchor.current = { ...anchor, version: historyVersion };
     setEarlierError(null);
     setLoadingEarlier(true);
     try {
       const page = await inboxApi.messagePage(contactId, { before: oldest.uuid, limit: 50 });
+      const anchor = messageAtTop(scroller);
+      if (anchor) pendingAnchor.current = { ...anchor, version: historyVersion };
       setEarlierMessages((current) => mergeMessages(current, page.messages));
       setHasEarlierOverride(page.has_earlier);
       setHistoryVersion((version) => version + 1);
@@ -155,40 +181,47 @@ export function ChatPanel() {
     }
   }
 
-  async function retry(messageId: string) {
+  const retry = React.useCallback(async (messageId: string) => {
     const updated = await inboxApi.retryMessage(messageId);
     setEarlierMessages((current) => current.map((message) => message.uuid === updated.uuid ? updated : message));
     if (contactId) await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) });
-  }
+  }, [contactId, queryClient]);
 
-  async function tag(messageId: string, patientUuid: string | null) {
+  const tag = React.useCallback(async (messageId: string, patientUuid: string | null) => {
     const updated = await inboxApi.updateMessagePatient(messageId, patientUuid);
     setEarlierMessages((current) => current.map((message) => message.uuid === updated.uuid ? updated : message));
     if (contactId) await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) });
-  }
+  }, [contactId, queryClient]);
 
-  const groups: { day: string; label: string; messages: ConversationMessage[] }[] = [];
-  for (const message of ordered) {
-    const day = localDayKey(message.occurred_at);
-    const last = groups.at(-1);
-    if (!last || last.day !== day) groups.push({ day, label: dayLabel(message.occurred_at), messages: [message] });
-    else last.messages.push(message);
-  }
+  const groups = React.useMemo(() => {
+    const days: { day: string; label: string; messages: ConversationMessage[] }[] = [];
+    for (const message of ordered) {
+      const day = localDayKey(message.occurred_at);
+      const last = days.at(-1);
+      if (!last || last.day !== day) {
+        days.push({ day, label: DAY_FORMAT.format(new Date(message.occurred_at)), messages: [message] });
+      } else last.messages.push(message);
+    }
+    return days;
+  }, [ordered]);
 
   return (
-    <div data-inbox-chat-body className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div data-inbox-chat-body className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         ref={scrollerRef}
         data-inbox-scroll="chat"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [overflow-anchor:none]"
+        tabIndex={0}
+        aria-label="Лента переписки"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [overflow-anchor:none] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring scrollbar-thin"
         onScroll={onScroll}
       >
-        <div className="flex flex-col gap-4 p-3">
+        <div ref={contentRef} className="flex flex-col gap-4 px-3 py-4 md:px-5">
           {hasEarlier ? (
             <Button
               type="button"
-              variant="secondary"
-              className="h-11 min-h-11 self-center"
+              variant="ghost"
+              size="sm"
+              className="self-center"
               disabled={loadingEarlier}
               onClick={() => void loadEarlier()}
             >
@@ -206,23 +239,46 @@ export function ChatPanel() {
             <p className="py-8 text-center text-sm text-foreground">В переписке пока нет сообщений</p>
           ) : null}
           {groups.map((group) => (
-            <section key={group.day} className="flex flex-col gap-3">
-              <h3 className="text-center text-xs font-medium text-muted-foreground">{group.label}</h3>
-              {group.messages.map((message) => (
-                <MessageBubble
-                  key={message.uuid}
-                  message={message}
-                  patients={patients}
-                  canWrite={canWrite}
-                  canRetry={canWrite && botConnected}
-                  onRetry={retry}
-                  onTag={tag}
-                />
-              ))}
+            <section key={group.day} className="flex flex-col">
+              <h3 className="mb-3 text-center text-xs font-medium text-muted-foreground">{group.label}</h3>
+              {group.messages.map((message, index) => {
+                const continuesGroup = sameAuthor(group.messages[index - 1], message);
+                return (
+                  <div key={message.uuid} className={cn(index > 0 && (continuesGroup ? "mt-1" : "mt-3"))}>
+                    <MessageBubble
+                      message={message}
+                      continuesGroup={continuesGroup}
+                      patients={patients}
+                      canWrite={canWrite}
+                      canRetry={canWrite && botConnected}
+                      onRetry={retry}
+                      onTag={tag}
+                    />
+                  </div>
+                );
+              })}
             </section>
           ))}
         </div>
       </div>
+      {!pinnedToLatest ? (
+        <div className="relative z-10 h-0">
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
+            className="absolute right-3 bottom-3 size-11 rounded-full bg-card"
+            aria-label="К последним сообщениям"
+            title="К последним сообщениям"
+            onClick={() => {
+              scrollerRef.current?.focus({ preventScroll: true });
+              setPinnedToLatest(true);
+            }}
+          >
+            <ArrowDown />
+          </Button>
+        </div>
+      ) : null}
       {contactId ? (
         <Composer
           contactId={contactId}

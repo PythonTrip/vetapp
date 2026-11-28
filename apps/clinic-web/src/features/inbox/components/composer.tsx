@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Paperclip, Send, X } from "lucide-react";
 import { inboxApi } from "@/features/inbox/api";
 import { inboxMessagesQueryKey, useInbox, type InboxDraft } from "@/features/inbox/inbox-context";
 import { ApiConnectionError, ApiError } from "@/shared/api/client";
@@ -72,12 +73,25 @@ export function Composer({
   const { drafts, setDraft } = useInbox();
   const queryClient = useQueryClient();
   const fileInput = React.useRef<HTMLInputElement>(null);
+  const replyInput = React.useRef<HTMLTextAreaElement>(null);
   const [fileError, setFileError] = React.useState<string | null>(null);
   const [sendError, setSendError] = React.useState<string | null>(null);
   const [sending, setSending] = React.useState(false);
   const draft = drafts[contactId] ?? EMPTY_DRAFT;
   const canCompose = canWrite && botConnected;
   const hasPayload = draft.text.trim().length > 0 || draft.file !== null;
+
+  React.useLayoutEffect(() => {
+    const input = replyInput.current;
+    if (!input || CSS.supports("field-sizing", "content")) return;
+    const resize = () => {
+      input.style.height = "auto";
+      input.style.height = `${input.scrollHeight}px`;
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [draft.text]);
 
   function updateDraft(next: InboxDraft) {
     dropChangedIdempotencyKey(contactId, next);
@@ -126,62 +140,77 @@ export function Composer({
 
   return (
     <form
-      className="shrink-0 space-y-2 border-t bg-card p-3"
+      className="shrink-0 space-y-1.5 border-t bg-card px-3 py-2 md:px-4"
       onSubmit={(event) => {
         event.preventDefault();
         void send();
       }}
     >
-      <Label htmlFor="inbox-reply">Ответ в Telegram</Label>
+      <Label htmlFor="inbox-reply" className="sr-only">Ответ в Telegram</Label>
       {botUnavailable ? (
-        <div role="status" className="space-y-1 text-sm text-foreground">
+        <div role="status" className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
           <p>Бот отключён</p>
           <p>Отправка сообщений недоступна</p>
         </div>
       ) : null}
-      <Textarea
-        id="inbox-reply"
-        value={draft.text}
-        disabled={!canCompose || sending}
-        className="min-h-11"
-        onChange={(event) => updateDraft({ text: event.target.value, file: draft.file })}
-      />
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          ref={fileInput}
-          aria-label="Файл"
-          type="file"
-          accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.jpg,.jpeg,.png,.webp,.gif,.pdf"
-          className="sr-only"
-          disabled={!canCompose || sending || draft.file !== null}
-          onChange={onFile}
-        />
-        <Button
-          type="button"
-          variant="outline"
-          className="h-11 min-h-11"
-          disabled={!canCompose || sending || draft.file !== null}
-          onClick={() => fileInput.current?.click()}
-        >
-          Прикрепить файл
-        </Button>
-        <Button type="submit" className="h-11 min-h-11" disabled={!canCompose || sending || !hasPayload}>
-          Отправить
-        </Button>
-      </div>
-      {draft.file ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="min-w-0 break-all text-sm text-foreground">{draft.file.name}</span>
+      {!canWrite && !botUnavailable ? (
+        <p className="text-xs text-muted-foreground">В вашей роли отправка сообщений недоступна</p>
+      ) : null}
+      <div className="rounded-xl border border-input bg-background p-1 focus-within:border-ring">
+        {draft.file ? (
+          <div className="flex items-center gap-1.5 px-2 pb-0.5">
+            <Paperclip aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 truncate text-sm" title={draft.file.name}>{draft.file.name}</span>
+            <Button type="button" variant="ghost" size="icon" aria-label="Убрать файл" title="Убрать файл" className="size-8 shrink-0" disabled={sending} onClick={() => updateDraft({ text: draft.text, file: null })}>
+              <X />
+            </Button>
+          </div>
+        ) : null}
+        <div className="flex min-w-0 items-end gap-1">
+          <input
+            ref={fileInput}
+            aria-label="Файл"
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.jpg,.jpeg,.png,.webp,.gif,.pdf"
+            className="sr-only"
+            tabIndex={-1}
+            disabled={!canCompose || sending || draft.file !== null}
+            onChange={onFile}
+          />
           <Button
             type="button"
             variant="ghost"
-            className="h-11 min-h-11"
-            onClick={() => updateDraft({ text: draft.text, file: null })}
+            size="icon"
+            className="size-11 shrink-0 text-muted-foreground"
+            aria-label="Прикрепить файл"
+            title="Прикрепить файл"
+            disabled={!canCompose || sending || draft.file !== null}
+            onClick={() => fileInput.current?.click()}
           >
-            Убрать файл
+            <Paperclip />
+          </Button>
+          <Textarea
+            ref={replyInput}
+            id="inbox-reply"
+            rows={1}
+            value={draft.text}
+            placeholder="Написать в Telegram…"
+            disabled={!canCompose || sending}
+            className="max-h-[min(8rem,25dvh)] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto rounded-md border-0 bg-transparent px-1 py-3 leading-5 shadow-none focus-visible:ring-1 focus-visible:ring-inset dark:bg-transparent"
+            onChange={(event) => updateDraft({ text: event.target.value, file: draft.file })}
+          />
+          <Button
+            type="submit"
+            size="icon"
+            className="size-11 shrink-0"
+            disabled={!canCompose || sending || !hasPayload}
+            aria-label="Отправить"
+            title="Отправить"
+          >
+            <Send />
           </Button>
         </div>
-      ) : null}
+      </div>
       {fileError ? <p role="alert" className="text-sm text-destructive">{fileError}</p> : null}
       {sendError ? <p role="alert" className="text-sm text-destructive">{sendError}</p> : null}
     </form>

@@ -1,12 +1,16 @@
 "use client";
 
 import * as React from "react";
+import { Check, Clock3, Ellipsis, PawPrint, TriangleAlert } from "lucide-react";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
 import type { PatientRecord } from "@/features/patients/api";
 import { ApiError } from "@/shared/api/client";
 import { cn } from "@/shared/lib/utils";
+import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
+
+const MESSAGE_TIME_FORMAT = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
 function deliveryLines(message: ConversationMessage): string[] {
   if (message.direction !== "outbound" || message.origin !== "telegram" || !message.delivery_status) return [];
@@ -63,7 +67,7 @@ function MessageAttachment({ message }: { message: ConversationMessage }) {
       <a
         href={url}
         download
-        className="inline-flex h-11 min-h-11 items-center text-sm font-medium text-foreground underline"
+        className="inline-flex min-h-8 items-center text-sm font-medium text-foreground underline underline-offset-2"
       >
         {pdf ? "Скачать PDF" : "Скачать"}
       </a>
@@ -79,8 +83,9 @@ function MessageFile({ message }: { message: ConversationMessage }) {
   return <MessageAttachment message={message} />;
 }
 
-export function MessageBubble({
+export const MessageBubble = React.memo(function MessageBubble({
   message,
+  continuesGroup = false,
   patients,
   canWrite,
   canRetry,
@@ -88,6 +93,7 @@ export function MessageBubble({
   onTag,
 }: {
   message: ConversationMessage;
+  continuesGroup?: boolean;
   patients: PatientRecord[];
   canWrite: boolean;
   canRetry: boolean;
@@ -97,10 +103,14 @@ export function MessageBubble({
   const [retryError, setRetryError] = React.useState<string | null>(null);
   const [tagError, setTagError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [actionsOpen, setActionsOpen] = React.useState(false);
   const outbound = message.direction === "outbound";
   const label = tagLabel(message, patients);
   const choices = patients.filter((patient) => message.patient_current || patient.uuid !== message.patient_uuid);
   const lines = deliveryLines(message);
+  const DeliveryIcon = message.delivery_status === "queued" ? Clock3 : Check;
+  const deliveryIssue = lines.length > 1;
+  const time = MESSAGE_TIME_FORMAT.format(new Date(message.occurred_at));
 
   async function retry() {
     setRetryError(null);
@@ -119,6 +129,7 @@ export function MessageBubble({
   }
 
   async function tag(patientUuid: string | null) {
+    setActionsOpen(false);
     setTagError(null);
     setBusy(true);
     try {
@@ -135,67 +146,74 @@ export function MessageBubble({
   }
 
   return (
-    <article data-message-id={message.uuid} data-direction={message.direction} className="flex w-full">
-      <div className={cn("flex w-full max-w-[32rem] flex-col gap-1", outbound ? "ms-auto items-end" : "me-auto items-start")}>
-        <p className="text-xs font-medium text-muted-foreground">{outbound ? "Исходящее" : "Входящее"}</p>
-        {message.author_label ? <p className="text-xs text-muted-foreground">{message.author_label}</p> : null}
-        <div className="w-fit max-w-full space-y-2 rounded-md border border-border bg-card px-3 py-2 text-start text-foreground">
-          {message.body ? <p className="whitespace-pre-wrap text-sm">{message.body}</p> : null}
+    <article data-message-id={message.uuid} data-direction={message.direction} className={cn("flex flex-col gap-1", outbound ? "items-end" : "items-start")}>
+      {message.author_label && !continuesGroup ? <p className="px-1 text-xs text-muted-foreground">{message.author_label}</p> : null}
+      <div className={cn("flex max-w-full min-w-0 items-start gap-1 sm:max-w-[min(90%,38rem)]", outbound && "flex-row-reverse")}>
+        <div className={cn(
+          "min-w-0 rounded-xl px-3 py-1.5 text-sm leading-5 wrap-anywhere",
+          outbound ? "bg-accent" : "border border-border bg-card",
+          continuesGroup && (outbound ? "rounded-tr-sm" : "rounded-tl-sm"),
+        )}>
           <MessageFile message={message} />
-          <p className="text-xs text-muted-foreground">
-            {new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" }).format(new Date(message.occurred_at))}
-          </p>
-          {message.direction === "inbound" && message.edited_at ? (
-            <p className="text-xs text-muted-foreground">изменено</p>
-          ) : null}
-          {lines.map((line) => <p key={line} className="text-xs text-foreground">{line}</p>)}
+          <div className={cn(!message.body && "text-end")}>
+            {message.body ? <span className="whitespace-pre-wrap">{message.body}</span> : null}
+            <span className={cn("inline-flex items-center gap-1 whitespace-nowrap align-baseline text-xs text-muted-foreground", message.body && "ms-2")}>
+              {message.direction === "inbound" && message.edited_at ? <span>изменено</span> : null}
+              <time className="tabular-nums" dateTime={message.occurred_at}>{time}</time>
+              {lines.length === 1 ? (
+                <span className="inline-flex" title={lines[0]}>
+                  <DeliveryIcon aria-hidden="true" className="size-3" />
+                  <span className="sr-only">{lines[0]}</span>
+                </span>
+              ) : null}
+            </span>
+          </div>
         </div>
-        {canWrite ? (
-          <Popover>
+        {canWrite && (choices.length > 0 || message.patient_uuid) ? (
+          <Popover open={actionsOpen} onOpenChange={setActionsOpen}>
             <PopoverTrigger asChild>
-              <Button type="button" variant="outline" className="h-11 min-h-11" disabled={busy}>
-                {label ?? "Метка пациента"}
+              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground" aria-label="Метка пациента" title="Метка пациента">
+                <Ellipsis />
               </Button>
             </PopoverTrigger>
-            <PopoverContent align={outbound ? "end" : "start"} className="w-64 p-2">
-              <div className="flex flex-col">
-                {choices.map((patient) => (
-                  <Button
-                    key={patient.uuid}
-                    type="button"
-                    variant="ghost"
-                    className="h-11 min-h-11 justify-start"
-                    disabled={busy}
-                    onClick={() => void tag(patient.uuid)}
-                  >
-                    {patient.name}
-                  </Button>
-                ))}
-                {message.patient_uuid ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    className="h-11 min-h-11 justify-start"
-                    disabled={busy}
-                    onClick={() => void tag(null)}
-                  >
-                    Снять метку
-                  </Button>
-                ) : null}
-              </div>
+            <PopoverContent aria-label="Метка пациента" align={outbound ? "end" : "start"} collisionPadding={8} className="max-h-(--radix-popover-content-available-height) w-56 overflow-y-auto p-1.5 shadow-sm">
+              <p className="px-2 py-1 text-xs font-medium text-muted-foreground">Метка пациента</p>
+              {choices.map((patient) => (
+                <Button key={patient.uuid} type="button" variant="ghost" size="sm" className="h-auto min-h-9 w-full justify-start whitespace-normal text-left" disabled={busy} onClick={() => void tag(patient.uuid)}>
+                  {patient.name}
+                </Button>
+              ))}
+              {message.patient_uuid ? (
+                <Button type="button" variant="ghost" size="sm" className="min-h-9 w-full justify-start" disabled={busy} onClick={() => void tag(null)}>
+                  Снять метку
+                </Button>
+              ) : null}
             </PopoverContent>
           </Popover>
-        ) : label ? (
-          <p className="text-sm text-foreground">{label}</p>
         ) : null}
+      </div>
+      {label ? (
+        <Badge variant="secondary" className="max-w-full gap-1 rounded-full font-normal">
+          <PawPrint aria-hidden="true" />
+          <span className="truncate" title={label}>{label}</span>
+        </Badge>
+      ) : null}
+      {deliveryIssue ? (
+        <div className="max-w-[32rem] text-end text-xs text-muted-foreground">
+          <p className={cn("flex items-center justify-end gap-1 font-medium", message.delivery_status === "failed" ? "text-destructive" : "text-foreground")}>
+            <TriangleAlert aria-hidden="true" className="size-3" />
+            {lines[0]}
+          </p>
+          <p>{lines[1]}</p>
+        </div>
+      ) : null}
         {tagError ? <p role="alert" className="text-sm text-destructive">{tagError}</p> : null}
         {canRetry && message.delivery_status === "failed" ? (
-          <Button type="button" variant="outline" className="h-11 min-h-11" disabled={busy} onClick={() => void retry()}>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void retry()}>
             Повторить отправку
           </Button>
         ) : null}
         {retryError ? <p role="alert" className="text-sm text-destructive">{retryError}</p> : null}
-      </div>
     </article>
   );
-}
+});

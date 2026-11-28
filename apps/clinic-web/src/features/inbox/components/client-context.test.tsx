@@ -134,32 +134,35 @@ beforeEach(() => {
 it("shows an unlinked contact and keeps profile fields read-only", async () => {
   renderContext();
   expect(await screen.findByText("Клиент не привязан")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Привязать клиента" })).toHaveClass("min-h-11");
+  expect(screen.getByRole("button", { name: "Привязать клиента" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Создать клиента" })).toBeInTheDocument();
   expect(screen.queryByText("Клиент привязан")).not.toBeInTheDocument();
-  expect(screen.getByLabelText("Локальное имя")).toHaveValue("Анна");
-  expect(screen.getByText("Анна Тг")).toBeInTheDocument();
-  expect(screen.getByText("anna_pet")).toBeInTheDocument();
-  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  expect(screen.getByRole("heading", { name: "Анна" })).toBeInTheDocument();
+  expect(screen.getByText(/Анна Тг/)).toBeInTheDocument();
+  expect(screen.getByText("@anna_pet")).toBeInTheDocument();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 });
 
 it("keeps a renamed local name after the contact is loaded again", async () => {
   renderContext();
-  fireEvent.change(await screen.findByLabelText("Локальное имя"), { target: { value: "  Новое имя  " } });
+  fireEvent.click(await screen.findByRole("button", { name: "Изменить локальное имя" }));
+  fireEvent.change(screen.getByLabelText("Локальное имя"), { target: { value: "  Новое имя  " } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(clientApi.patch).toHaveBeenCalledWith(
     `/contacts/${CONTACT}`,
     { local_name: "Новое имя" },
     "Не удалось сохранить имя",
   ));
-  await waitFor(() => expect(screen.getByLabelText("Локальное имя")).toHaveValue("Новое имя"));
-  expect(screen.getByText("Анна Тг")).toBeInTheDocument();
-  expect(screen.getByText("anna_pet")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Новое имя" })).toBeInTheDocument();
+  expect(screen.queryByLabelText("Локальное имя")).not.toBeInTheDocument();
+  expect(screen.getByText(/Анна Тг/)).toBeInTheDocument();
+  expect(screen.getByText("@anna_pet")).toBeInTheDocument();
 });
 
 it("does not save a blank local name", async () => {
   renderContext();
-  fireEvent.change(await screen.findByLabelText("Локальное имя"), { target: { value: "   " } });
+  fireEvent.click(await screen.findByRole("button", { name: "Изменить локальное имя" }));
+  fireEvent.change(screen.getByLabelText("Локальное имя"), { target: { value: "   " } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Введите имя");
   expect(clientApi.patch).not.toHaveBeenCalled();
@@ -182,6 +185,7 @@ it("links, clears, and replaces a client from search", async () => {
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
   expect(screen.getByText("Другой клиент")).toBeInTheDocument();
 
+  fireEvent.click(screen.getByRole("button", { name: "Действия с клиентом" }));
   fireEvent.click(screen.getByRole("button", { name: "Снять связь" }));
   await waitFor(() => expect(clientApi.put).toHaveBeenCalledWith(
     `/contacts/${CONTACT}/client`,
@@ -199,6 +203,15 @@ it("links, clears, and replaces a client from search", async () => {
     "Не удалось изменить связь с клиентом",
   ));
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Действия с клиентом" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сменить клиента" }));
+  fireEvent.change(screen.getByLabelText("Поиск клиента"), { target: { value: "Другой" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Другой клиент" }));
+  await waitFor(() => expect(clientApi.put).toHaveBeenLastCalledWith(
+    `/contacts/${CONTACT}/client`,
+    { client_uuid: OTHER },
+    "Не удалось изменить связь с клиентом",
+  ));
 });
 
 it("creates a client from the local name without creating a patient", async () => {
@@ -243,8 +256,8 @@ it("shows link history, patient actions, and hides them from a viewer", async ()
   renderContext();
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
   expect(await screen.findByText("Клиент Анны")).toBeInTheDocument();
-  expect(screen.getByText("Локальное имя")).toBeInTheDocument();
   expect(screen.getByText("Анна")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Изменить локальное имя" })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Локальное имя")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Привязать клиента" })).not.toBeInTheDocument();
@@ -254,11 +267,14 @@ it("shows link history, patient actions, and hides them from a viewer", async ()
   const linked = new Intl.DateTimeFormat("ru-RU", {
     day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
   }).format(new Date(LINKED_AT));
+  const history = screen.getByText("История привязок").closest("details");
+  expect(history).not.toHaveAttribute("open");
+  fireEvent.click(screen.getByText("История привязок"));
   expect(await screen.findByText("Привязан клиент Клиент Анны")).toBeInTheDocument();
   expect(screen.getByText("Связь снята")).toBeInTheDocument();
   expect(screen.getByText("Клиент изменён Другой клиент")).toBeInTheDocument();
   expect(screen.getByText(linked)).toBeInTheDocument();
-  expect(screen.getByText("Олег")).toBeInTheDocument();
+  expect(screen.getByText(/Олег/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Карточка" })).toHaveAttribute("href", `/patients/${PATIENT}`);
   expect(screen.queryByRole("link", { name: "Запись" })).not.toBeInTheDocument();
   expect(screen.getByText("Только просмотр")).toBeInTheDocument();

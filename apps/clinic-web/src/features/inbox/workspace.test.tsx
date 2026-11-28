@@ -166,14 +166,17 @@ it("selects a clinic contact and opens the chat panel below the shell breakpoint
   expect(screen.queryByRole("heading", { name: "Выберите переписку" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 
+  const contextButton = within(slot("chat")).getByRole("button", { name: "Показать или скрыть контекст клиента" });
+  fireEvent.click(contextButton);
+  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "context");
+  const closeButton = within(slot("context")).getByRole("button", { name: "Закрыть" });
+  expect(closeButton).toHaveFocus();
+  fireEvent.click(closeButton);
+  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "chat");
+  expect(contextButton).toHaveFocus();
   fireEvent.click(within(slot("chat")).getByRole("button", { name: "К списку" }));
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "list");
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-contact-id", CONTACT);
-
-  fireEvent.click(within(slot("list")).getByRole("button", { name: "Контекст" }));
-  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "context");
-  fireEvent.click(within(slot("context")).getByRole("button", { name: "К списку" }));
-  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "list");
 });
 
 it("starts the context closed when the measured workspace is under 960px", () => {
