@@ -7,7 +7,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
@@ -82,6 +82,10 @@ def test_alembic_head_preserves_appointments(
         command.upgrade(config, LEGACY_REVISION)
         seed_legacy_visit(engine)
     command.upgrade(config, "head")
+    assert {
+        constraint["name"]: constraint["column_names"]
+        for constraint in inspect(engine).get_unique_constraints("conversation_read_states")
+    } == {"uq_conversation_read_states_user": ["clinic_id", "conversation_uuid", "user_id"]}
     if origin == "legacy":
         command.upgrade(config, "head")
 

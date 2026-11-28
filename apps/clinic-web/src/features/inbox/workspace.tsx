@@ -4,6 +4,7 @@ import * as React from "react";
 import { ArrowLeft, PanelRight, X } from "lucide-react";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { InboxProvider, isNarrowClinicShell, useInbox, type InboxPanel } from "@/features/inbox/inbox-context";
+import { useReadState } from "@/features/inbox/use-read-state";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
 
@@ -12,6 +13,7 @@ function openPanel(setPanel: (panel: InboxPanel) => void, panel: InboxPanel) {
 }
 
 export function InboxWorkspaceLayout() {
+  useReadState();
   const {
     contactId,
     panel,

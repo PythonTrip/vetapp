@@ -8,7 +8,7 @@ import { inboxApi } from "@/features/inbox/api";
 
 export const INBOX_REFRESH_MS = 10_000;
 
-const NARROW_SHELL_QUERY = "(max-width: 767px)";
+export const NARROW_SHELL_QUERY = "(max-width: 767px)";
 const CONTACT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const inboxConversationsQueryKey = ["inbox", "conversations"] as const;
@@ -131,6 +131,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     if (contactIdRef.current !== nextId) {
       contactIdRef.current = nextId;
       setPinnedToLatest(true);
+      setNewestVisibleMessageId(null);
     }
     setContactIdState(nextId);
   }, []);

@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { clearPendingSendKeys } from "@/features/inbox/components/composer";
 import { INBOX_REFRESH_MS, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
+import { InboxWorkspaceLayout } from "@/features/inbox/workspace";
 import { ApiConnectionError, ApiError } from "@/shared/api/client";
 
 const CONTACT = "11111111-1111-4111-8111-111111111111";
@@ -78,7 +79,7 @@ function message(partial: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function renderChat() {
+function renderChat(withWorkspace = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Probe() {
     const inbox = useInbox();
@@ -95,17 +96,17 @@ function renderChat() {
   return render(
     <QueryClientProvider client={client}>
       <InboxProvider>
-        <div className="flex h-96 min-h-0 flex-col">
+        {withWorkspace ? <InboxWorkspaceLayout /> : <div className="flex h-96 min-h-0 flex-col">
           <ChatPanel />
-        </div>
+        </div>}
         <Probe />
       </InboxProvider>
     </QueryClientProvider>,
   );
 }
 
-async function openChat() {
-  renderChat();
+async function openChat(withWorkspace = false) {
+  renderChat(withWorkspace);
   fireEvent.click(screen.getByRole("button", { name: "Открыть" }));
   await waitFor(() => expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT));
 }
@@ -574,9 +575,11 @@ it("lets a viewer read a tag without sending, attaching, tagging, or retrying", 
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
 });
 
-it("refreshes the latest page without sending the draft or clearing the contact", async () => {
+it("marks pinned messages and preserves the draft and cursor while scrolled up during refresh", async () => {
+  const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40";
   const newest = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa41";
-  state.messages = [message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40", body: "первое" })];
+  state.messages = [message({ uuid: first, body: "первое" })];
+  clientApi.post.mockResolvedValue(null);
   let onInterval: (() => void) | undefined;
   const realSetInterval = window.setInterval.bind(window);
   const interval = vi.spyOn(window, "setInterval").mockImplementation((handler, timeout, ...args) => {
@@ -587,10 +590,13 @@ it("refreshes the latest page without sending the draft or clearing the contact"
     return realSetInterval(handler, timeout, ...args);
   });
   try {
-    await openChat();
+    await openChat(true);
     fireEvent.change(await screen.findByLabelText("Ответ в Telegram"), { target: { value: "черновик обновления" } });
     await screen.findByText("первое");
-    expect(screen.getByTestId("newest")).toHaveTextContent("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40");
+    expect(screen.getByTestId("newest")).toHaveTextContent(first);
+    expect(clientApi.post.mock.calls.map(([path, body]) => [path, body])).toEqual([
+      [`/contacts/${CONTACT}/read`, { through_message_uuid: first }],
+    ]);
     const scroller = document.querySelector("[data-inbox-scroll='chat']");
     if (!(scroller instanceof HTMLElement)) throw new Error("Missing chat scroll");
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 800 });
@@ -599,7 +605,7 @@ it("refreshes the latest page without sending the draft or clearing the contact"
     fireEvent.scroll(scroller);
     expect(screen.getByTestId("pinned")).toHaveTextContent("no");
     state.messages = [
-      message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40", body: "первое" }),
+      message({ uuid: first, body: "первое" }),
       message({ uuid: newest, occurred_at: "2026-11-28T09:10:00.000Z", body: "свежее" }),
     ];
     await act(async () => {
@@ -613,7 +619,27 @@ it("refreshes the latest page without sending the draft or clearing the contact"
     expect(screen.getByTestId("draft")).toHaveTextContent("черновик обновления");
     expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT);
     expect(binaryApi.apiUpload).not.toHaveBeenCalled();
-    expect(clientApi.post).not.toHaveBeenCalled();
+    expect(clientApi.post).toHaveBeenCalledTimes(1);
+    scroller.scrollTop = 600;
+    fireEvent.scroll(scroller);
+    expect(clientApi.post.mock.calls.map(([path, body]) => [path, body])).toEqual([
+      [`/contacts/${CONTACT}/read`, { through_message_uuid: first }],
+      [`/contacts/${CONTACT}/read`, { through_message_uuid: newest }],
+    ]);
+    await act(async () => { onInterval?.(); });
+    expect(clientApi.post).toHaveBeenCalledTimes(2);
+    const later = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa42";
+    state.messages = [...state.messages, message({
+      uuid: later, occurred_at: "2026-11-28T09:20:00.000Z", body: "ещё одно",
+    })];
+    await act(async () => { onInterval?.(); });
+    expect(await screen.findByText("ещё одно")).toBeInTheDocument();
+    expect(clientApi.post).toHaveBeenCalledTimes(3);
+    expect(clientApi.post.mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      `/contacts/${CONTACT}/read`, { through_message_uuid: later },
+    ]);
+    expect(screen.getByLabelText("Ответ в Telegram")).toHaveValue("черновик обновления");
+    expect(binaryApi.apiUpload).not.toHaveBeenCalled();
   } finally {
     interval.mockRestore();
   }

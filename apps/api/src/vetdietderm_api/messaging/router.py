@@ -13,6 +13,7 @@ from vetdietderm_api.db import get_session
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
 from vetdietderm_api.messaging.content import validate_staff_composition
 from vetdietderm_api.messaging.models import ClinicContact, ConversationMessage
+from vetdietderm_api.messaging.read_state import advance_read_cursor
 from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages
 from vetdietderm_api.messaging.schemas import (
     ContactClientUpdate,
@@ -21,6 +22,7 @@ from vetdietderm_api.messaging.schemas import (
     ContactUpdate,
     ConversationMessagePage,
     ConversationMessageRead,
+    ConversationReadMark,
     MessagePatientUpdate,
 )
 from vetdietderm_api.owners.models import ClinicBot
@@ -75,6 +77,27 @@ def list_contacts(request: Request, db: DatabaseSession) -> list[ContactRead]:
 @contacts.get("/{contact_id}")
 def get_contact(contact_id: UUID, request: Request, db: DatabaseSession) -> ContactRead:
     return contact_read(*get_clinic_contact(contact_id, UUID(str(request.state.tenant_id)), db))
+
+
+@contacts.post("/{contact_id}/read")
+def mark_contact_read(
+    contact_id: UUID, body: ConversationReadMark, request: Request, db: DatabaseSession,
+) -> None:
+    clinic_id = UUID(str(request.state.tenant_id))
+    user_id = UUID(str(request.state.user["user_id"]))
+    through = body.through_message_uuid
+    _, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db, for_update=through is None)
+    messages = clinic_messages(clinic_id).where(ConversationMessage.conversation_uuid == conversation_uuid)
+    message = None
+    if through is None:
+        if db.scalar(select(messages.exists())):
+            raise HTTPException(404, "Запись не найдена")
+    else:
+        message = db.scalar(messages.where(ConversationMessage.uuid == through))
+        if message is None:
+            raise HTTPException(404, "Запись не найдена")
+    advance_read_cursor(db, clinic_id, user_id, conversation_uuid, message)
+    db.commit()
 
 
 def messages_with_patient(clinic_id: UUID):
@@ -153,6 +176,8 @@ def send_contact_message(
     file: Annotated[list[UploadFile] | None, File(max_length=1)] = None,
 ) -> ConversationMessageRead:
     clinic_id = UUID(str(request.state.tenant_id))
+    user = request.state.user
+    user_id = UUID(str(user["user_id"]))
     # Serialize identical sends through file storage and let replays find the row
     # even if its bot has since been disconnected or replaced.
     contact, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db, for_update=True)
@@ -161,6 +186,9 @@ def send_contact_message(
         ConversationMessage.idempotency_key == idempotency_key,
     ))
     if existing is not None:
+        if existing.author_user_id == user_id:
+            advance_read_cursor(db, clinic_id, user_id, conversation_uuid, existing)
+            db.commit()
         response.status_code = 200
         return ConversationMessageRead.model_validate(existing)
 
@@ -178,7 +206,6 @@ def send_contact_message(
     if not db.scalar(select(has_inbound)):
         raise HTTPException(422, "Контакт ещё не писал текущему боту клиники")
 
-    user = request.state.user
     display_name = user.get("display_name")
     message = ConversationMessage(
         clinic_id=clinic_id,
@@ -189,7 +216,7 @@ def send_contact_message(
         occurred_at=utc_now(),
         telegram_chat_id=contact.telegram_chat_id,
         body=body,
-        author_user_id=UUID(str(user["user_id"])),
+        author_user_id=user_id,
         author_label=display_name if isinstance(display_name, str) and display_name else user["email"],
         patient_current=False,
         delivery_status="queued",
@@ -207,6 +234,7 @@ def send_contact_message(
             message.attachment_byte_size = len(payload)
         db.add(message)
         db.flush()
+        advance_read_cursor(db, clinic_id, user_id, conversation_uuid, message)
         result = ConversationMessageRead.model_validate(message)
         committing_message_id = result.uuid
         db.commit()

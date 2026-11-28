@@ -170,7 +170,12 @@ def require_clinical_access(request: Request, user: Annotated[dict, Depends(requ
         if path.startswith("/visit-questionnaires/") and org.get("org_role") not in {"owner", "admin"}:
             raise HTTPException(403, "Анкету клиники изменяют владелец и администратор")
         calculation = path.startswith("/assessments/")
-        if org.get("org_role") not in {"owner", "admin", "member"} and not calculation:
+        viewer_read_mark = (
+            org.get("org_role") == "viewer"
+            and request.method == "POST"
+            and re.fullmatch(r"/contacts/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/read", path, re.IGNORECASE)
+        )
+        if org.get("org_role") not in {"owner", "admin", "member"} and not (calculation or viewer_read_mark):
             raise HTTPException(403, "Роль наблюдателя разрешает только просмотр")
         if path.startswith("/foods") and user.get("role") != "super_admin":
             raise HTTPException(403, "Общий каталог изменяет только администратор сервиса")

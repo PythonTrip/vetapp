@@ -1,18 +1,21 @@
 import asyncio
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import delete, select
 
 from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
 from vetdietderm_api import auth
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.messaging import router
 from vetdietderm_api.messaging.delivery import process_next_delivery
-from vetdietderm_api.messaging.models import ConversationMessage
+from vetdietderm_api.messaging.models import ConversationMessage, ConversationReadState
+from vetdietderm_api.messaging.read_state import unread_conversation_count, unread_message_exists
 from vetdietderm_api.messaging.repository import open_contact
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
@@ -64,6 +67,81 @@ def _stored(message_id):
         return db.get(ConversationMessage, UUID(message_id))
 
 
+def test_read_cursor_is_private_and_advances_through_send_replay(delivery_app, staff_client, monkeypatch):
+    path = _contact(42)
+    mark_path = path.removesuffix("/messages") + "/read"
+    author = UUID(STAFF_IDS["editor@example.test"])
+    colleague = UUID(STAFF_IDS["owner@example.test"])
+    with get_session_factory().begin() as db:
+        empty_contact, empty = open_contact(db, CLINIC, 43, 43, None, None)
+        first = db.scalars(select(ConversationMessage)).one()
+        tied = ConversationMessage(
+            clinic_id=CLINIC, conversation_uuid=first.conversation_uuid, direction="inbound",
+            channel="telegram", occurred_at=first.occurred_at, bot_id=BOT_ID,
+        )
+        db.add(tied)
+        db.flush()
+        older, newer = sorted([first.uuid, tied.uuid])
+        conversation_id = first.conversation_uuid
+
+    def unread(user_id):
+        with get_session_factory()() as db:
+            return unread_message_exists(db, CLINIC, user_id, conversation_id)
+
+    with (
+        staff_client(delivery_app, "editor@example.test") as staff,
+        staff_client(delivery_app) as other,
+    ):
+        assert other.post(f"/contacts/{empty_contact.uuid}/read", json={"through_message_uuid": None}).status_code == 200
+        with get_session_factory()() as db:
+            cursor = db.scalars(select(ConversationReadState)).one()
+            assert cursor.conversation_uuid == empty.uuid
+            assert cursor.read_through_occurred_at is cursor.read_through_message_uuid is None
+            assert cursor.uuid.version == 6
+            assert unread_conversation_count(db, CLINIC, colleague) == 1
+
+        for invalid in (None, str(uuid4())):
+            rejected = other.post(mark_path, json={"through_message_uuid": invalid})
+            assert rejected.status_code == 404
+            assert rejected.json()["detail"] == "Запись не найдена"
+        assert other.post(mark_path, json={"through_message_uuid": str(older), "user_id": str(author)}).status_code == 422
+        assert other.post(mark_path, json={"through_message_uuid": str(older)}).status_code == 200
+        assert unread(colleague)
+        assert other.post(mark_path, json={"through_message_uuid": str(newer)}).status_code == 200
+        assert not unread(colleague)
+        assert unread(author)
+
+        advance = router.advance_read_cursor
+
+        def fail_after_advancing(*args):
+            advance(*args)
+            raise HTTPException(503, "Synthetic send failure")
+
+        with monkeypatch.context() as failing_send:
+            failing_send.setattr(router, "advance_read_cursor", fail_after_advancing)
+            assert _send(staff, path, "reply", data={"text": "Ответ"}).status_code == 503
+        assert unread(author)
+        assert not unread(colleague)
+
+        sent = _send(staff, path, "reply", data={"text": "Ответ"})
+        assert sent.status_code == 201, sent.text
+        assert not unread(author)
+        assert unread(colleague)
+        with get_session_factory().begin() as db:
+            db.execute(delete(ConversationReadState).where(ConversationReadState.user_id == author))
+        assert unread(author)
+        assert _send(other, path, "reply", data={"text": "Повтор"}).status_code == 200
+        assert unread(colleague) and unread(author)
+        assert _send(staff, path, "reply", data={"text": "Повтор"}).status_code == 200
+        assert not unread(author)
+
+        later = _send(staff, path, "later", data={"text": "Ещё один ответ"})
+        assert later.status_code == 201, later.text
+        assert _send(staff, path, "reply", data={"text": "Поздний повтор"}).status_code == 200
+        assert staff.post(mark_path, json={"through_message_uuid": sent.json()["uuid"]}).status_code == 200
+        assert not unread(author)
+
+
 def test_staff_composition_and_send_gate(delivery_app, staff_client, monkeypatch):
     path = _contact(42)
     previous = _contact(43, bot_id=BOT_ID - 1)
@@ -105,7 +183,25 @@ def test_staff_composition_and_send_gate(delivery_app, staff_client, monkeypatch
 
         with monkeypatch.context() as viewer:
             viewer.setattr(auth, "upstream", viewer_upstream)
-            assert _send(staff, path, "viewer", data={"text": "Forbidden"}).status_code == 403
+            contact_path = path.removesuffix("/messages")
+            message_path = f"/messages/{message['uuid']}"
+            for prefix in ("", "/v1/staff"):
+                assert staff.post(
+                    f"{prefix}{contact_path}/read", json={"through_message_uuid": message["uuid"]},
+                ).status_code == 200
+                for method, endpoint, options in (
+                    ("POST", path, {"data": {"text": "Forbidden"}, "headers": {"Idempotency-Key": "viewer"}}),
+                    ("POST", f"{message_path}/retry", {}),
+                    ("PATCH", message_path, {"json": {"patient_uuid": None}}),
+                    ("PATCH", contact_path, {"json": {"local_name": "Forbidden"}}),
+                    ("PUT", f"{contact_path}/client", {"json": {"client_uuid": None}}),
+                    ("POST", f"{contact_path}/client", {}),
+                ):
+                    rejected = staff.request(method, f"{prefix}{endpoint}", **options)
+                    assert rejected.status_code == 403
+                    payload = rejected.json()
+                    detail = payload["error"]["message"] if prefix else payload["detail"]
+                    assert detail == "Роль наблюдателя разрешает только просмотр"
         with get_session_factory()() as db:
             outbound = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound"))
             assert [str(row.uuid) for row in outbound] == [message["uuid"]]

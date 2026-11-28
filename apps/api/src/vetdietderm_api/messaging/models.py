@@ -109,3 +109,20 @@ class ConversationMessage(Base):
     @property
     def has_attachment(self) -> bool:
         return self.attachment_storage_key is not None
+
+
+class ConversationReadState(Base):
+    __tablename__ = "conversation_read_states"
+    __table_args__ = (
+        UniqueConstraint("clinic_id", "conversation_uuid", "user_id", name="uq_conversation_read_states_user"),
+    )
+
+    uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID]
+    conversation_uuid: Mapped[UUID] = mapped_column(ForeignKey("clinic_conversations.uuid", ondelete="CASCADE"))
+    user_id: Mapped[UUID]
+    read_through_occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    read_through_message_uuid: Mapped[UUID | None] = mapped_column(
+        ForeignKey("conversation_messages.uuid", ondelete="SET NULL"),
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

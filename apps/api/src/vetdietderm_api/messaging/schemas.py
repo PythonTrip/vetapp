@@ -23,6 +23,12 @@ class MessagePatientUpdate(BaseModel):
     patient_uuid: UUID | None
 
 
+class ConversationReadMark(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    through_message_uuid: UUID | None
+
+
 class ContactLinkEventRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

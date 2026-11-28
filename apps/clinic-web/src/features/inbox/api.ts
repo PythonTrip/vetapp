@@ -9,6 +9,10 @@ export type ClinicBotRecord = Schemas["ClinicBotRead"];
 export const inboxApi = {
   getContact: (contactId: string) =>
     api.get<ContactRecord>(`/contacts/${contactId}`, "Запись не найдена"),
+  markConversationRead: (contactId: string, throughMessageUuid: string | null) => {
+    const body: Schemas["ConversationReadMark"] = { through_message_uuid: throughMessageUuid };
+    return api.post<void>(`/contacts/${contactId}/read`, body, "Не удалось отметить переписку прочитанной");
+  },
   messagePage: (contactId: string, options?: { before?: string; limit?: number }) => {
     const params = new URLSearchParams();
     params.set("limit", String(options?.limit ?? 50));
