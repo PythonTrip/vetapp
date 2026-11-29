@@ -55,6 +55,10 @@ def set_webhook(token: str, url: str, secret: str) -> bool:
     }))
 
 
+def set_my_commands(token: str, commands: list[dict[str, str]]) -> bool:
+    return _webhook_changed(_call_bot_api(token, "setMyCommands", {"commands": commands}))
+
+
 def delete_webhook(token: str) -> bool:
     return _webhook_changed(_call_bot_api(token, "deleteWebhook", {}))
 

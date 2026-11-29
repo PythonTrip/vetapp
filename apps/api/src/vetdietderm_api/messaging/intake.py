@@ -21,6 +21,8 @@ from vetdietderm_api.messaging.models import (
     ConversationMessage,
 )
 from vetdietderm_api.messaging.repository import open_contact
+from vetdietderm_api.owners.bot_commands import BOT_AUTHOR, EXACT_COMMAND, active_commands
+from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.telegram.worker import pending_business_updates
 
@@ -108,8 +110,33 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         statement = statement.on_conflict_do_nothing(**identity)
     accepted_id = session.scalar(statement.returning(table.c.uuid))
     if accepted_id is not None:
-        _apply_attachment(session, update, session.get_one(ConversationMessage, accepted_id), message)
+        stored = session.get_one(ConversationMessage, accepted_id)
+        _apply_attachment(session, update, stored, message)
+        if not is_edit and isinstance(body, str) and not has_telegram_file(message):
+            _queue_command_reply(session, update, stored, body)
     update.business_consumed_at = utc_now()
+
+
+def _queue_command_reply(session: Session, update: TelegramUpdate, inbound: ConversationMessage, body: str) -> None:
+    match = EXACT_COMMAND.fullmatch(body)
+    if match is None:
+        return
+    bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
+    if bot is None or bot.status != "connected" or bot.bot_id != update.bot_id:
+        return
+    name, username = match.groups()
+    if username and username.lower() != (bot.username or "").lower():
+        return
+    for command in active_commands(session, update.clinic_id):
+        if command.name == name.lower():
+            session.add(ConversationMessage(
+                clinic_id=update.clinic_id, conversation_uuid=inbound.conversation_uuid,
+                direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
+                telegram_chat_id=inbound.telegram_chat_id, target_bot_id=update.bot_id,
+                body=command.reply_text, author_label=BOT_AUTHOR, delivery_status="queued",
+                idempotency_key=str(inbound.uuid),
+            ))
+            return
 
 
 def _apply_attachment(

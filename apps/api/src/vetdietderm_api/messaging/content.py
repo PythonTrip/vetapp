@@ -14,7 +14,7 @@ from vetdietderm_api.telegram.models import TelegramUpdate
 type MessageFile = tuple[str, bytes]
 
 _PDF = "application/pdf"
-_TELEGRAM_TEXT_LIMIT = 4096
+TELEGRAM_TEXT_LIMIT = 4096
 _TELEGRAM_CAPTION_LIMIT = 1024
 _IMAGE_TYPES = tuple(content_type for content_type in storage.ALLOWED_CONTENT_TYPES if content_type.startswith("image/"))
 _TELEGRAM_FILE_FIELDS = (
@@ -29,8 +29,8 @@ def validate_staff_composition(text: str | None, file: UploadFile | None) -> tup
     if file is None:
         if text is None:
             raise HTTPException(422, "Добавьте текст или файл")
-        if len(text) > _TELEGRAM_TEXT_LIMIT:
-            raise HTTPException(422, f"Текст сообщения в Telegram — максимум {_TELEGRAM_TEXT_LIMIT} символов")
+        if len(text) > TELEGRAM_TEXT_LIMIT:
+            raise HTTPException(422, f"Текст сообщения в Telegram — максимум {TELEGRAM_TEXT_LIMIT} символов")
         return text, None
 
     if text is not None and len(text) > _TELEGRAM_CAPTION_LIMIT:

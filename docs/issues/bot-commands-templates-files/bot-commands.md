@@ -4,7 +4,7 @@ prd_id: 2026-11-28-bot-commands-templates-files
 cycle_id: 2026-11-28-bot-commands-templates-files
 cycle_slug: bot-commands-templates-files
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Bot commands
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 Each clinic keeps its own bot command set. `/start` and `/help` always exist, the clinic may add up to ten more commands, and an exact command in a private chat receives that clinic's current text as an ordinary outbound message from «Бот клиники». Saving the set also publishes the Telegram command menu.
@@ -68,19 +68,19 @@ Existing clinic bot connect and replace in `apps/api/src/vetdietderm_api/owners/
 - Existing intake tests that send `/start` and expect no outbound reply, including `apps/api/tests/integration/postgres/test_conversation_intake.py`
 
 ## Implementation Steps
-- [ ] Add an Alembic revision chained from the current head. Create `clinic_bot_commands` with `uuid`, `clinic_id`, lowercase `name`, `menu_label`, `reply_text`, `sort_order`, and `is_builtin`, unique on (`clinic_id`, `name`). On `clinic_bots`, add `command_menu_status` constrained to `unsent`, `synced`, and `failed`, plus nullable `command_menu_error`.
-- [ ] Add the SQLAlchemy model and Pydantic read/write schemas. `GET /clinic-bot/commands` returns the saved rows, or the two defaults when the clinic has no rows, in menu order, with the menu status. `PUT /clinic-bot/commands` accepts the full set.
-- [ ] Validate the set on the server: both built-ins present, at most 10 extras, unique lowercase names, name pattern `^[a-z0-9_]{1,32}$`, label 1–256 characters, reply 1–4096 characters. Return a Russian 422 and do not replace the stored rows when validation fails.
-- [ ] Add `set_my_commands` in `apps/api/src/vetdietderm_api/owners/telegram.py`. Publish `/start`, `/help`, then extras. Scrub tokens and webhook secrets from any stored Telegram description with the existing `scrub_secrets` helper.
-- [ ] On a valid save, persist the texts first. Call `setMyCommands` only when that clinic's bot is `connected`. Set `command_menu_status` to `synced` or `failed`. A failed menu update keeps the new texts.
-- [ ] After a successful connect or replace in `_save_clinic_bot`, publish the saved menu or the defaults. Keep the bot connected when the menu call fails, and record `failed` with «Меню Telegram не обновлено» available to the settings screen. Do not clear command rows on disconnect.
-- [ ] In `_consume_update`, after the inbound row is first accepted and the update is not an edit, match the whole text with no file. On a match for a `connected` bot, insert one queued text reply authored «Бот клиники» with `idempotency_key` equal to the inbound message id and `target_bot_id` equal to `update.bot_id`. Skip the insert when the bot is not connected.
-- [ ] Exclude those bot replies from `_unread_conversations`. Do not call `advance_read_cursor` for them.
-- [ ] Add the command editor beside `ClinicBotSettings` in `apps/clinic-web/src/app/_components/settings.tsx`. Owner and admin load and save the set. Show «Меню Telegram не обновлено» when `command_menu_status` is `failed`. Hide save controls from member and viewer.
-- [ ] Regenerate `packages/api-contract` from the updated OpenAPI schema.
-- [ ] Update the `docs/PROJECT.md` sentences that say bot command replies are not shipped, so they describe clinic-configured `/start`, `/help`, and up to 10 extra commands.
-- [ ] Update existing intake tests that treat `/start` as a normal inbound message with no reply, so they expect one bot reply only for an exact command accepted while the bot is connected.
-- [ ] Walk through the acceptance criteria: defaults on connect, a saved extra command, a rejected eleventh command, a menu failure that still replies, no reply for extra text or a disconnected bot, and no unread flip from the bot reply alone.
+- [x] Add an Alembic revision chained from the current head. Create `clinic_bot_commands` with `uuid`, `clinic_id`, lowercase `name`, `menu_label`, `reply_text`, `sort_order`, and `is_builtin`, unique on (`clinic_id`, `name`). On `clinic_bots`, add `command_menu_status` constrained to `unsent`, `synced`, and `failed`, plus nullable `command_menu_error`.
+- [x] Add the SQLAlchemy model and Pydantic read/write schemas. `GET /clinic-bot/commands` returns the saved rows, or the two defaults when the clinic has no rows, in menu order, with the menu status. `PUT /clinic-bot/commands` accepts the full set.
+- [x] Validate the set on the server: both built-ins present, at most 10 extras, unique lowercase names, name pattern `^[a-z0-9_]{1,32}$`, label 1–256 characters, reply 1–4096 characters. Return a Russian 422 and do not replace the stored rows when validation fails.
+- [x] Add `set_my_commands` in `apps/api/src/vetdietderm_api/owners/telegram.py`. Publish `/start`, `/help`, then extras. Scrub tokens and webhook secrets from any stored Telegram description with the existing `scrub_secrets` helper.
+- [x] On a valid save, persist the texts first. Call `setMyCommands` only when that clinic's bot is `connected`. Set `command_menu_status` to `synced` or `failed`. A failed menu update keeps the new texts.
+- [x] After a successful connect or replace in `_save_clinic_bot`, publish the saved menu or the defaults. Keep the bot connected when the menu call fails, and record `failed` with «Меню Telegram не обновлено» available to the settings screen. Do not clear command rows on disconnect.
+- [x] In `_consume_update`, after the inbound row is first accepted and the update is not an edit, match the whole text with no file. On a match for a `connected` bot, insert one queued text reply authored «Бот клиники» with `idempotency_key` equal to the inbound message id and `target_bot_id` equal to `update.bot_id`. Skip the insert when the bot is not connected.
+- [x] Exclude those bot replies from `_unread_conversations`. Do not call `advance_read_cursor` for them.
+- [x] Add the command editor beside `ClinicBotSettings` in `apps/clinic-web/src/app/_components/settings.tsx`. Owner and admin load and save the set. Show «Меню Telegram не обновлено» when `command_menu_status` is `failed`. Hide save controls from member and viewer.
+- [x] Regenerate `packages/api-contract` from the updated OpenAPI schema.
+- [x] Update the `docs/PROJECT.md` sentences that say bot command replies are not shipped, so they describe clinic-configured `/start`, `/help`, and up to 10 extra commands.
+- [x] Update existing intake tests that treat `/start` as a normal inbound message with no reply, so they expect one bot reply only for an exact command accepted while the bot is connected.
+- [x] Walk through the acceptance criteria: defaults on connect, a saved extra command, a rejected eleventh command, a menu failure that still replies, no reply for extra text or a disconnected bot, and no unread flip from the bot reply alone.
 
 ## Verification
 - Call `PUT /clinic-bot/commands` as owner with the two defaults plus one extra command and confirm the following exact `/start` is stored inbound and one outbound row exists with author «Бот клиники».

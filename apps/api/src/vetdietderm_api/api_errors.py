@@ -72,6 +72,11 @@ def install_error_handlers(app: FastAPI, allowed_origins: list[str]) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.removeprefix("/v1/staff") == "/clinic-bot/commands":
+            message = "Укажите список команд. Для каждой команды нужны имя, название в меню и текст ответа."
+            if is_v1(request):
+                return error_response(422, message)
+            return JSONResponse(status_code=422, content={"detail": message}, headers={"Cache-Control": "no-store"})
         if hides_credentials(request.url.path):
             # Extra field names can be arbitrary strings supplied by the caller.
             details = [{"loc": [part for part in err["loc"] if part in {"body", "path", "header", "token"}],
