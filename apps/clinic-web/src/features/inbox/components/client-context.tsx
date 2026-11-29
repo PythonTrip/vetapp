@@ -3,12 +3,12 @@
 import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarDays, ChevronDown, Ellipsis, Images, Send, Settings, Stethoscope, Link2, PawPrint, Pencil } from "lucide-react";
+import { ChevronDown, Ellipsis, Images, Send, Settings, Link2, PawPrint, Pencil } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type ContactLinkEvent, type ContactRecord } from "@/features/inbox/api";
 import { BotStatus, useInboxBot } from "@/features/inbox/components/bot-status";
 import { inboxConversationsQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
-import { clientsApi, patientsApi, type ClientRecord } from "@/features/patients/api";
+import { clientsApi, patientsApi, type ClientRecord, type PatientRecord } from "@/features/patients/api";
 import { useClientsQuery } from "@/features/patients/hooks";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { retryUnlessClientError } from "@/shared/api/query";
@@ -18,7 +18,7 @@ import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 
-const sectionClass = "space-y-2 border-b border-border pb-3";
+const sectionClass = "space-y-1.5";
 
 function canWriteRole(role: string | undefined): boolean {
   return role === "owner" || role === "admin" || role === "member";
@@ -214,8 +214,9 @@ function ClientBinding({ contact, canWrite }: { contact: ContactRecord; canWrite
       {linked ? (
         <>
           {clientQuery.isPending ? <p role="status" className="text-sm text-muted-foreground">Загрузка клиента…</p> : null}
-          {clientQuery.data?.name ? <p className="text-sm font-medium wrap-anywhere">{clientQuery.data.name}</p> : null}
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Link2 aria-hidden="true" className="size-3.5" />Клиент привязан</p>
+          <p className="flex items-center gap-1.5 text-sm font-medium wrap-anywhere">
+            <Link2 aria-hidden="true" className="size-3.5 text-primary" /><span className={clientQuery.data?.name ? "sr-only" : undefined}>Клиент привязан</span>{clientQuery.data?.name}
+          </p>
           {clientQuery.isError ? <p role="alert" className="text-sm text-destructive">{apiErrorMessage(clientQuery.error)}</p> : null}
         </>
       ) : (
@@ -333,7 +334,7 @@ function LinkHistory({ contactId }: { contactId: string }) {
   const names = new Map(clientIds.map((id, index) => [id, clientQueries[index]?.data?.name]));
 
   return (
-    <details className="group border-b border-border pb-2">
+    <details className="group">
       <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 rounded-md text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
         История привязок
         <ChevronDown aria-hidden="true" className="size-4 text-muted-foreground group-open:rotate-180" />
@@ -359,7 +360,9 @@ function LinkHistory({ contactId }: { contactId: string }) {
   );
 }
 
-function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canWrite: boolean }) {
+export type PatientActionsSlot = { PatientActions?: React.ComponentType<{ patient: PatientRecord }> };
+
+function PatientList({ clientUuid, canWrite, PatientActions }: PatientActionsSlot & { clientUuid: string | null; canWrite: boolean }) {
   const patientsQuery = useQuery({
     queryKey: ["inbox", "patients", clientUuid],
     queryFn: () => patientsApi.listByClient(clientUuid ?? ""),
@@ -387,31 +390,15 @@ function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canW
       {patients.length > 0 ? (
         <ul className="space-y-1.5">
           {patients.map((patient) => (
-            <li key={patient.uuid} className="flex flex-col gap-2 rounded-lg border p-2.5">
-              <Link
-                href={`/patients/${patient.uuid}`}
-                className="flex min-h-8 min-w-0 items-center gap-2 rounded-sm text-sm font-medium text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-              >
-                <PawPrint aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 wrap-anywhere">{patient.name}</span>
+            <li key={patient.uuid} className="flex min-h-10 items-center gap-1 text-muted-foreground">
+              <Link href={`/patients/${patient.uuid}`} className="mr-auto flex min-w-0 items-center gap-2 text-sm font-medium text-foreground hover:text-primary">
+                <PawPrint className="size-4 shrink-0 text-primary" />
+                <span className="truncate">{patient.name}</span>
               </Link>
-              {canWrite ? (
-                <div className="grid gap-1.5">
-                  <Button asChild variant="outline" size="sm">
-                    <Link href={`/encounter?patientId=${patient.uuid}`} aria-label={`Создать приём для пациента ${patient.name}`}>
-                      <Stethoscope />Создать приём
-                    </Link>
-                  </Button>
-                  <Button asChild variant="outline" size="sm">
-                    <Link href={`/schedule?patient=${patient.uuid}`} aria-label={`Запланировать визит для пациента ${patient.name}`}>
-                      <CalendarDays />Запланировать визит
-                    </Link>
-                  </Button>
-                </div>
-              ) : null}
-              <Link href={`/patients/${patient.uuid}?tab=gallery`} className="flex min-h-8 items-center gap-2 border-t pt-2 text-xs font-medium text-primary hover:underline">
-                <Images className="size-4" />Галерея пациента
-              </Link>
+              {canWrite && PatientActions && <PatientActions patient={patient} />}
+              <Button asChild variant="ghost" size="icon" className="size-8">
+                <Link href={`/patients/${patient.uuid}?tab=gallery`} aria-label="Галерея пациента" title="Галерея пациента"><Images /></Link>
+              </Button>
             </li>
           ))}
         </ul>
@@ -447,7 +434,7 @@ function ChannelBlock({ role }: { role: string | undefined }) {
   );
 }
 
-export function ClientContext() {
+export function ClientContext({ PatientActions }: PatientActionsSlot) {
   const { user } = useAuth();
   const { contactId } = useInbox();
   const role = user?.organization?.org_role;
@@ -461,10 +448,10 @@ export function ClientContext() {
   }
   const contact = contactQuery.data;
   return (
-    <div className="space-y-3 p-4">
+    <div className="space-y-5 p-4">
       <ContactIdentity contact={contact} canWrite={canWriteRole(role)} />
       <ClientBinding contact={contact} canWrite={canWriteRole(role)} />
-      <PatientList clientUuid={contact.client_uuid} canWrite={canWriteRole(role)} />
+      <PatientList PatientActions={PatientActions} clientUuid={contact.client_uuid} canWrite={canWriteRole(role)} />
       <LinkHistory contactId={contact.uuid} />
       <ChannelBlock role={role} />
     </div>

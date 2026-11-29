@@ -3,37 +3,19 @@
 import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Loader2, Plus, Stethoscope, Trash2 } from "lucide-react";
+import { Plus, Stethoscope, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
-import { Checkbox } from "@/shared/ui/checkbox";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 import { Skeleton } from "@/shared/ui/skeleton";
-import { Textarea } from "@/shared/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/shared/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
-import type { AppointmentRecord, AppointmentStatus, BookableVisitType, VisitType } from "@/features/appointments/api";
-import type { PatientRecord } from "@/features/patients/api";
-import { APPOINTMENT_STATUS_LABELS, BOOKABLE_VISIT_TYPES, VISIT_TYPE_LABELS } from "@/features/appointments/labels";
-import { formatDateTime, fromDateTimeLocal, toDateTimeLocal } from "@/shared/lib/date-time";
-import { useAppointmentsQuery, useCreateAppointment, useDeleteAppointment, useUpdateAppointment } from "@/features/appointments/hooks";
-import { usePatientsQuery, usePatientQuery } from "@/features/patients/hooks";
-import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
+import { AppointmentEditor } from "./appointment-editor";
+import type { AppointmentRecord } from "@/features/appointments/api";
+import { VISIT_TYPE_LABELS } from "@/features/appointments/labels";
+import { formatDateTime } from "@/shared/lib/date-time";
+import { useAppointmentsQuery, useDeleteAppointment } from "@/features/appointments/hooks";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { speciesLabel } from "@/features/patients/form";
 import { consultationState, VISIT_STATUS_STYLES } from "@/shared/domain/visits";
@@ -76,27 +58,8 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
     document.addEventListener("visibilitychange", update);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", update); };
   }, [refresh]);
-  const [patientSearch, setPatientSearch] = React.useState("");
-  const debouncedPatientSearch = useDebouncedValue(patientSearch, 250);
-  const patients = usePatientsQuery(debouncedPatientSearch);
-  const createItem = useCreateAppointment();
-  const updateItem = useUpdateAppointment();
   const deleteItem = useDeleteAppointment();
-  const [open, setOpen] = React.useState(false);
-  const [editing, setEditing] = React.useState<AppointmentRecord | null>(null);
-  const [patientId, setPatientId] = React.useState("");
-  const selectedPatientQuery = usePatientQuery(patientId);
-  const selectedPatient = selectedPatientQuery.data ?? (editing?.patient_uuid === patientId ? editing.patient : null);
-  const patientOptions = [...(selectedPatient ? [selectedPatient] : []),
-    ...(patients.data ?? []).filter((patient) => patient.uuid !== selectedPatient?.uuid)];
-  const [startsAt, setStartsAt] = React.useState("");
-  const [durationMin, setDurationMin] = React.useState("30");
-  const [visitType, setVisitType] = React.useState<VisitType>("consultation");
-  const [status, setStatus] = React.useState<AppointmentStatus>("scheduled");
-  const [notes, setNotes] = React.useState("");
-  const [amountRub, setAmountRub] = React.useState("");
-  const [paid, setPaid] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const [editor, setEditor] = React.useState<{ editing?: AppointmentRecord; initialPatient?: string; initialStart?: string } | null>(null);
   const requestedPatient = useSearchParams().get("patient");
   const consumedPatient = React.useRef(false);
   React.useEffect(() => {
@@ -105,91 +68,9 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
     if (!patient) return;
     consumedPatient.current = true;
     if (viewer) return;
-    setPatientSearch("");
-    setEditing(null);
-    setPatientId(patient);
-    setStartsAt("");
-    setDurationMin("30");
-    setVisitType("consultation");
-    setStatus("scheduled");
-    setNotes("");
-    setAmountRub("");
-    setPaid(false);
-    setError(null);
-    setOpen(true);
+    setEditor({ initialPatient: patient });
   }, [requestedPatient, viewer]);
-  const chargeLocked = viewer || Boolean(editing?.paid);
 
-  function openNew() {
-    setPatientSearch("");
-    setEditing(null);
-    setPatientId("");
-    setStartsAt(`${day}T10:00`);
-    setDurationMin("30");
-    setVisitType("consultation");
-    setStatus("scheduled");
-    setNotes("");
-    setAmountRub("");
-    setPaid(false);
-    setError(null);
-    setOpen(true);
-  }
-
-  function openExisting(item: AppointmentRecord) {
-    setPatientSearch("");
-    setEditing(item);
-    setPatientId(item.patient_uuid);
-    setStartsAt(toDateTimeLocal(item.starts_at));
-    setDurationMin(String(item.duration_min));
-    setVisitType(item.visit_type);
-    setStatus(item.status);
-    setNotes(item.notes ?? "");
-    setAmountRub(item.amount_rub ?? "");
-    setPaid(Boolean(item.paid));
-    setError(null);
-    setOpen(true);
-  }
-
-  async function onSave() {
-    if (!patientId) {
-      setError("Выберите пациента");
-      return;
-    }
-    const duration = Number(durationMin);
-    if (!Number.isInteger(duration) || duration < 5 || duration > 480) {
-      setError("Длительность должна быть от 5 до 480 минут");
-      return;
-    }
-    setError(null);
-    const amount = amountRub.trim().replace(",", ".");
-    const body = {
-      patient_uuid: patientId,
-      starts_at: fromDateTimeLocal(startsAt),
-      duration_min: duration,
-      visit_type: visitType,
-      status,
-      notes: notes.trim() || null,
-      ...(status === "completed" && !chargeLocked
-        ? { amount_rub: amount || null, paid: amount ? paid : false }
-        : {}),
-    };
-    try {
-      if (editing) {
-        await updateItem.mutateAsync({ id: editing.uuid, body });
-        toast.success("Запись сохранена");
-      } else {
-        const bookable = BOOKABLE_VISIT_TYPES.find(type => type === visitType);
-        if (!bookable) throw new Error("Выберите доступный тип визита");
-        await createItem.mutateAsync({ ...body, visit_type: bookable satisfies BookableVisitType });
-        toast.success("Запись создана");
-      }
-      setOpen(false);
-    } catch (cause) {
-      setError(apiErrorMessage(cause));
-    }
-  }
-
-  const pending = createItem.isPending || updateItem.isPending;
   const items = query.data ?? [];
 
   return (
@@ -201,7 +82,7 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
             День клиники: создание, перенос, отмена и переход в карточку пациента.
           </p>
         </div>
-        <Button type="button" onClick={openNew}>
+        <Button type="button" onClick={() => setEditor({ initialStart: `${day}T10:00` })}>
           <Plus className="h-4 w-4" />
           Новая запись
         </Button>
@@ -236,7 +117,7 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
           ) : null}
           {items.map((item) => (
             <div key={item.uuid} className="flex flex-col items-start justify-between gap-3 rounded-lg border p-3 sm:flex-row">
-              <button type="button" className="min-w-0 flex-1 text-left" onClick={() => openExisting(item)}>
+              <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setEditor({ editing: item })}>
                 <div className="flex flex-wrap items-center gap-2">
                   <strong>{formatDateTime(item.starts_at)}</strong>
                   <Badge variant="outline">{item.duration_min} мин</Badge>
@@ -284,100 +165,7 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
         </CardContent>
       </Card>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{editing ? "Запись" : "Новая запись"}</DialogTitle>
-          </DialogHeader>
-          <div className="grid gap-3">
-            <div className="space-y-2">
-              <Label>Пациент</Label>
-              <Input aria-label="Поиск пациента" placeholder="Имя пациента или владельца" value={patientSearch} onChange={(event) => setPatientSearch(event.target.value)} />
-              {patients.isFetching ? <p role="status" className="text-sm text-muted-foreground">Поиск…</p> : null}
-              {patients.isError ? <p role="alert" className="text-sm text-destructive">{apiErrorMessage(patients.error)}</p> : null}
-              {!patients.isFetching && !patients.isError && !patients.data?.length ? <p role="status" className="text-sm text-muted-foreground">Пациенты не найдены. Уточните поиск.</p> : null}
-              <Select value={patientId} onValueChange={setPatientId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Выберите пациента" />
-                </SelectTrigger>
-                <SelectContent>
-                  {patientOptions.map((patient: PatientRecord) => (
-                    <SelectItem key={patient.uuid} value={patient.uuid}>
-                      {patient.name} · {patient.client.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="appt-start">Начало</Label>
-              <Input id="appt-start" type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="appt-duration">Длительность, мин</Label>
-              <Input id="appt-duration" inputMode="numeric" value={durationMin} onChange={(event) => setDurationMin(event.target.value)} />
-            </div>
-            <div className="space-y-2">
-              <Label>Тип визита</Label>
-              <Select value={visitType} onValueChange={(value) => setVisitType(value as VisitType)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {[...BOOKABLE_VISIT_TYPES, ...(editing && !BOOKABLE_VISIT_TYPES.some(type => type === editing.visit_type) ? [editing.visit_type] : [])].map(value => (
-                    <SelectItem key={value} value={value}>
-                      {VISIT_TYPE_LABELS[value]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label>Статус</Label>
-              <Select value={status} onValueChange={(value) => setStatus(value as AppointmentStatus)}>
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {Object.entries(APPOINTMENT_STATUS_LABELS).map(([value, label]) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {status === "completed" ? <div className="space-y-3">
-              <div className="space-y-2">
-                <Label htmlFor="appt-amount">Сумма, руб.</Label>
-                <Input id="appt-amount" inputMode="decimal" disabled={chargeLocked} value={amountRub} onChange={(event) => setAmountRub(event.target.value)} />
-              </div>
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox checked={paid} disabled={chargeLocked || amountRub.trim() === ""} onCheckedChange={(value) => setPaid(value === true)} />
-                Оплачено
-              </label>
-            </div> : null}
-            <div className="space-y-2">
-              <Label htmlFor="appt-notes">Заметки</Label>
-              <Textarea id="appt-notes" value={notes} onChange={(event) => setNotes(event.target.value)} />
-            </div>
-            {error ? (
-              <p className="text-sm text-destructive" role="alert">
-                {error}
-              </p>
-            ) : null}
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Отмена
-            </Button>
-            <Button type="button" onClick={() => void onSave()} disabled={pending}>
-              {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Сохранить
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {editor && <AppointmentEditor {...editor} viewer={viewer} onClose={() => setEditor(null)} />}
       </div>
     </div>
   );

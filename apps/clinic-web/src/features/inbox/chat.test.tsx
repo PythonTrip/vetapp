@@ -249,7 +249,8 @@ it("prepares an editable complaint in timestamp and UUID order and only creates 
   dialog = within(await screen.findByRole("dialog"));
   fireEvent.change(dialog.getByLabelText("Жалоба"), { target: { value: "Уточнённая жалоба" } });
   fireEvent.click(dialog.getByRole("button", { name: "Создать черновик" }));
-  await waitFor(() => expect(navigation.push).toHaveBeenCalledWith(`/encounter?patientId=${PATIENT}&encounterId=${encounter}`));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(navigation.push).not.toHaveBeenCalled();
   expect(clientApi.post).toHaveBeenCalledExactlyOnceWith(`/patients/${PATIENT}/encounters`, {
     specialty: "general", type: "appointment", status: "draft", chief_complaint: "Уточнённая жалоба",
   }, expect.any(String));

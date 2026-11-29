@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { InboxPatientActions } from "@/app/_components/inbox-patient-actions";
 import { ClientContext } from "@/features/inbox/components/client-context";
 import { clearInboxDrafts, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
 import { ApiError } from "@/shared/api/client";
@@ -73,7 +74,7 @@ function renderContext() {
   render(
     <QueryClientProvider client={client}>
       <InboxProvider>
-        <ClientContext />
+        <ClientContext PatientActions={InboxPatientActions} />
         <Open />
       </InboxProvider>
     </QueryClientProvider>,
@@ -276,8 +277,8 @@ it("shows link history and the patient card link to a viewer without the appoint
   expect(screen.getByText(linked)).toBeInTheDocument();
   expect(screen.getByText(/Олег/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Бонни" })).toHaveAttribute("href", `/patients/${PATIENT}`);
-  expect(screen.queryByRole("link", { name: /^Создать приём/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: /^Запланировать визит/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Создать приём/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Запланировать визит/ })).not.toBeInTheDocument();
   expect(screen.getByText("Только просмотр")).toBeInTheDocument();
   expect(screen.getByText("В вашей роли отправка сообщений недоступна")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Перейти в настройки" })).not.toBeInTheDocument();
@@ -295,14 +296,16 @@ it("gives the middle patient of nine focusable clinical actions with the same pa
   expect(rows).toHaveLength(9);
   const middle = within(rows[4]!);
   const card = middle.getByRole("link", { name: "Бонни" });
-  const encounter = middle.getByRole("link", { name: "Создать приём для пациента Бонни" });
-  const appointment = middle.getByRole("link", { name: "Запланировать визит для пациента Бонни" });
+  const encounter = middle.getByRole("button", { name: "Создать приём для пациента Бонни" });
+  const appointment = middle.getByRole("button", { name: "Запланировать визит для пациента Бонни" });
   const gallery = middle.getByRole("link", { name: "Галерея пациента" });
   expect(gallery).toHaveAttribute("href", `/patients/${PATIENT}?tab=gallery`);
-  expect(middle.getAllByRole("link")).toEqual([card, encounter, appointment, gallery]);
+  expect(middle.getAllByRole("link")).toEqual([card, gallery]);
   expect(card).toHaveAttribute("href", `/patients/${PATIENT}`);
-  expect(encounter).toHaveAttribute("href", `/encounter?patientId=${PATIENT}`);
-  expect(appointment).toHaveAttribute("href", `/schedule?patient=${PATIENT}`);
+  fireEvent.click(encounter);
+  expect(await screen.findByRole("dialog", { name: "Создать приём" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+
   expect(card.tabIndex).toBe(0);
   expect(encounter.tabIndex).toBe(0);
   expect(appointment.tabIndex).toBe(0);

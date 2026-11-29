@@ -5,13 +5,13 @@ import { ArrowLeft, MessageSquare, PanelRight, X } from "lucide-react";
 import { ContactAvatar } from "./components/contact-avatar";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { ConversationList } from "@/features/inbox/components/conversation-list";
-import { ClientContext } from "@/features/inbox/components/client-context";
+import { ClientContext, type PatientActionsSlot } from "@/features/inbox/components/client-context";
 import { InboxProvider, isNarrowClinicShell, useInbox, useInboxContact, useInboxConversations } from "@/features/inbox/inbox-context";
 import { useReadState } from "@/features/inbox/use-read-state";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
 
-export function InboxWorkspaceLayout() {
+export function InboxWorkspaceLayout({ PatientActions }: PatientActionsSlot) {
   useReadState();
   const {
     contactId,
@@ -186,7 +186,7 @@ export function InboxWorkspaceLayout() {
             </Button>
           </header>
           <div data-inbox-slot-body="context" data-inbox-scroll="context" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain scrollbar-thin">
-            {contactId ? <ClientContext key={contactId} /> : null}
+            {contactId ? <ClientContext PatientActions={PatientActions} key={contactId} /> : null}
           </div>
         </aside>
       </div>
@@ -194,10 +194,10 @@ export function InboxWorkspaceLayout() {
   );
 }
 
-export function InboxWorkspace() {
+export function InboxWorkspace({ PatientActions }: PatientActionsSlot) {
   return (
     <InboxProvider>
-      <InboxWorkspaceLayout />
+      <InboxWorkspaceLayout PatientActions={PatientActions} />
     </InboxProvider>
   );
 }

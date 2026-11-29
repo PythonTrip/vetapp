@@ -113,6 +113,7 @@ export function ConversationList() {
   const [filter, setFilter] = React.useState<InboxListFilter>("all");
   const conversations = useInboxConversations();
   const bot = useInboxBot();
+  const { contactId } = useInbox();
   const unread = useQuery({
     queryKey: inboxUnreadCountQueryKey,
     queryFn: () => inboxApi.unreadCount(),
@@ -203,7 +204,7 @@ export function ConversationList() {
           {filter === item.id ? body : null}
         </TabsContent>
       ))}
-      {bot.connected && (
+      {!contactId && bot.connected && (
         <p className="mt-auto flex shrink-0 items-center gap-2 border-t px-4 py-3 text-xs text-muted-foreground">
           <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />Telegram подключён
         </p>

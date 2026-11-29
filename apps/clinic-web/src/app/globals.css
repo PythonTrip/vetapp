@@ -52,7 +52,12 @@
   }
 }
 
+[data-inbox-workspace] .scrollbar-thin {
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 36%, transparent) transparent;
+}
 [data-inbox-shell] {
+  font-family: var(--font-geist-sans), "Segoe UI", Arial, sans-serif;
+  --radius: .5rem;
   --primary: #087b64;
   --accent: #e3f1ea;
   --sidebar: #f7f9f8;

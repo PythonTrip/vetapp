@@ -38,7 +38,7 @@ export function GalleryPicker({ patients, disabled, selected, choose }: {
   return (
     <Popover open={open && !disabled} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="icon" className="size-10 text-muted-foreground"
+        <Button type="button" variant="ghost" size="icon" className="size-8 text-muted-foreground"
           aria-label="Прикрепить из галереи" title="Прикрепить из галереи" disabled={disabled}><Images /></Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="max-h-72 max-w-[90vw] space-y-2 overflow-auto p-3 text-sm">
