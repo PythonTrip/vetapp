@@ -14,6 +14,7 @@ from vetdietderm_api.attachments.models import Attachment
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.encounters.models import VisitSummaryArtifact
 from vetdietderm_api.messaging import router
 from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES
 from vetdietderm_api.messaging.delivery import process_next_delivery
@@ -640,3 +641,124 @@ def test_gallery_files_queue_without_clinical_metadata(delivery_app, staff_clien
         with get_session_factory()() as db:
             after = len(db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")).all())
         assert after == before
+
+
+def test_visit_summary_queues_an_immutable_preview_and_gallery_files(delivery_app, staff_client, monkeypatch):
+    jpeg = b"\xff\xd8\xffgallery-jpeg"
+    with staff_client(delivery_app, "editor@example.test") as staff:
+        client = staff.post("/clients", json={"name": "Владелец"}).json()
+        patient = staff.post("/patients", json={
+            "client_uuid": client["uuid"], "name": "Рекс", "species": "dog",
+        }).json()
+        encounter = staff.post(f"/patients/{patient['uuid']}/encounters", json={
+            "chief_complaint": "Внутренняя жалоба",
+            "exam": "Внутренний осмотр",
+            "diagnoses": ["Аллергический дерматит"],
+            "plan": "Исходный план",
+            "prescriptions": [{"name": "Мазь", "dosage": "Два грамма"}],
+        }).json()
+        visit = f"/encounters/{encounter['uuid']}"
+        previews = f"{visit}/visit-summary/preview"
+        selected = {"sections": ["diagnoses", "prescriptions"]}
+        assert staff.post(previews, json=selected).status_code == 409
+        assert staff.patch(visit, json={"status": "completed"}).status_code == 200
+        assert staff.post(previews, json={}).status_code == 422
+
+        photo = staff.post(
+            f"/patients/{patient['uuid']}/attachments",
+            data={
+                "kind": "lesion_photo", "caption": "Внутренняя подпись", "body_region": "холка",
+                "vas_score": "7", "encounter_uuid": encounter["uuid"],
+            },
+            files={"file": ("lesion.jpg", jpeg, "image/jpeg")},
+        )
+        assert photo.status_code == 201, photo.text
+        photo_id = photo.json()["uuid"]
+        selected["attachment_uuids"] = [photo_id]
+        preview = staff.post(previews, json=selected)
+        assert preview.status_code == 201, preview.text
+        artifact_id = preview.json()["uuid"]
+        assert preview.json()["attachments"] == [
+            {"uuid": photo_id, "name": "attachment-1.jpg", "content_type": "image/jpeg"},
+        ]
+        preview_file = f"{visit}/visit-summary/{artifact_id}/file"
+        document = staff.get(preview_file)
+        assert document.status_code == 200 and document.content.startswith(b"%PDF-")
+        assert document.headers["content-type"] == "application/pdf"
+        assert staff.patch(visit, json={"diagnoses": ["Новое заключение"], "plan": "Новый план"}).status_code == 200
+        assert staff.get(preview_file).content == document.content
+
+        recipient = _owner_contact(9201, UUID(client["uuid"]), "Анна")
+        silent = _owner_contact(9202, UUID(client["uuid"]), "Тихий", inbound=False)
+        other = _contact(9203)
+        path = f"/contacts/{recipient}/messages"
+        send = {"visit_summary_artifact_id": artifact_id, "text": "Черновик врача"}
+
+        with get_session_factory()() as db:
+            artifact = db.get(VisitSummaryArtifact, UUID(artifact_id))
+            assert artifact.sections == {
+                "diagnoses": ["Аллергический дерматит"],
+                "prescriptions": [{"name": "Мазь", "dosage": "Два грамма"}],
+            }
+            assert artifact.attachment_uuids == [photo_id]
+            pdf_path = resolve_file(artifact.storage_key)
+            photo_path = resolve_file(db.get(Attachment, UUID(photo_id)).storage_key)
+        assert staff.get(path).json()[0]["direction"] == "inbound"
+        assert _send(staff, other, "wrong-client", data=send).status_code == 404
+        unheard = _send(staff, f"/contacts/{silent}/messages", "silent", data=send)
+        assert unheard.json()["detail"] == "Контакт ещё не писал текущему боту клиники"
+        with get_session_factory().begin() as db:
+            db.get(ClinicBot, CLINIC).status = "disconnected"
+        assert _send(staff, path, "disconnected", data=send).json()["detail"] == "Подключите бота клиники"
+        with get_session_factory().begin() as db:
+            db.get(ClinicBot, CLINIC).status = "connected"
+
+        for file in (pdf_path, photo_path):
+            original = file.read_bytes()
+            stored_files = set(file.parent.iterdir())
+            file.unlink()
+            missing = _send(staff, path, "confirmed", data=send)
+            assert missing.status_code == 409
+            assert missing.json()["detail"] == "Сначала обновите предпросмотр"
+            file.write_bytes(original)
+            assert set(file.parent.iterdir()) == stored_files
+            with get_session_factory()() as db:
+                assert db.get(VisitSummaryArtifact, UUID(artifact_id)).sent_message_uuid is None
+                assert db.scalar(select(ConversationMessage).where(ConversationMessage.direction == "outbound")) is None
+
+        queued = _send(staff, path, "confirmed", data=send)
+        assert queued.status_code == 201, queued.text
+        message_id = queued.json()["uuid"]
+        assert _send(staff, path, "confirmed", data=send).json()["uuid"] == message_id
+        assert _send(staff, path, "repeat", data=send).status_code == 409
+        with get_session_factory()() as db:
+            assert db.get(VisitSummaryArtifact, UUID(artifact_id)).sent_message_uuid == UUID(message_id)
+            messages = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ).order_by(ConversationMessage.occurred_at, ConversationMessage.uuid)).all()
+            assert [(m.body, m.attachment_file_name, m.delivery_status) for m in messages] == [
+                ("Черновик врача", "visit-summary.pdf", "queued"),
+                (None, "attachment-1.jpg", "queued"),
+            ]
+            assert [resolve_file(m.attachment_storage_key).read_bytes() for m in messages] == [document.content, jpeg]
+        new_preview = staff.post(previews, json={"sections": ["plan"]})
+        assert new_preview.status_code == 201 and new_preview.json()["uuid"] != artifact_id
+        assert staff.get(preview_file).content == document.content
+
+        upstream = auth.upstream
+
+        def viewer_upstream(method, path, body=None, token=None):
+            reply = upstream(method, path, body, token)
+            if path == "/me" and reply.is_success:
+                profile = reply.json()
+                profile["organization"]["org_role"] = "viewer"
+                return httpx.Response(200, json=profile)
+            return reply
+
+        monkeypatch.setattr(auth, "upstream", viewer_upstream)
+        with staff_client(delivery_app) as viewer:
+            assert viewer.get(visit).status_code == 200
+            assert viewer.post(previews, json=selected).status_code == 403
+            assert _send(viewer, path, "viewer", data={
+                "visit_summary_artifact_id": new_preview.json()["uuid"],
+            }).status_code == 403

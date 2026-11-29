@@ -17,6 +17,7 @@ export type AnamnesisData = Schemas["AnamnesisData"];
 export type EncounterRecord = Schemas["EncounterRead"];
 
 export type EncounterWrite = Schemas["EncounterWrite"];
+export type VisitSummarySection = Schemas["VisitSummarySection"];
 
 export type AttachmentRecord = Schemas["AttachmentRead"];
 
@@ -28,6 +29,12 @@ export const encountersApi = {
     api.get<EncounterRecord>(`/encounters/${id}`, fallbackMessage),
   messageLinks: (id: string) =>
     api.get<Schemas["EncounterMessageRead"][]>(`/encounters/${id}/message-links`, "Не удалось загрузить связанные сообщения"),
+  previewSummary: (id: string, body: Schemas["VisitSummaryPreviewWrite"]) =>
+    api.post<Schemas["VisitSummaryPreviewRead"]>(
+      `/encounters/${id}/visit-summary/preview`, body, "Не удалось подготовить итог приёма",
+    ),
+  summaryFile: (id: string, artifactId: string) =>
+    apiBlob(`/encounters/${id}/visit-summary/${artifactId}/file`, "Не удалось открыть предпросмотр"),
   list: (patientId: string, fallbackMessage = "Не удалось загрузить приёмы") =>
     api.get<EncounterRecord[]>(`/patients/${patientId}/encounters`, fallbackMessage),
   create: (patientId: string, body: EncounterWrite, fallbackMessage = "Не удалось создать приём") =>

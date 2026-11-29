@@ -4,7 +4,7 @@ prd_id: 2026-11-29-clinical-messaging-integration
 cycle_id: 2026-11-29-clinical-messaging-integration
 cycle_slug: clinical-messaging-integration
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Send visit summary to owner
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 A completed encounter can send a patient-facing summary through the existing composer. The file that was previewed is the file that is sent, and later edits to the encounter do not rewrite it.
@@ -58,15 +58,15 @@ None
 - `packages/api-contract/`
 
 ## Implementation Steps
-- [ ] Add `fpdf2` with `uv add fpdf2` from `apps/api`.
-- [ ] Add `VisitSummaryArtifact` and an Alembic revision chained from the current single head.
-- [ ] Add `POST /encounters/{encounter_id}/visit-summary/preview`. Require `status=completed`, at least one non-empty selection, and write the PDF plus the section snapshot.
-- [ ] Add `GET /encounters/{encounter_id}/visit-summary/{artifact_id}/file` for the preview bytes.
-- [ ] Accept `visit_summary_artifact_id` on `POST /contacts/{contact_id}/messages`, attach the stored PDF, and set `sent_message_uuid` once.
-- [ ] Add the recipients route when it is not already present.
-- [ ] Build `visit-summary-dialog.tsx` with the section checkboxes, attachment checklist, preview, recipient choice, and handoff to `Composer` through `preparedFiles`.
-- [ ] Mount «Отправить владельцу» on the completed encounter only.
-- [ ] Run `pnpm api:generate` and use the generated types.
+- [x] Add `fpdf2` with `uv add fpdf2` from `apps/api`.
+- [x] Add `VisitSummaryArtifact` and an Alembic revision chained from the current single head.
+- [x] Add `POST /encounters/{encounter_id}/visit-summary/preview`. Require `status=completed`, at least one non-empty selection, and write the PDF plus the section snapshot.
+- [x] Add `GET /encounters/{encounter_id}/visit-summary/{artifact_id}/file` for the preview bytes.
+- [x] Accept `visit_summary_artifact_id` on `POST /contacts/{contact_id}/messages`, attach the stored PDF, and set `sent_message_uuid` once.
+- [x] Add the recipients route when it is not already present.
+- [x] Build `visit-summary-dialog.tsx` with the section checkboxes, attachment checklist, preview, recipient choice, and handoff to `Composer` through `preparedFiles`.
+- [x] Mount «Отправить владельцу» on the completed encounter only.
+- [x] Run `pnpm api:generate` and use the generated types.
 
 ## Verification
 - Complete an encounter with diagnoses, a plan, one prescription, and one linked gallery image. Preview a selection that excludes the plan. Confirm the PDF contains the diagnoses and prescription and omits the plan, complaint, and exam.

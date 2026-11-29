@@ -13,6 +13,7 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/shared/ui/button";
 import { EncounterMessages } from "@/app/_components/encounter-messages";
+import { VisitSummaryDialog } from "@/features/encounters/components/visit-summary-dialog";
 import { PlanEditor } from "@/features/encounters/components/plan-editor";
 import { ClinicalFormBuilder } from "@/features/clinical-builder/components/clinical-form-builder";
 import { Input } from "@/shared/ui/input";
@@ -83,6 +84,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   const [appointmentId, setAppointmentId] = React.useState(initialAppointmentId ?? "");
   const [patientId, setPatientId] = React.useState(initialPatientId ?? "");
   const { user } = useAuth();
+  const canSendVisitSummary = ["owner", "admin", "member"].includes(user?.organization?.org_role ?? "");
   const doctorName = user?.display_name || user?.email || "";
   const [editingEncounterId, setEditingEncounterId] = React.useState(initialEncounterId ?? "");
   const [form, setForm] = React.useState(emptyForm);
@@ -458,6 +460,11 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
 
       {contextReady && selectedPatient ? (
         <>
+          {canSendVisitSummary && editingRecord?.status === "completed" && (
+            <div>
+              <VisitSummaryDialog key={editingRecord.uuid} encounter={editingRecord} clientId={selectedPatient.client_uuid} />
+            </div>
+          )}
           {editingEncounterId ? (
             <EncounterMessages key={editingEncounterId} encounterId={editingEncounterId} patientId={selectedPatient.uuid} />
           ) : null}

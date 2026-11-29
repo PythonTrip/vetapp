@@ -771,6 +771,29 @@ it("sends each prepared gallery file on confirmation, with the draft text only o
   expect(screen.queryByText("Осмотр")).not.toBeInTheDocument();
 });
 
+it("confirms the prepared visit summary and its gallery selection in one request", async () => {
+  await openChat();
+  const artifact = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  setInboxDraft(CONTACT, {
+    text: "Черновик",
+    file: null,
+    preparedFiles: [
+      { name: "visit-summary.pdf", contentType: "application/pdf", source: "visit-summary", id: artifact },
+      { name: "attachment-1.jpg", contentType: "image/jpeg", source: "gallery", id: "photo" },
+    ],
+  });
+  expect(await screen.findByText("visit-summary.pdf")).toBeInTheDocument();
+  expect(screen.getByText("attachment-1.jpg")).toBeInTheDocument();
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(screen.queryByText("visit-summary.pdf")).not.toBeInTheDocument());
+  expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1);
+  expect([...(binaryApi.apiUpload.mock.calls[0]?.[1] as FormData).entries()]).toEqual([
+    ["text", "Черновик"], ["visit_summary_artifact_id", artifact],
+  ]);
+});
+
 it("removes one prepared gallery file before send", async () => {
   await openChat();
   setInboxDraft(CONTACT, {

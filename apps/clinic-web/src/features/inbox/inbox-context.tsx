@@ -27,10 +27,12 @@ export type PreparedGalleryFile = {
   id: string;
 };
 
+type PreparedSummaryFile = Omit<PreparedGalleryFile, "source"> & { source: "visit-summary" };
+
 export type InboxDraft = {
   text: string;
   file: File | null;
-  preparedFiles: readonly PreparedGalleryFile[];
+  preparedFiles: readonly (PreparedGalleryFile | PreparedSummaryFile)[];
 };
 
 const draftStore: { drafts: Record<string, InboxDraft> } = { drafts: {} };

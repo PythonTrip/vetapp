@@ -11,11 +11,14 @@ from vetdietderm_api.attachments import storage
 from vetdietderm_api.attachments.models import Attachment
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
+from vetdietderm_api.encounters import visit_summary
+from vetdietderm_api.encounters.models import Encounter, VisitSummaryArtifact
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
 from vetdietderm_api.messaging.attachment_kind import AttachmentKind
 from vetdietderm_api.messaging.content import (
+    MessageFile,
     compose_staff_message,
-    message_file_from_gallery,
+    message_file_from_storage,
     store_message_file,
     validate_staff_composition,
 )
@@ -252,6 +255,34 @@ def _heard_current_bot(clinic_id: UUID, conversation_uuid, bot_id: int):
     ).exists()
 
 
+def _visit_summary_for_send(
+    db: Session, clinic_id: UUID, contact: ClinicContact, artifact_id: UUID,
+) -> tuple[VisitSummaryArtifact, Encounter]:
+    artifact = visit_summary.get_artifact(db, clinic_id, artifact_id, lock=True)
+    if artifact is None:
+        raise HTTPException(404, "Предпросмотр не найден")
+    encounter = db.scalar(select(Encounter).join(Patient, Patient.uuid == Encounter.patient_uuid).where(
+        Encounter.uuid == artifact.encounter_uuid,
+        Encounter.tenant_id == clinic_id,
+        Patient.tenant_id == clinic_id,
+        Patient.client_uuid == contact.client_uuid,
+    ).with_for_update(read=True, of=(Encounter, Patient)))
+    if encounter is None:
+        raise HTTPException(404, "Предпросмотр не найден")
+    if artifact.sent_message_uuid is not None:
+        raise HTTPException(409, "Этот итог приёма уже отправлен")
+    return artifact, encounter
+
+
+def _visit_summary_file(storage_key: str, name: str) -> MessageFile:
+    try:
+        return message_file_from_storage(storage_key, file_name=name)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        raise HTTPException(409, visit_summary.PREVIEW_REQUIRED) from None
+
+
 @contacts.post(
     "/{contact_id}/messages", status_code=201,
     responses={200: {"model": ConversationMessageRead, "description": "Existing message for this idempotency key"}},
@@ -265,6 +296,7 @@ def send_contact_message(
     text: Annotated[str | None, Form()] = None,
     file: Annotated[list[UploadFile] | None, File(max_length=1)] = None,
     gallery_attachment_id: Annotated[UUID | None, Form()] = None,
+    visit_summary_artifact_id: Annotated[UUID | None, Form()] = None,
 ) -> ConversationMessageRead:
     clinic_id = UUID(str(request.state.tenant_id))
     user = request.state.user
@@ -284,13 +316,25 @@ def send_contact_message(
         return ConversationMessageRead.model_validate(existing)
 
     upload = file[0] if file else None
+    if visit_summary_artifact_id is not None and (upload is not None or gallery_attachment_id is not None):
+        raise HTTPException(422, "Итог приёма уже содержит выбранные вложения")
     if upload is not None and gallery_attachment_id is not None:
         raise HTTPException(422, "Нельзя одновременно передать файл и вложение галереи")
-    if gallery_attachment_id is not None:
+    artifact = None
+    summary_attachments = []
+    if visit_summary_artifact_id is not None:
+        artifact, encounter = _visit_summary_for_send(db, clinic_id, contact, visit_summary_artifact_id)
+        summary_attachments = visit_summary.selected_attachments(
+            db, encounter, [UUID(value) for value in artifact.attachment_uuids],
+        )
+        body, attachment = compose_staff_message(
+            text, _visit_summary_file(artifact.storage_key, visit_summary.PDF_NAME),
+        )
+    elif gallery_attachment_id is not None:
         gallery = db.get(Attachment, gallery_attachment_id)
         if gallery is None:
             raise HTTPException(404, "Файл не найден")
-        body, attachment = compose_staff_message(text, message_file_from_gallery(gallery.storage_key))
+        body, attachment = compose_staff_message(text, message_file_from_storage(gallery.storage_key))
     else:
         body, attachment = validate_staff_composition(text, upload)
     bot_id = _connected_bot_id(db.get(ClinicBot, clinic_id, with_for_update={"read": True}))
@@ -300,35 +344,48 @@ def send_contact_message(
         raise HTTPException(422, "Контакт ещё не писал текущему боту клиники")
 
     display_name = user.get("display_name")
-    message = ConversationMessage(
-        clinic_id=clinic_id,
-        conversation_uuid=conversation_uuid,
-        direction="outbound",
-        origin="telegram",
-        channel="telegram",
-        occurred_at=utc_now(),
-        telegram_chat_id=contact.telegram_chat_id,
-        body=body,
-        author_user_id=user_id,
-        author_label=display_name if isinstance(display_name, str) and display_name else user["email"],
-        patient_current=False,
-        delivery_status="queued",
-        idempotency_key=idempotency_key,
-        target_bot_id=bot_id,
-    )
-    storage_key = None
+    storage_keys = []
+
+    def queue_message(
+        message_body: str | None, message_file: MessageFile | None, key: str | None,
+    ) -> ConversationMessage:
+        message = ConversationMessage(
+            clinic_id=clinic_id,
+            conversation_uuid=conversation_uuid,
+            direction="outbound",
+            origin="telegram",
+            channel="telegram",
+            occurred_at=utc_now(),
+            telegram_chat_id=contact.telegram_chat_id,
+            body=message_body,
+            author_user_id=user_id,
+            author_label=display_name if isinstance(display_name, str) and display_name else user["email"],
+            patient_current=False,
+            delivery_status="queued",
+            idempotency_key=key,
+            target_bot_id=bot_id,
+        )
+        if message_file is not None:
+            storage_keys.append(store_message_file(message, message_file))
+        db.add(message)
+        return message
+
     committing_message_id = None
     try:
-        if attachment is not None:
-            storage_key = store_message_file(message, attachment)
-        db.add(message)
+        message = queue_message(body, attachment, idempotency_key)
+        last_message = message
+        for index, item in enumerate(summary_attachments, start=1):
+            message_file = _visit_summary_file(item.storage_key, visit_summary.attachment_name(index, item.storage_key))
+            last_message = queue_message(None, message_file, None)
         db.flush()
-        advance_read_cursor(db, clinic_id, user_id, conversation_uuid, message)
+        if artifact is not None:
+            artifact.sent_message_uuid = message.uuid
+        advance_read_cursor(db, clinic_id, user_id, conversation_uuid, last_message)
         result = ConversationMessageRead.model_validate(message)
         committing_message_id = result.uuid
         db.commit()
     except Exception:
-        if storage_key is not None:
+        if storage_keys:
             try:
                 persisted_key = None
                 if committing_message_id is not None:
@@ -341,10 +398,12 @@ def send_contact_message(
                         ConversationMessage.uuid == committing_message_id,
                         ConversationMessage.clinic_id == clinic_id,
                     ))
-                if persisted_key != storage_key:
-                    storage.delete_file(storage_key)
+                # If the first file was committed, the entire batch was committed.
+                if persisted_key != storage_keys[0]:
+                    for storage_key in storage_keys:
+                        storage.delete_file(storage_key)
             except (SQLAlchemyError, OSError) as exc:
-                logger.warning("Outbound attachment cleanup failed for {} ({})", storage_key, type(exc).__name__)
+                logger.warning("Outbound attachment cleanup failed for contact {} ({})", contact_id, type(exc).__name__)
         raise
     return result
 

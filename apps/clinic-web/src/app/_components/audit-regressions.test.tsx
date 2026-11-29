@@ -1,22 +1,34 @@
 import * as React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appointmentsApi, type AppointmentRecord } from "@/features/appointments/api";
 import { patientsApi, type PatientRecord } from "@/features/patients/api";
-import { encountersApi, type EncounterRecord } from "@/features/encounters/api";
+import { attachmentsApi, encountersApi, type EncounterRecord } from "@/features/encounters/api";
 import { clinicalCatalogApi, encounterTemplatesApi } from "@/features/clinical-builder/api";
 import { EncounterWorkspace } from "@/app/_components/encounter-workspace";
 import { ScheduleBoard } from "@/features/appointments/components/schedule-board";
+import { inboxApi } from "@/features/inbox/api";
+import { clearInboxDrafts, inboxDraftFor } from "@/features/inbox/inbox-context";
+
+const staff = vi.hoisted(() => ({ role: "member", push: vi.fn() }));
 
 vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push: staff.push }),
 }));
-vi.mock("@/features/authentication/auth-provider", () => ({ useAuth: () => ({ user: { user_id: "doctor-1", display_name: "Врач" } }) }));
+vi.mock("@/features/authentication/auth-provider", () => ({
+  useAuth: () => ({ user: { user_id: "doctor-1", display_name: "Врач", organization: { org_role: staff.role } } }),
+}));
 vi.mock("@/features/clinical-builder/components/clinical-form-builder", () => ({ ClinicalFormBuilder: () => null }));
 vi.mock("@/features/encounters/components/plan-editor", () => ({ PlanEditor: () => null }));
 afterEach(() => vi.restoreAllMocks());
-const patient = { uuid: "older-patient", name: "Older patient", species: "dog", client: { name: "Owner" } } as PatientRecord;
+beforeEach(() => {
+  staff.role = "member";
+  staff.push.mockReset();
+  clearInboxDrafts();
+});
+const patient = { uuid: "older-patient", client_uuid: "owner-client", name: "Older patient", species: "dog", client: { name: "Owner" } } as PatientRecord;
 const appointment = { uuid: "recent-slot", patient_uuid: patient.uuid, patient, encounter_uuid: "linked-visit", starts_at: "2026-09-05T10:00:00Z", visit_type: "consultation", status: "scheduled", duration_min: 30 } as AppointmentRecord;
 function setup(element: React.ReactNode, appointments: AppointmentRecord[] = []) {
   vi.spyOn(appointmentsApi, "list").mockResolvedValue(appointments);
@@ -30,6 +42,57 @@ function setup(element: React.ReactNode, appointments: AppointmentRecord[] = [])
 }
 
 describe("audit clinical regressions", () => {
+  describe("visit summary", () => {
+    function renderVisit(status: EncounterRecord["status"]) {
+      const record = {
+        uuid: "linked-visit", patient_uuid: patient.uuid, specialty: "general", type: "appointment",
+        status, chief_complaint: "Existing complaint", occurred_at: appointment.starts_at,
+        diagnoses: ["Дерматит"], plan: "Уход", prescriptions: [], vas_score: null,
+      } as unknown as EncounterRecord;
+      vi.spyOn(appointmentsApi, "get").mockResolvedValue(appointment);
+      vi.spyOn(encountersApi, "get").mockResolvedValue(record);
+      vi.spyOn(attachmentsApi, "list").mockResolvedValue([]);
+      setup(<EncounterWorkspace initialAppointmentId={appointment.uuid} />);
+    }
+
+    it.each([
+      ["draft", "member"], ["in_progress", "member"], ["completed", "viewer"],
+    ] as const)("hides the summary action for %s and %s", async (status, role) => {
+      staff.role = role;
+      renderVisit(status);
+      expect(await screen.findByDisplayValue("Existing complaint")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Отправить владельцу" })).not.toBeInTheDocument();
+    });
+
+    it("previews the chosen sections and requires a choice between eligible recipients", async () => {
+      vi.spyOn(URL, "createObjectURL").mockReturnValue("about:blank");
+      const preview = vi.spyOn(encountersApi, "previewSummary").mockResolvedValue({ uuid: "summary", attachments: [] });
+      vi.spyOn(encountersApi, "summaryFile").mockResolvedValue(new Blob(["%PDF-"], { type: "application/pdf" }));
+      vi.spyOn(inboxApi, "messagingRecipients").mockResolvedValue({
+        bot_connected: true, contacts: [
+          { contact_uuid: "anna", local_name: "Анна" }, { contact_uuid: "boris", local_name: "Борис" },
+        ],
+      });
+      const send = vi.spyOn(inboxApi, "sendMessage");
+      renderVisit("completed");
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить владельцу" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Заключения" }));
+      fireEvent.click(screen.getByRole("button", { name: "Предпросмотр PDF" }));
+      const recipient = await screen.findByLabelText("Получатель");
+      const openComposer = screen.getByRole("button", { name: "Открыть черновик сообщения" });
+      expect(openComposer).toBeDisabled();
+      expect(preview).toHaveBeenCalledWith("linked-visit", { sections: ["diagnoses"], attachment_uuids: [] });
+      expect(send).not.toHaveBeenCalled();
+      fireEvent.change(recipient, { target: { value: "boris" } });
+      fireEvent.click(openComposer);
+      expect(staff.push).toHaveBeenCalledWith("/messages?contact=boris");
+      expect(inboxDraftFor("boris")?.preparedFiles).toEqual([
+        { source: "visit-summary", id: "summary", name: "visit-summary.pdf", contentType: "application/pdf" },
+      ]);
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([null, "   ", "Owner problem"])("uses only a nonblank owner problem for a new complaint (%s)", async problem => {
     const slot = { ...appointment, encounter_uuid: null, owner_problem: problem, notes: "Staff notes" };
     vi.spyOn(appointmentsApi, "get").mockResolvedValue(slot);

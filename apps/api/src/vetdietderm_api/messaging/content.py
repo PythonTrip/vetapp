@@ -111,8 +111,8 @@ def compose_staff_message(text: str | None, attachment: MessageFile | None) -> t
     return text, attachment
 
 
-def message_file_from_gallery(storage_key: str) -> MessageFile:
-    """Load gallery bytes for an outbound file. The name stays empty so gallery metadata is not copied."""
+def message_file_from_storage(storage_key: str, *, file_name: str | None = None) -> MessageFile:
+    """Load stored bytes for an outbound file without copying clinical metadata."""
     extension = PurePath(storage_key).suffix.lower()
     file_format = _OUTBOUND_FORMATS.get(extension)
     if file_format is None:
@@ -126,7 +126,7 @@ def message_file_from_gallery(storage_key: str) -> MessageFile:
         raise HTTPException(413, "Файл больше 20 МБ")
     if not _matches_signature(extension, content_type, payload):
         raise HTTPException(422, "Содержимое файла не соответствует его формату")
-    return MessageFile(kind, content_type, extension, None, payload)
+    return MessageFile(kind, content_type, extension, file_name, payload)
 
 
 def validate_staff_composition(text: str | None, file: UploadFile | None) -> tuple[str | None, MessageFile | None]:

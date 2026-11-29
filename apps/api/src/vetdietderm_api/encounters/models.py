@@ -54,3 +54,20 @@ class EncounterMessageLink(Base):
         ForeignKey("conversation_messages.uuid", ondelete="CASCADE"), index=True,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class VisitSummaryArtifact(Base):
+    __tablename__ = "visit_summary_artifacts"
+
+    uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID]
+    # Snapshot identifiers survive deletions of the clinical and messaging records.
+    encounter_uuid: Mapped[UUID] = mapped_column(index=True)
+    storage_key: Mapped[str] = mapped_column(String(512))
+    content_type: Mapped[str] = mapped_column(String(128))
+    byte_size: Mapped[int]
+    sections: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    attachment_uuids: Mapped[list[str]] = mapped_column(JSONB)
+    created_by: Mapped[UUID]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    sent_message_uuid: Mapped[UUID | None]

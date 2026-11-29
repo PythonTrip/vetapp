@@ -30,7 +30,7 @@ export function clearPendingSendKeys() {
 
 function draftFingerprint(draft: InboxDraft): string {
   const file = draft.file;
-  const prepared = draft.preparedFiles.map((item) => `${item.id}\u0000${item.name}\u0000${item.contentType}`).join("\u0001");
+  const prepared = draft.preparedFiles.map((item) => `${item.source}\u0000${item.id}\u0000${item.name}\u0000${item.contentType}`).join("\u0001");
   return `${draft.text}\u0000${file ? `${file.name}\u0000${file.size}\u0000${file.lastModified}` : ""}\u0000${prepared}`;
 }
 
@@ -135,6 +135,7 @@ export function Composer({
   const [sending, setSending] = React.useState(false);
   const stored = drafts[contactId] ?? EMPTY_DRAFT;
   const draft: InboxDraft = { ...EMPTY_DRAFT, ...stored, preparedFiles: stored.preparedFiles ?? [] };
+  const summary = draft.preparedFiles.find((item) => item.source === "visit-summary");
   const canCompose = canWrite && bot.connected;
   const hasPayload = draft.text.trim().length > 0 || draft.file !== null || draft.preparedFiles.length > 0;
 
@@ -175,7 +176,13 @@ export function Composer({
     setSending(true);
     setSendError(null);
     try {
-      if (prepared.length === 0) {
+      if (summary) {
+        const body = new FormData();
+        if (text) body.append("text", text);
+        body.append("visit_summary_artifact_id", summary.id);
+        // The server queues the entire immutable selection in one transaction.
+        await inboxApi.sendMessage(contactId, body, idempotencyKeyFor(contactId, draft));
+      } else if (prepared.length === 0) {
         const body = new FormData();
         if (text) body.append("text", text);
         if (draft.file) body.append("file", draft.file);
@@ -238,9 +245,17 @@ export function Composer({
           <div key={item.id} className="flex items-center gap-1.5 px-2 pb-0.5">
             <Paperclip aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 truncate text-sm" title={item.name}>{item.name}</span>
-            <Button type="button" variant="ghost" size="icon" aria-label={`Убрать ${item.name}`} title="Убрать файл" className="size-8 shrink-0" disabled={sending} onClick={() => updateDraft({ ...draft, preparedFiles: draft.preparedFiles.filter((file) => file.id !== item.id) })}>
-              <X />
-            </Button>
+            {(!summary || item.source === "visit-summary") && (
+              <Button type="button" variant="ghost" size="icon"
+                aria-label={summary ? "Убрать итог и вложения" : `Убрать ${item.name}`}
+                title={summary ? "Убрать итог и вложения" : "Убрать файл"}
+                className="size-8 shrink-0" disabled={sending}
+                onClick={() => updateDraft({
+                  ...draft, preparedFiles: summary ? [] : draft.preparedFiles.filter((file) => file.id !== item.id),
+                })}>
+                <X />
+              </Button>
+            )}
           </div>
         ))}
         <div className="flex min-w-0 items-end gap-1">
