@@ -71,7 +71,7 @@ const NAV_ITEMS: {
     id: "settings",
     href: "/settings",
     label: "Настройки",
-    desc: "Оформление интерфейса",
+    desc: "Аккаунт, клиника и тема",
     icon: Settings,
   },
 ];
@@ -103,7 +103,7 @@ function UnreadCountBadge({ count, active }: { count: number; active: boolean })
 }
 
 function ThemeToggle() {
-  const { theme, setTheme } = useTheme();
+  const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
   React.useEffect(() => setMounted(true), []);
   if (!mounted) return <div className="h-9 w-9" />;
@@ -111,11 +111,11 @@ function ThemeToggle() {
     <Button
       variant="ghost"
       size="icon"
-      onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+      onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
       className="h-9 w-9 rounded-full"
       aria-label="Переключить тему"
     >
-      {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+      {resolvedTheme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
     </Button>
   );
 }
