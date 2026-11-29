@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { clearPendingSendKeys } from "@/features/inbox/components/composer";
-import { INBOX_REFRESH_MS, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
+import { clearInboxDrafts, INBOX_REFRESH_MS, InboxProvider, setInboxDraft, useInbox } from "@/features/inbox/inbox-context";
 import { InboxWorkspaceLayout } from "@/features/inbox/workspace";
 import { ApiConnectionError, ApiError } from "@/shared/api/client";
 
@@ -117,6 +117,7 @@ async function openChat(withWorkspace = false) {
 }
 
 beforeEach(() => {
+  clearInboxDrafts();
   navigation.params = new URLSearchParams();
   auth.role = "member";
   state.messages = [];
@@ -637,6 +638,77 @@ it("keeps the draft, refuses a second or invalid file, and reuses the idempotenc
   expect(thirdKey).not.toBe(firstKey);
   await waitFor(() => expect(screen.getByTestId("draft")).toHaveTextContent(""));
   expect(screen.queryByText("skin.png")).not.toBeInTheDocument();
+});
+
+it("sends each prepared gallery file on confirmation, with the draft text only on the first", async () => {
+  await openChat();
+  const photo = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const pdf = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+  setInboxDraft(CONTACT, {
+    text: "",
+    file: null,
+    preparedFiles: [
+      { name: "Осмотр", contentType: "image/jpeg", source: "gallery", id: photo },
+      { name: "document.pdf", contentType: "application/pdf", source: "gallery", id: pdf },
+    ],
+  });
+  const reply = await screen.findByLabelText("Ответ в Telegram");
+  expect(await screen.findByText("Осмотр")).toBeInTheDocument();
+  expect(screen.getByText("document.pdf")).toBeInTheDocument();
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+  fireEvent.change(reply, { target: { value: "Только этот текст" } });
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+
+  binaryApi.apiUpload
+    .mockResolvedValueOnce({ uuid: "sent-1" })
+    .mockRejectedValueOnce(new ApiError("Файл больше 20 МБ", 413));
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2));
+  const first = binaryApi.apiUpload.mock.calls[0];
+  const second = binaryApi.apiUpload.mock.calls[1];
+  expect([...(first?.[1] as FormData).entries()]).toEqual([
+    ["text", "Только этот текст"],
+    ["gallery_attachment_id", photo],
+  ]);
+  expect([...(second?.[1] as FormData).entries()]).toEqual([["gallery_attachment_id", pdf]]);
+  expect((first?.[1] as FormData).get("file")).toBeNull();
+  const firstKey = (first?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  const secondKey = (second?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  expect(firstKey).not.toBe(secondKey);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Файл больше 20 МБ");
+  expect(reply).toHaveValue("Только этот текст");
+  expect(screen.getByText("Осмотр")).toBeInTheDocument();
+
+  binaryApi.apiUpload.mockResolvedValue({ uuid: "sent" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(4));
+  expect((binaryApi.apiUpload.mock.calls[2]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(firstKey);
+  expect((binaryApi.apiUpload.mock.calls[3]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(secondKey);
+  await waitFor(() => expect(reply).toHaveValue(""));
+  expect(screen.queryByText("Осмотр")).not.toBeInTheDocument();
+});
+
+it("removes one prepared gallery file before send", async () => {
+  await openChat();
+  setInboxDraft(CONTACT, {
+    text: "Черновик",
+    file: null,
+    preparedFiles: [
+      { name: "Осмотр", contentType: "image/jpeg", source: "gallery", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01" },
+      { name: "Заключение", contentType: "application/pdf", source: "gallery", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02" },
+    ],
+  });
+  expect(await screen.findByText("Заключение")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Убрать Заключение" }));
+  expect(screen.queryByText("Заключение")).not.toBeInTheDocument();
+  expect(screen.getByText("Осмотр")).toBeInTheDocument();
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1));
+  expect([...(binaryApi.apiUpload.mock.calls[0]?.[1] as FormData).entries()]).toEqual([
+    ["text", "Черновик"],
+    ["gallery_attachment_id", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01"],
+  ]);
 });
 
 it("uses a new idempotency key after a server response or a draft edit", async () => {

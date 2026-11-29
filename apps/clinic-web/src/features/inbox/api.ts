@@ -8,6 +8,8 @@ export type ConversationMessagePage = Schemas["ConversationMessagePage"];
 export type ClinicBotRecord = Schemas["ClinicBotRead"];
 export type InboxConversation = Schemas["InboxConversationRead"];
 export type InboxUnreadCount = Schemas["InboxUnreadCount"];
+export type MessagingRecipient = Schemas["MessagingRecipient"];
+export type MessagingRecipients = Schemas["MessagingRecipientsRead"];
 
 export const inboxUnreadCountQueryKey = ["inbox", "conversations", "unread-count"] as const;
 
@@ -68,6 +70,11 @@ export const inboxApi = {
       "Не удалось обновить метку",
     ),
   clinicBot: () => api.get<ClinicBotRecord>("/clinic-bot", "Не удалось проверить бота"),
+  messagingRecipients: (clientId: string) =>
+    api.get<MessagingRecipients>(
+      `/clients/${clientId}/messaging-recipients`,
+      "Не удалось загрузить получателей",
+    ),
   listConversations: () =>
     api.get<InboxConversation[]>("/inbox/conversations", "Не удалось загрузить диалоги"),
   unreadCount: () =>

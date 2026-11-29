@@ -20,10 +20,52 @@ export function inboxMessagesQueryKey(contactId: string | null) {
 
 export type InboxPanel = "list" | "chat" | "context";
 
+export type PreparedGalleryFile = {
+  name: string;
+  contentType: string;
+  source: "gallery";
+  id: string;
+};
+
 export type InboxDraft = {
   text: string;
   file: File | null;
+  preparedFiles: readonly PreparedGalleryFile[];
 };
+
+const draftStore: { drafts: Record<string, InboxDraft> } = { drafts: {} };
+const draftListeners = new Set<() => void>();
+
+function publishDrafts() {
+  for (const listener of draftListeners) listener();
+}
+
+export function setInboxDraft(contactId: string, draft: InboxDraft) {
+  draftStore.drafts = { ...draftStore.drafts, [contactId]: draft };
+  publishDrafts();
+}
+
+export function clearInboxDrafts() {
+  draftStore.drafts = {};
+  publishDrafts();
+}
+
+export function inboxDraftFor(contactId: string): InboxDraft | undefined {
+  return draftStore.drafts[contactId];
+}
+
+function useInboxDraftStore() {
+  const [drafts, setDrafts] = React.useState(draftStore.drafts);
+  React.useEffect(() => {
+    const listener = () => setDrafts(draftStore.drafts);
+    draftListeners.add(listener);
+    listener();
+    return () => {
+      draftListeners.delete(listener);
+    };
+  }, []);
+  return drafts;
+}
 
 export type InboxState = {
   contactId: string | null;
@@ -129,9 +171,9 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
   const [contextOpen, setContextOpen] = React.useState(true);
   const [pinnedToLatest, setPinnedToLatest] = React.useState(true);
   const [newestVisibleMessageId, setNewestVisibleMessageId] = React.useState<string | null>(null);
-  const [drafts, setDrafts] = React.useState<Record<string, InboxDraft>>({});
+  const drafts = useInboxDraftStore();
   const setDraft = React.useCallback((id: string, draft: InboxDraft) => {
-    setDrafts((current) => ({ ...current, [id]: draft }));
+    setInboxDraft(id, draft);
   }, []);
   const setContactId = React.useCallback((nextId: string | null) => {
     if (contactIdRef.current !== nextId) {

@@ -8,11 +8,17 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload, with_expression
 
 from vetdietderm_api.attachments import storage
+from vetdietderm_api.attachments.models import Attachment
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
 from vetdietderm_api.messaging.attachment_kind import AttachmentKind
-from vetdietderm_api.messaging.content import store_message_file, validate_staff_composition
+from vetdietderm_api.messaging.content import (
+    compose_staff_message,
+    message_file_from_gallery,
+    store_message_file,
+    validate_staff_composition,
+)
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ClinicReplyTemplate, ConversationMessage
 from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_conversation_count, unread_message_exists
 from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages, require_contact_patient
@@ -27,6 +33,8 @@ from vetdietderm_api.messaging.schemas import (
     InboxConversationRead,
     InboxUnreadCount,
     MessagePatientUpdate,
+    MessagingRecipient,
+    MessagingRecipientsRead,
     PatientConversationLink,
     ReplyTemplateCreate,
     ReplyTemplatePatch,
@@ -228,6 +236,22 @@ def get_contact_messages(contact_id: UUID, request: Request, db: DatabaseSession
     return [ConversationMessageRead.model_validate(message) for message in messages]
 
 
+def _connected_bot_id(bot: ClinicBot | None) -> int | None:
+    if bot is None or bot.bot_id is None or bot.status != ClinicBotStatus.connected:
+        return None
+    return bot.bot_id
+
+
+def _heard_current_bot(clinic_id: UUID, conversation_uuid, bot_id: int):
+    return select(ConversationMessage.uuid).where(
+        ConversationMessage.clinic_id == clinic_id,
+        ConversationMessage.conversation_uuid == conversation_uuid,
+        ConversationMessage.direction == "inbound",
+        ConversationMessage.origin == "telegram",
+        ConversationMessage.bot_id == bot_id,
+    ).exists()
+
+
 @contacts.post(
     "/{contact_id}/messages", status_code=201,
     responses={200: {"model": ConversationMessageRead, "description": "Existing message for this idempotency key"}},
@@ -240,6 +264,7 @@ def send_contact_message(
     idempotency_key: Annotated[str, Header(min_length=1, max_length=200)],
     text: Annotated[str | None, Form()] = None,
     file: Annotated[list[UploadFile] | None, File(max_length=1)] = None,
+    gallery_attachment_id: Annotated[UUID | None, Form()] = None,
 ) -> ConversationMessageRead:
     clinic_id = UUID(str(request.state.tenant_id))
     user = request.state.user
@@ -258,18 +283,20 @@ def send_contact_message(
         response.status_code = 200
         return ConversationMessageRead.model_validate(existing)
 
-    body, attachment = validate_staff_composition(text, file[0] if file else None)
-    bot = db.get(ClinicBot, clinic_id, with_for_update={"read": True})
-    if bot is None or bot.bot_id is None or bot.status != ClinicBotStatus.connected:
+    upload = file[0] if file else None
+    if upload is not None and gallery_attachment_id is not None:
+        raise HTTPException(422, "Нельзя одновременно передать файл и вложение галереи")
+    if gallery_attachment_id is not None:
+        gallery = db.get(Attachment, gallery_attachment_id)
+        if gallery is None:
+            raise HTTPException(404, "Файл не найден")
+        body, attachment = compose_staff_message(text, message_file_from_gallery(gallery.storage_key))
+    else:
+        body, attachment = validate_staff_composition(text, upload)
+    bot_id = _connected_bot_id(db.get(ClinicBot, clinic_id, with_for_update={"read": True}))
+    if bot_id is None:
         raise HTTPException(422, "Подключите бота клиники")
-    has_inbound = select(ConversationMessage.uuid).where(
-        ConversationMessage.clinic_id == clinic_id,
-        ConversationMessage.conversation_uuid == conversation_uuid,
-        ConversationMessage.direction == "inbound",
-        ConversationMessage.origin == "telegram",
-        ConversationMessage.bot_id == bot.bot_id,
-    ).exists()
-    if not db.scalar(select(has_inbound)):
+    if not db.scalar(select(_heard_current_bot(clinic_id, conversation_uuid, bot_id))):
         raise HTTPException(422, "Контакт ещё не писал текущему боту клиники")
 
     display_name = user.get("display_name")
@@ -287,7 +314,7 @@ def send_contact_message(
         patient_current=False,
         delivery_status="queued",
         idempotency_key=idempotency_key,
-        target_bot_id=bot.bot_id,
+        target_bot_id=bot_id,
     )
     storage_key = None
     committing_message_id = None
@@ -658,8 +685,37 @@ def list_patient_conversations(
     ]
 
 
+client_recipients = APIRouter(tags=["clients"])
+
+
+@client_recipients.get("/clients/{client_id}/messaging-recipients")
+def list_messaging_recipients(
+    client_id: UUID, request: Request, db: DatabaseSession,
+) -> MessagingRecipientsRead:
+    clinic_id = UUID(str(request.state.tenant_id))
+    client = db.scalar(select(Client.uuid).where(Client.uuid == client_id, Client.tenant_id == clinic_id))
+    if client is None:
+        raise HTTPException(404, "Запись не найдена")
+    bot_id = _connected_bot_id(db.get(ClinicBot, clinic_id))
+    if bot_id is None:
+        return MessagingRecipientsRead(bot_connected=False, contacts=[])
+    rows = db.execute(
+        clinic_contacts(clinic_id)
+        .where(ClinicContact.client_uuid == client_id, _heard_current_bot(clinic_id, ClinicConversation.uuid, bot_id))
+        .order_by(ClinicContact.local_name, ClinicContact.uuid)
+    )
+    return MessagingRecipientsRead(
+        bot_connected=True,
+        contacts=[
+            MessagingRecipient(contact_uuid=contact.uuid, local_name=contact.local_name)
+            for contact, _conversation_uuid in rows
+        ],
+    )
+
+
 router.include_router(contacts)
 router.include_router(messages)
 router.include_router(inbox)
 router.include_router(reply_templates)
 router.include_router(patient_conversations)
+router.include_router(client_recipients)

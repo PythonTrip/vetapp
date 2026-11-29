@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ClientContext } from "@/features/inbox/components/client-context";
-import { InboxProvider, useInbox } from "@/features/inbox/inbox-context";
+import { clearInboxDrafts, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
 import { ApiError } from "@/shared/api/client";
 
 const CONTACT = "11111111-1111-4111-8111-111111111111";
@@ -82,6 +82,7 @@ function renderContext() {
 }
 
 beforeEach(() => {
+  clearInboxDrafts();
   auth.role = "member";
   state.localName = "Анна";
   state.profileName = "Анна Тг";

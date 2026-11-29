@@ -282,6 +282,23 @@ export interface paths {
         patch: operations["patch_client_clients__client_id__patch"];
         trace?: never;
     };
+    "/clients/{client_id}/messaging-recipients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Messaging Recipients */
+        get: operations["list_messaging_recipients_clients__client_id__messaging_recipients_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/clinic-bot": {
         parameters: {
             query?: never;
@@ -1413,6 +1430,23 @@ export interface paths {
         head?: never;
         /** Patch Client */
         patch: operations["patch_client_v1_staff_clients__client_id__patch"];
+        trace?: never;
+    };
+    "/v1/staff/clients/{client_id}/messaging-recipients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Messaging Recipients */
+        get: operations["list_messaging_recipients_v1_staff_clients__client_id__messaging_recipients_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/staff/clinic-bot": {
@@ -2875,6 +2909,8 @@ export interface components {
         Body_send_contact_message_contacts__contact_id__messages_post: {
             /** File */
             file?: Blob[] | null;
+            /** Gallery Attachment Id */
+            gallery_attachment_id?: string | null;
             /** Text */
             text?: string | null;
         };
@@ -2882,6 +2918,8 @@ export interface components {
         Body_send_contact_message_v1_staff_contacts__contact_id__messages_post: {
             /** File */
             file?: Blob[] | null;
+            /** Gallery Attachment Id */
+            gallery_attachment_id?: string | null;
             /** Text */
             text?: string | null;
         };
@@ -4076,6 +4114,23 @@ export interface components {
         MessagePatientUpdate: {
             /** Patient Uuid */
             patient_uuid: string | null;
+        };
+        /** MessagingRecipient */
+        MessagingRecipient: {
+            /**
+             * Contact Uuid
+             * Format: uuid
+             */
+            contact_uuid: string;
+            /** Local Name */
+            local_name: string;
+        };
+        /** MessagingRecipientsRead */
+        MessagingRecipientsRead: {
+            /** Bot Connected */
+            bot_connected: boolean;
+            /** Contacts */
+            contacts: components["schemas"]["MessagingRecipient"][];
         };
         /**
          * NutrientCategory
@@ -5855,6 +5910,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClientRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_messaging_recipients_clients__client_id__messaging_recipients_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagingRecipientsRead"];
                 };
             };
             /** @description Validation Error */
@@ -11524,6 +11610,148 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClientRead"];
+                };
+            };
+            /** @description bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description method not allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description payload too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description bad gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description gateway timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_messaging_recipients_v1_staff_clients__client_id__messaging_recipients_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection. */
+                "X-Vetapp-CSRF"?: string | null;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessagingRecipientsRead"];
                 };
             };
             /** @description bad request */

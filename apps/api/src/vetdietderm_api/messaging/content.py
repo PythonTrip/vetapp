@@ -97,18 +97,42 @@ def _matches_signature(extension: str, content_type: str, payload: bytes) -> boo
     return False
 
 
-def validate_staff_composition(text: str | None, file: UploadFile | None) -> tuple[str | None, MessageFile | None]:
-    """Validate and classify a message without writing or sending."""
+def compose_staff_message(text: str | None, attachment: MessageFile | None) -> tuple[str | None, MessageFile | None]:
+    """Apply Telegram text limits. The attachment is stored as given, without clinical metadata."""
     text = text if text and text.strip() else None
-    if file is None:
+    if attachment is None:
         if text is None:
             raise HTTPException(422, "Добавьте текст или файл")
         if len(text) > TELEGRAM_TEXT_LIMIT:
             raise HTTPException(422, f"Текст сообщения в Telegram — максимум {TELEGRAM_TEXT_LIMIT} символов")
         return text, None
-
     if text is not None and len(text) > _TELEGRAM_CAPTION_LIMIT:
         raise HTTPException(422, f"Подпись к файлу в Telegram — максимум {_TELEGRAM_CAPTION_LIMIT} символа")
+    return text, attachment
+
+
+def message_file_from_gallery(storage_key: str) -> MessageFile:
+    """Load gallery bytes for an outbound file. The name stays empty so gallery metadata is not copied."""
+    extension = PurePath(storage_key).suffix.lower()
+    file_format = _OUTBOUND_FORMATS.get(extension)
+    if file_format is None:
+        raise HTTPException(422, _TYPE_ERROR)
+    kind, content_type = file_format
+    try:
+        payload = storage.resolve_file(storage_key).read_bytes()
+    except FileNotFoundError:
+        raise HTTPException(404, "Файл не найден") from None
+    if len(payload) > CONVERSATION_MAX_BYTES:
+        raise HTTPException(413, "Файл больше 20 МБ")
+    if not _matches_signature(extension, content_type, payload):
+        raise HTTPException(422, "Содержимое файла не соответствует его формату")
+    return MessageFile(kind, content_type, extension, None, payload)
+
+
+def validate_staff_composition(text: str | None, file: UploadFile | None) -> tuple[str | None, MessageFile | None]:
+    """Validate and classify a message without writing or sending."""
+    if file is None:
+        return compose_staff_message(text, None)
     file_name = _file_name(file.filename)
     extension = PurePath(file_name or "").suffix.lower()
     file_format = _OUTBOUND_FORMATS.get(extension)
@@ -120,7 +144,7 @@ def validate_staff_composition(text: str | None, file: UploadFile | None) -> tup
         raise HTTPException(413, "Файл больше 20 МБ")
     if not _matches_signature(extension, content_type, payload):
         raise HTTPException(422, "Содержимое файла не соответствует его формату")
-    return text, MessageFile(kind, content_type, extension, file_name, payload)
+    return compose_staff_message(text, MessageFile(kind, content_type, extension, file_name, payload))
 
 
 def has_telegram_file(message: dict) -> bool:

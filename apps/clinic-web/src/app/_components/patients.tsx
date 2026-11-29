@@ -19,6 +19,7 @@ export function PatientsWorkspace({ initialAttachmentId, ...props }: {
       case "encounters": return <EncounterPanel patient={patient} />;
       case "gallery": return <DermatologyGallery
         patientId={patient.uuid}
+        clientId={patient.client.uuid}
         targetAttachmentId={patient.uuid === props.initialPatientId ? initialAttachmentId : undefined}
       />;
       case "nutrition": return <PatientNutrition patient={patient} />;

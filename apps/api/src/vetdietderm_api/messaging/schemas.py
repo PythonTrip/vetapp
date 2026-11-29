@@ -162,3 +162,13 @@ class PatientConversationLink(BaseModel):
     conversation_uuid: UUID
     local_name: str
     has_current_patient_tag: bool
+
+
+class MessagingRecipient(BaseModel):
+    contact_uuid: UUID
+    local_name: str
+
+
+class MessagingRecipientsRead(BaseModel):
+    bot_connected: bool
+    contacts: list[MessagingRecipient]

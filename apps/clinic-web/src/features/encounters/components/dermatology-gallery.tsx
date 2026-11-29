@@ -2,11 +2,15 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Loader2, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/features/authentication/auth-provider";
+import { inboxApi, type MessagingRecipient } from "@/features/inbox/api";
+import { setInboxDraft, type PreparedGalleryFile } from "@/features/inbox/inbox-context";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/shared/ui/dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
@@ -70,7 +74,29 @@ function AttachmentThumb({ attachment }: { attachment: AttachmentRecord }) {
   return <img src={url} alt={attachment.caption || "Поражение"} className="h-40 w-full rounded-lg object-cover" />;
 }
 
-export function DermatologyGallery({ patientId, targetAttachmentId }: { patientId: string; targetAttachmentId?: string }) {
+function preparedGalleryFile(item: AttachmentRecord): PreparedGalleryFile {
+  const caption = item.caption?.trim() ?? "";
+  const pdf = item.content_type === "application/pdf";
+  const subtype = item.content_type.split("/")[1]?.split("+")[0] || "bin";
+  const extension = item.content_type === "image/jpeg" ? "jpg" : subtype;
+  return {
+    name: caption || (pdf ? "document.pdf" : `image.${extension}`),
+    contentType: item.content_type,
+    source: "gallery",
+    id: item.uuid,
+  };
+}
+
+export function DermatologyGallery({
+  patientId,
+  clientId,
+  targetAttachmentId,
+}: {
+  patientId: string;
+  clientId: string;
+  targetAttachmentId?: string;
+}) {
+  const router = useRouter();
   const { user } = useAuth();
   const canShare = ["owner", "admin", "member"].includes(user?.organization?.org_role ?? "");
   const attachments = useAttachmentsQuery(patientId);
@@ -85,6 +111,11 @@ export function DermatologyGallery({ patientId, targetAttachmentId }: { patientI
   const [vasScore, setVasScore] = React.useState<number | null>(null);
   const [encounterId, setEncounterId] = React.useState("none");
   const [error, setError] = React.useState<string | null>(null);
+  const [sendError, setSendError] = React.useState<string | null>(null);
+  const [preparing, setPreparing] = React.useState(false);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+  const [recipientChoices, setRecipientChoices] = React.useState<MessagingRecipient[] | null>(null);
+  const pendingFiles = React.useRef<PreparedGalleryFile[]>([]);
   const scrollToAttachment = React.useCallback((card: HTMLDivElement | null) => {
     card?.scrollIntoView?.({ block: "center" });
   }, []);
@@ -133,7 +164,53 @@ export function DermatologyGallery({ patientId, targetAttachmentId }: { patientI
     }
   }
 
+  function openComposer(contactUuid: string, files: PreparedGalleryFile[]) {
+    setRecipientChoices(null);
+    setInboxDraft(contactUuid, { text: "", file: null, preparedFiles: files });
+    router.push(`/messages?contact=${contactUuid}`);
+  }
+
+  function chooseRecipient(contactUuid: string) {
+    openComposer(contactUuid, pendingFiles.current);
+  }
+
+  async function sendToOwner(items: AttachmentRecord[]) {
+    if (!canShare || preparing || recipientChoices !== null || items.length === 0) return;
+    setPreparing(true);
+    setSendError(null);
+    try {
+      const result = await inboxApi.messagingRecipients(clientId);
+      if (!result.bot_connected) {
+        setSendError("Подключите бота клиники");
+        return;
+      }
+      if (result.contacts.length === 0) {
+        setSendError("Контакт ещё не писал текущему боту клиники");
+        return;
+      }
+      const files = items.map(preparedGalleryFile);
+      if (result.contacts.length === 1) {
+        const only = result.contacts[0];
+        if (only) openComposer(only.contact_uuid, files);
+        return;
+      }
+      pendingFiles.current = files;
+      setRecipientChoices(result.contacts);
+    } catch (cause) {
+      setSendError(apiErrorMessage(cause));
+    } finally {
+      setPreparing(false);
+    }
+  }
+
+  function toggleSelected(id: string) {
+    setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
+  }
+
   const encounterById = new Map((encounters.data ?? []).map((item: EncounterRecord) => [item.uuid, item]));
+  const galleryItems = attachments.data ?? [];
+  const selectedItems = galleryItems.filter((item) => selectedIds.includes(item.uuid));
+  const sendBusy = preparing || recipientChoices !== null;
 
   return (
     <Card>
@@ -197,6 +274,22 @@ export function DermatologyGallery({ patientId, targetAttachmentId }: { patientI
             {error}
           </p>
         ) : null}
+        {sendError ? (
+          <p className="text-sm text-destructive" role="alert">
+            {sendError}
+          </p>
+        ) : null}
+        {canShare && selectedItems.length > 0 ? (
+          <div role="group" aria-label="Выбранные файлы" className="flex flex-wrap items-center gap-2 text-sm">
+            <span>Выбрано {selectedItems.length}</span>
+            <Button type="button" variant="outline" size="sm" disabled={sendBusy} onClick={() => void sendToOwner(selectedItems)}>
+              Отправить владельцу
+            </Button>
+            <Button type="button" variant="ghost" size="sm" disabled={sendBusy} onClick={() => setSelectedIds([])}>
+              Снять выбор
+            </Button>
+          </div>
+        ) : null}
         {attachments.isPending ? <Skeleton className="h-40 w-full" /> : null}
         {attachments.isError ? (
           <p className="text-sm text-destructive" role="alert">
@@ -204,14 +297,24 @@ export function DermatologyGallery({ patientId, targetAttachmentId }: { patientI
           </p>
         ) : null}
         <div className="grid gap-3 sm:grid-cols-2">
-          {(attachments.data ?? []).map((item) => {
+          {galleryItems.map((item) => {
             const linked = item.encounter_uuid ? encounterById.get(item.encounter_uuid) : undefined;
             const source = item.message_source;
             return (
               <div key={item.uuid} data-attachment-id={item.uuid} ref={item.uuid === targetAttachmentId ? scrollToAttachment : undefined} className="rounded-xl border p-2">
                 <AttachmentThumb attachment={item} />
                 <div className="mt-2 flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  {canShare ? (
+                    <input
+                      type="checkbox"
+                      className="mt-1 size-4 shrink-0 accent-primary"
+                      aria-label={`Выбрать ${item.caption || "файл"}`}
+                      checked={selectedIds.includes(item.uuid)}
+                      disabled={sendBusy}
+                      onChange={() => toggleSelected(item.uuid)}
+                    />
+                  ) : null}
+                  <div className="min-w-0 flex-1">
                     <p className="break-words text-sm font-medium">{item.caption || "Без подписи"}</p>
                     <p className="text-xs text-muted-foreground">{formatDateTime(item.created_at)}</p>
                     {source ? (
@@ -236,6 +339,11 @@ export function DermatologyGallery({ patientId, targetAttachmentId }: { patientI
                       />
                     </div>
                     <p className="mt-2 text-xs text-muted-foreground">{item.owner_visible ? "Доступен владельцу" : "Недоступен владельцу"}{linked ? ` · ${formatDateTime(linked.occurred_at)}` : " · Без привязки к приёму"}</p>
+                    {canShare ? (
+                      <Button type="button" variant="outline" size="sm" className="mt-2" disabled={sendBusy} onClick={() => void sendToOwner([item])}>
+                        Отправить владельцу
+                      </Button>
+                    ) : null}
                     <label className="mt-3 block space-y-1 text-xs"><span>Приём для этого файла</span><select aria-label={`Приём для ${item.caption || "файла"}`} className="min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-sm" value={item.encounter_uuid ?? ""} disabled={!canShare || share.isPending} onChange={async event => {
                       try { await share.mutateAsync({ id: item.uuid, body: { encounter_uuid: event.target.value || null } }); toast.success("Привязка файла сохранена"); }
                       catch (cause) { toast.error(apiErrorMessage(cause)); }
@@ -252,6 +360,27 @@ export function DermatologyGallery({ patientId, targetAttachmentId }: { patientI
         {attachments.data && attachments.data.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Фотографий ещё нет</p>
         ) : null}
+        <Dialog open={recipientChoices !== null} onOpenChange={(open) => { if (!open) setRecipientChoices(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Кому отправить</DialogTitle>
+              <DialogDescription>Выберите контакт, который уже писал текущему боту клиники.</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              {recipientChoices?.map((contact) => (
+                <Button
+                  key={contact.contact_uuid}
+                  type="button"
+                  variant="outline"
+                  className="h-auto min-h-11 w-full justify-start whitespace-normal text-left"
+                  onClick={() => chooseRecipient(contact.contact_uuid)}
+                >
+                  {contact.local_name}
+                </Button>
+              ))}
+            </div>
+          </DialogContent>
+        </Dialog>
       </CardContent>
     </Card>
   );

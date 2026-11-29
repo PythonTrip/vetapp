@@ -4,7 +4,7 @@ prd_id: 2026-11-29-clinical-messaging-integration
 cycle_id: 2026-11-29-clinical-messaging-integration
 cycle_slug: clinical-messaging-integration
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Gallery to messages
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 Staff send one gallery item, or a selected group, to an owner through the existing conversation composer. The outbound payload contains the edited draft and the file bytes only.
@@ -50,12 +50,12 @@ None
 - `packages/api-contract/`
 
 ## Implementation Steps
-- [ ] Add `GET /clients/{client_id}/messaging-recipients` using the connected-bot and inbound-message predicate from `send_contact_message`.
-- [ ] Accept `gallery_attachment_id` on `POST /contacts/{contact_id}/messages`. Load the gallery bytes, reject a request that also uploads `file`, and store the outbound file without gallery metadata.
-- [ ] Extend `InboxDraft` with `preparedFiles`. Update `draftFingerprint` and the composer file list so a prepared gallery file is shown, removable, and sent through `gallery_attachment_id`.
-- [ ] Add selection and «Отправить владельцу» to `DermatologyGallery`. Preselect the only recipient, require a choice when several exist, and call `setDraft` for the chosen contact before navigating to `/messages?contact={contact_uuid}`.
-- [ ] On Send, issue one idempotent request per prepared file, putting the edited text on the first request only.
-- [ ] Run `pnpm api:generate` and point the clinic API modules at the generated types.
+- [x] Add `GET /clients/{client_id}/messaging-recipients` using the connected-bot and inbound-message predicate from `send_contact_message`.
+- [x] Accept `gallery_attachment_id` on `POST /contacts/{contact_id}/messages`. Load the gallery bytes, reject a request that also uploads `file`, and store the outbound file without gallery metadata.
+- [x] Extend `InboxDraft` with `preparedFiles`. Update `draftFingerprint` and the composer file list so a prepared gallery file is shown, removable, and sent through `gallery_attachment_id`.
+- [x] Add selection and «Отправить владельцу» to `DermatologyGallery`. Preselect the only recipient, require a choice when several exist, and call `setDraft` for the chosen contact before navigating to `/messages?contact={contact_uuid}`.
+- [x] On Send, issue one idempotent request per prepared file, putting the edited text on the first request only.
+- [x] Run `pnpm api:generate` and point the clinic API modules at the generated types.
 
 ## Verification
 - Send one JPEG and a selected JPEG plus PDF. Confirm one queued message per file, the text only on the first, and no caption or region in the stored message body.
