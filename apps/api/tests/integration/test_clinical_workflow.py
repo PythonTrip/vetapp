@@ -25,6 +25,32 @@ def _assert_timezone_aware(value: str) -> None:
     assert parsed.utcoffset() is not None
 
 
+@pytest.mark.parametrize("prefix", ["", "/v1/staff"])
+def test_client_and_gallery_validation_boundaries(api_client: TestClient, prefix: str) -> None:
+    clients = f"{prefix}/clients"
+    phone = "1" * 64
+    client = _body(api_client.post(clients, json={"name": "QA", "phone": phone}), 201)
+    _body(api_client.post(clients, json={"name": "QA", "phone": phone + "1"}), 422)
+    client_url = f"{clients}/{client['uuid']}"
+    _body(api_client.patch(client_url, json={"name": None}), 422)
+    updated = _body(api_client.patch(client_url, json={"phone": "  "}), 200)
+    assert updated["name"] == "QA" and updated["phone"] is None
+
+    patient = _body(api_client.post(f"{prefix}/patients", json={
+        "name": "QA", "species": "dog", "client_uuid": client["uuid"],
+    }), 201)
+    gallery = f"{prefix}/patients/{patient['uuid']}/attachments"
+    files = {"file": ("test.png", PNG_BYTES, "image/png")}
+    region = "a" * 128
+    _body(api_client.post(gallery, files=files, data={"body_region": region + "a"}), 422)
+    attachment = _body(api_client.post(gallery, files=files, data={"body_region": f" {region} "}), 201)
+    url = f"{prefix}/attachments/{attachment['uuid']}"
+    _body(api_client.patch(url, json={"kind": None}), 422)
+    _body(api_client.patch(url, json={"body_region": region + "a"}), 422)
+    updated = _body(api_client.patch(url, json={"caption": "updated"}), 200)
+    assert updated["kind"] == attachment["kind"] and updated["body_region"] == region
+
+
 def test_clinical_records_persist_across_requests_and_attachment_storage(
     api_client: TestClient,
 ) -> None:

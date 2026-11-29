@@ -20,26 +20,45 @@ const ALLOWED_FILE_EXTENSIONS = new Set([
   ".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf", ".ogg", ".opus", ".mp3",
   ".m4a", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".csv", ".mp4", ".webm",
 ]);
-const EMPTY_DRAFT: InboxDraft = { text: "", file: null };
+const EMPTY_DRAFT: InboxDraft = { text: "", file: null, preparedFiles: [] };
 
-const pendingSendKeys = new Map<string, { fingerprint: string; key: string }>();
+const pendingSendKeys = new Map<string, { fingerprint: string; keys: string[] }>();
+
+type PreparedAttempt = {
+  key: string;
+  queued: boolean;
+  carriedText: string;
+};
+
+type PreparedBatch = {
+  textQueued: boolean;
+  items: Map<string, PreparedAttempt>;
+};
+
+const preparedBatches = new Map<string, PreparedBatch>();
 
 export function clearPendingSendKeys() {
   pendingSendKeys.clear();
+  preparedBatches.clear();
 }
 
 function draftFingerprint(draft: InboxDraft): string {
   const file = draft.file;
-  return `${draft.text}\u0000${file ? `${file.name}\u0000${file.size}\u0000${file.lastModified}` : ""}`;
+  const prepared = draft.preparedFiles.map((item) => `${item.source}\u0000${item.id}\u0000${item.name}\u0000${item.contentType}`).join("\u0001");
+  return `${draft.text}\u0000${file ? `${file.name}\u0000${file.size}\u0000${file.lastModified}` : ""}\u0000${prepared}`;
+}
+
+function idempotencyKeysFor(contactId: string, draft: InboxDraft, count: number): string[] {
+  const fingerprint = draftFingerprint(draft);
+  const pending = pendingSendKeys.get(contactId);
+  if (pending && pending.fingerprint === fingerprint && pending.keys.length === count) return pending.keys;
+  const keys = Array.from({ length: count }, () => globalThis.crypto.randomUUID());
+  pendingSendKeys.set(contactId, { fingerprint, keys });
+  return keys;
 }
 
 function idempotencyKeyFor(contactId: string, draft: InboxDraft): string {
-  const fingerprint = draftFingerprint(draft);
-  const pending = pendingSendKeys.get(contactId);
-  if (pending && pending.fingerprint === fingerprint) return pending.key;
-  const key = globalThis.crypto.randomUUID();
-  pendingSendKeys.set(contactId, { fingerprint, key });
-  return key;
+  return idempotencyKeysFor(contactId, draft, 1)[0] ?? globalThis.crypto.randomUUID();
 }
 
 function forgetIdempotencyKey(contactId: string) {
@@ -49,6 +68,36 @@ function forgetIdempotencyKey(contactId: string) {
 function dropChangedIdempotencyKey(contactId: string, draft: InboxDraft) {
   const pending = pendingSendKeys.get(contactId);
   if (pending && pending.fingerprint !== draftFingerprint(draft)) pendingSendKeys.delete(contactId);
+}
+
+function preparedBatch(contactId: string): PreparedBatch {
+  let batch = preparedBatches.get(contactId);
+  if (!batch) {
+    batch = { textQueued: false, items: new Map() };
+    preparedBatches.set(contactId, batch);
+  }
+  return batch;
+}
+
+function retainPreparedAttempts(contactId: string, draft: InboxDraft) {
+  const batch = preparedBatches.get(contactId);
+  if (!batch) return;
+  if (draft.preparedFiles.length === 0) {
+    preparedBatches.delete(contactId);
+    return;
+  }
+  const ids = new Set(draft.preparedFiles.map((item) => item.id));
+  for (const id of batch.items.keys()) {
+    if (!ids.has(id)) batch.items.delete(id);
+  }
+}
+
+function attemptFor(batch: PreparedBatch, id: string, itemText: string): PreparedAttempt {
+  const existing = batch.items.get(id);
+  if (existing && (existing.queued || existing.carriedText === itemText)) return existing;
+  const created = { key: globalThis.crypto.randomUUID(), queued: false, carriedText: itemText };
+  batch.items.set(id, created);
+  return created;
 }
 
 function fileRejection(file: File): string | null {
@@ -114,10 +163,12 @@ export function Composer({
   contactId,
   canWrite,
   bot,
+  onSent,
 }: {
   contactId: string;
   canWrite: boolean;
   bot: ReturnType<typeof useInboxBot>;
+  onSent?: (messageIds: readonly string[]) => void;
 }) {
   const { drafts, setDraft } = useInbox();
   const queryClient = useQueryClient();
@@ -126,9 +177,11 @@ export function Composer({
   const [fileError, setFileError] = React.useState<string | null>(null);
   const [sendError, setSendError] = React.useState<string | null>(null);
   const [sending, setSending] = React.useState(false);
-  const draft = drafts[contactId] ?? EMPTY_DRAFT;
+  const stored = drafts[contactId] ?? EMPTY_DRAFT;
+  const draft: InboxDraft = { ...EMPTY_DRAFT, ...stored, preparedFiles: stored.preparedFiles ?? [] };
+  const summary = draft.preparedFiles.find((item) => item.source === "visit-summary");
   const canCompose = canWrite && bot.connected;
-  const hasPayload = draft.text.trim().length > 0 || draft.file !== null;
+  const hasPayload = draft.text.trim().length > 0 || draft.file !== null || draft.preparedFiles.length > 0;
 
   React.useLayoutEffect(() => {
     const input = replyInput.current;
@@ -144,42 +197,75 @@ export function Composer({
 
   function updateDraft(next: InboxDraft) {
     dropChangedIdempotencyKey(contactId, next);
+    retainPreparedAttempts(contactId, next);
     setDraft(contactId, next);
   }
 
   function onFile(event: React.ChangeEvent<HTMLInputElement>) {
     const selected = event.target.files?.[0];
     event.target.value = "";
-    if (!selected || draft.file) return;
+    if (!selected || draft.file || draft.preparedFiles.length > 0) return;
     const rejection = fileRejection(selected);
     if (rejection) {
       setFileError(rejection);
       return;
     }
     setFileError(null);
-    updateDraft({ text: draft.text, file: selected });
+    updateDraft({ text: draft.text, file: selected, preparedFiles: draft.preparedFiles });
   }
 
   async function send() {
     const text = draft.text.trim();
-    if (!canCompose || sending || (!text && !draft.file)) return;
-    const body = new FormData();
-    if (text) body.append("text", text);
-    if (draft.file) body.append("file", draft.file);
-    const idempotencyKey = idempotencyKeyFor(contactId, draft);
+    const prepared = draft.preparedFiles;
+    if (!canCompose || sending || (!text && !draft.file && prepared.length === 0)) return;
     setSending(true);
     setSendError(null);
+    const sentIds: string[] = [];
     try {
-      await inboxApi.sendMessage(contactId, body, idempotencyKey);
+      if (summary) {
+        const body = new FormData();
+        if (text) body.append("text", text);
+        body.append("visit_summary_artifact_id", summary.id);
+        // The server queues the entire immutable selection in one transaction.
+        const sent = await inboxApi.sendMessage(contactId, body, idempotencyKeyFor(contactId, draft));
+        sentIds.push(sent.uuid);
+      } else if (prepared.length === 0) {
+        const body = new FormData();
+        if (text) body.append("text", text);
+        if (draft.file) body.append("file", draft.file);
+        const sent = await inboxApi.sendMessage(contactId, body, idempotencyKeyFor(contactId, draft));
+        sentIds.push(sent.uuid);
+      } else {
+        const batch = preparedBatch(contactId);
+        let offerText = !batch.textQueued;
+        for (const item of prepared) {
+          if (batch.items.get(item.id)?.queued) continue;
+          const itemText = offerText ? text : "";
+          offerText = false;
+          const attempt = attemptFor(batch, item.id, itemText);
+          const body = new FormData();
+          if (itemText) body.append("text", itemText);
+          body.append("gallery_attachment_id", item.id);
+          const sent = await inboxApi.sendMessage(contactId, body, attempt.key);
+          sentIds.push(sent.uuid);
+          attempt.queued = true;
+          if (itemText) batch.textQueued = true;
+        }
+      }
       forgetIdempotencyKey(contactId);
-      updateDraft({ text: "", file: null });
+      updateDraft({ text: "", file: null, preparedFiles: [] });
       setFileError(null);
+      onSent?.(sentIds);
       await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) }).catch(() => undefined);
     } catch (error) {
+      if (sentIds.length > 0) onSent?.(sentIds);
+      if (prepared.length > 0) {
+        await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) }).catch(() => undefined);
+      }
       if (error instanceof ApiConnectionError) {
         setSendError("Не удалось отправить сообщение");
       } else {
-        forgetIdempotencyKey(contactId);
+        if (prepared.length === 0) forgetIdempotencyKey(contactId);
         setSendError(error instanceof ApiError ? error.message : "Не удалось отправить сообщение");
       }
     } finally {
@@ -205,11 +291,28 @@ export function Composer({
           <div className="flex items-center gap-1.5 px-2 pb-0.5">
             <Paperclip aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 truncate text-sm" title={draft.file.name}>{draft.file.name}</span>
-            <Button type="button" variant="ghost" size="icon" aria-label="Убрать файл" title="Убрать файл" className="size-8 shrink-0" disabled={sending} onClick={() => updateDraft({ text: draft.text, file: null })}>
+            <Button type="button" variant="ghost" size="icon" aria-label="Убрать файл" title="Убрать файл" className="size-8 shrink-0" disabled={sending} onClick={() => updateDraft({ text: draft.text, file: null, preparedFiles: draft.preparedFiles })}>
               <X />
             </Button>
           </div>
         ) : null}
+        {draft.preparedFiles.map((item) => (
+          <div key={item.id} className="flex items-center gap-1.5 px-2 pb-0.5">
+            <Paperclip aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 truncate text-sm" title={item.name}>{item.name}</span>
+            {(!summary || item.source === "visit-summary") && (
+              <Button type="button" variant="ghost" size="icon"
+                aria-label={summary ? "Убрать итог и вложения" : `Убрать ${item.name}`}
+                title={summary ? "Убрать итог и вложения" : "Убрать файл"}
+                className="size-8 shrink-0" disabled={sending}
+                onClick={() => updateDraft({
+                  ...draft, preparedFiles: summary ? [] : draft.preparedFiles.filter((file) => file.id !== item.id),
+                })}>
+                <X />
+              </Button>
+            )}
+          </div>
+        ))}
         <div className="flex min-w-0 items-end gap-1">
           <input
             ref={fileInput}
@@ -218,7 +321,7 @@ export function Composer({
             accept={[...ALLOWED_FILE_EXTENSIONS].join(",")}
             className="sr-only"
             tabIndex={-1}
-            disabled={!canCompose || sending || draft.file !== null}
+            disabled={!canCompose || sending || draft.file !== null || draft.preparedFiles.length > 0}
             onChange={onFile}
           />
           <Button
@@ -228,7 +331,7 @@ export function Composer({
             className="size-11 shrink-0 text-muted-foreground"
             aria-label="Прикрепить файл"
             title="Прикрепить файл"
-            disabled={!canCompose || sending || draft.file !== null}
+            disabled={!canCompose || sending || draft.file !== null || draft.preparedFiles.length > 0}
             onClick={() => fileInput.current?.click()}
           >
             <Paperclip />
@@ -245,7 +348,7 @@ export function Composer({
             placeholder="Написать в Telegram…"
             disabled={!canCompose || sending}
             className="max-h-[min(8rem,25dvh)] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto rounded-md border-0 bg-transparent px-1 py-3 leading-5 shadow-none focus-visible:ring-1 focus-visible:ring-inset dark:bg-transparent"
-            onChange={(event) => updateDraft({ text: event.target.value, file: draft.file })}
+            onChange={(event) => updateDraft({ text: event.target.value, file: draft.file, preparedFiles: draft.preparedFiles })}
           />
           <Button
             type="submit"

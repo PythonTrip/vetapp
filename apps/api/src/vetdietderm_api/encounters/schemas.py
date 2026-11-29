@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from vetdietderm_api.messaging.attachment_kind import AttachmentKind
+
 
 class EncounterSpecialty(StrEnum):
     dermatology = "dermatology"
@@ -143,3 +145,39 @@ class EncounterRead(BaseModel):
     occurred_at: datetime
     created_at: datetime
     updated_at: datetime
+
+
+class EncounterMessageRead(BaseModel):
+    uuid: UUID
+    contact_uuid: UUID
+    body: str | None
+    has_attachment: bool
+    attachment_kind: AttachmentKind | None
+    occurred_at: datetime
+
+
+class EncounterMessageLinksWrite(BaseModel):
+    message_ids: list[UUID] = Field(min_length=1)
+    encounter_ids: list[UUID]
+
+
+class VisitSummarySection(StrEnum):
+    diagnoses = "diagnoses"
+    plan = "plan"
+    prescriptions = "prescriptions"
+
+
+class VisitSummaryPreviewWrite(BaseModel):
+    sections: set[VisitSummarySection] = Field(default_factory=set)
+    attachment_uuids: list[UUID] = Field(default_factory=list)
+
+
+class VisitSummaryFile(BaseModel):
+    uuid: UUID
+    name: str
+    content_type: str
+
+
+class VisitSummaryPreviewRead(BaseModel):
+    uuid: UUID
+    attachments: list[VisitSummaryFile]

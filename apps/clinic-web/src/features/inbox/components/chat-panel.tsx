@@ -4,9 +4,13 @@ import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
+import type { AttachmentRecord } from "@/features/encounters/api";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
 import { Composer } from "@/features/inbox/components/composer";
 import { useInboxBot } from "@/features/inbox/components/bot-status";
+import { ComplaintDraftDialog } from "@/features/inbox/components/complaint-draft-dialog";
+import { EncounterLinkDialog } from "@/features/inbox/components/encounter-link-dialog";
+import { GallerySaveDialog } from "@/features/inbox/components/gallery-save-dialog";
 import { MessageBubble } from "@/features/inbox/components/message-bubble";
 import { inboxMessagesQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
 import { patientsApi, type PatientRecord } from "@/features/patients/api";
@@ -17,10 +21,22 @@ import { Button } from "@/shared/ui/button";
 
 const DAY_FORMAT = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
 const EMPTY_PATIENTS: PatientRecord[] = [];
+const LINK_CLIENT_FIRST = "Сначала привяжите контакт к клиенту";
+const SAME_PATIENT = "Выберите сообщения с меткой одного пациента";
+
+function gallerySelectionBlock(messages: ConversationMessage[]): string | undefined {
+  if (messages.some((message) => !message.gallery_eligible)) return "Оставьте в выборе только изображения и PDF до 8 МБ";
+  const tags = new Set(messages.flatMap((message) => message.patient_uuid ? [message.patient_uuid] : []));
+  if (tags.size > 1) return SAME_PATIENT;
+}
 
 function compareMessages(left: ConversationMessage, right: ConversationMessage): number {
-  if (left.occurred_at < right.occurred_at) return -1;
-  if (left.occurred_at > right.occurred_at) return 1;
+  const timeOrder = Date.parse(left.occurred_at) - Date.parse(right.occurred_at);
+  if (timeOrder) return timeOrder;
+  // The server timestamp can distinguish messages within the same JavaScript millisecond.
+  const fraction = (value: string) => Number(`0.${value.match(/\.(\d+)/)?.[1] ?? "0"}`);
+  const fractionOrder = fraction(left.occurred_at) - fraction(right.occurred_at);
+  if (fractionOrder) return fractionOrder;
   if (left.uuid < right.uuid) return -1;
   if (left.uuid > right.uuid) return 1;
   return 0;
@@ -65,7 +81,7 @@ function messageAtTop(scroller: HTMLElement): { id: string; offset: number } | n
 
 export function ChatPanel() {
   const { user } = useAuth();
-  const { contactId, pinnedToLatest, setPinnedToLatest, setNewestVisibleMessageId } = useInbox();
+  const { contactId, targetMessageId, pinnedToLatest, setPinnedToLatest, setNewestVisibleMessageId } = useInbox();
   const queryClient = useQueryClient();
   const scrollerRef = React.useRef<HTMLDivElement>(null);
   const contentRef = React.useRef<HTMLDivElement>(null);
@@ -76,6 +92,11 @@ export function ChatPanel() {
   const [hasEarlierOverride, setHasEarlierOverride] = React.useState<boolean | null>(null);
   const [loadingEarlier, setLoadingEarlier] = React.useState(false);
   const [earlierError, setEarlierError] = React.useState<string | null>(null);
+  const [selectedMessageIds, setSelectedMessageIds] = React.useState<string[]>([]);
+  const [galleryMessageIds, setGalleryMessageIds] = React.useState<string[] | null>(null);
+  const [encounterLink, setEncounterLink] = React.useState<{ messageIds: string[]; patientId: string } | null>(null);
+  const [complaint, setComplaint] = React.useState<{ draft: string; taggedPatient?: string } | null>(null);
+  const scrolledTarget = React.useRef<string | null>(null);
   const canWrite = canWriteRole(user?.organization?.org_role);
   const contactQuery = useInboxContact();
   const latestQuery = useQuery({
@@ -107,6 +128,49 @@ export function ChatPanel() {
   const newestId = latestMessages.at(-1)?.uuid ?? null;
   const hasEarlier = hasEarlierOverride ?? Boolean(latestQuery.data?.has_earlier);
   const patients = patientsQuery.data ?? EMPTY_PATIENTS;
+  const clientBlock = clientUuid ? undefined : contactQuery.data ? LINK_CLIENT_FIRST : "Контекст клиента недоступен";
+  const selectedMessages = ordered.filter((message) => selectedMessageIds.includes(message.uuid));
+  const galleryMessages = ordered.filter((message) => galleryMessageIds?.includes(message.uuid));
+  const selectionBlock = clientBlock || gallerySelectionBlock(selectedMessages);
+  const selectedPatient = selectedMessages[0]?.patient_uuid;
+  const linkBlock = selectedMessages.some((message) => !message.patient_uuid)
+    ? "У каждого сообщения должна быть метка пациента"
+    : selectedMessages.some((message) => message.patient_uuid !== selectedPatient) ? SAME_PATIENT : undefined;
+  const complaintMessages = selectedMessages.filter((message) => message.body?.trim());
+  const complaintPatients = new Set(complaintMessages.flatMap((message) => message.patient_uuid ?? []));
+  const complaintPatient = complaintPatients.values().next().value;
+  const complaintBlock = !complaintMessages.length ? "В выбранных сообщениях нет текста"
+    : complaintPatients.size > 1 ? SAME_PATIENT
+    : !complaintPatient && !patients.length ? clientBlock || "Выберите пациента, добавленного к клиенту"
+    : undefined;
+  const targetLoaded = ordered.some((message) => message.uuid === targetMessageId);
+  const targetHistory = useQuery({
+    queryKey: ["inbox", "source-history", contactId, targetMessageId],
+    queryFn: ({ signal }) => inboxApi.listMessages(contactId ?? "", signal),
+    enabled: Boolean(contactId && targetMessageId && latestQuery.isSuccess && !targetLoaded),
+    retry: retryUnlessClientError,
+  });
+
+  React.useEffect(() => {
+    if (!targetHistory.data || !targetMessageId || targetLoaded) return;
+    if (!targetHistory.data.some((message) => message.uuid === targetMessageId)) return;
+    setEarlierMessages((current) => mergeMessages(targetHistory.data, current));
+    setHasEarlierOverride(false);
+  }, [targetHistory.data, targetLoaded, targetMessageId]);
+
+  React.useLayoutEffect(() => {
+    if (!targetMessageId) {
+      scrolledTarget.current = null;
+      return;
+    }
+    if (scrolledTarget.current === targetMessageId) return;
+    setPinnedToLatest(false);
+    const target = scrollerRef.current?.querySelector<HTMLElement>(`[data-message-id="${targetMessageId}"]`);
+    if (target) {
+      target.scrollIntoView?.({ block: "center" });
+      scrolledTarget.current = targetMessageId;
+    }
+  }, [targetMessageId, targetLoaded, setPinnedToLatest]);
 
   React.useEffect(() => {
     if (!latestQuery.isSuccess || !latestQuery.data) return;
@@ -114,11 +178,11 @@ export function ChatPanel() {
   }, [latestQuery.data, latestQuery.isSuccess, setNewestVisibleMessageId]);
 
   React.useLayoutEffect(() => {
-    if (pendingAnchor.current || !pinnedToLatest) return;
+    if (pendingAnchor.current || !pinnedToLatest || (targetMessageId && scrolledTarget.current !== targetMessageId)) return;
     const scroller = scrollerRef.current;
     if (!scroller) return;
     scroller.scrollTop = scroller.scrollHeight;
-  }, [contactId, newestId, pinnedToLatest]);
+  }, [contactId, newestId, pinnedToLatest, targetMessageId]);
 
   React.useLayoutEffect(() => {
     const scroller = scrollerRef.current;
@@ -188,6 +252,57 @@ export function ChatPanel() {
     if (contactId) await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) });
   }, [contactId, queryClient]);
 
+  const toggleSelection = React.useCallback((messageId: string) => {
+    setSelectedMessageIds((current) => current.includes(messageId)
+      ? current.filter((id) => id !== messageId)
+      : [...current, messageId]);
+  }, []);
+
+  const openSingleSave = React.useCallback((messageId: string) => setGalleryMessageIds([messageId]), []);
+  const openSingleLink = React.useCallback((messageId: string, patientId: string) => {
+    setEncounterLink({ messageIds: [messageId], patientId });
+  }, []);
+
+  async function encounterLinksSaved(messageIds: string[], count: number) {
+    const ids = new Set(messageIds);
+    const update = (message: ConversationMessage) =>
+      ids.has(message.uuid) ? { ...message, linked_encounter_count: count } : message;
+    const key = inboxMessagesQueryKey(contactId);
+    await queryClient.cancelQueries({ queryKey: key });
+    queryClient.setQueryData<Awaited<ReturnType<typeof inboxApi.messagePage>>>(key, (current) =>
+      current && { ...current, messages: current.messages.map(update) });
+    queryClient.setQueriesData<ConversationMessage[]>({ queryKey: ["inbox", "source-history", contactId] }, (current) =>
+      current?.map(update));
+    setEarlierMessages((current) => current.map(update));
+    setEncounterLink(null);
+    void queryClient.invalidateQueries({ queryKey: key });
+  }
+
+  async function gallerySaved(rows: AttachmentRecord[]) {
+    const saved = new Map(rows.map((row) => [row.message_source?.message_uuid, row]));
+    const update = (message: ConversationMessage): ConversationMessage => {
+      const row = saved.get(message.uuid);
+      if (!row) return message;
+      return {
+        ...message,
+        patient_uuid: message.patient_uuid ?? row.patient_uuid,
+        patient_current: true,
+        gallery_source: { attachment_uuid: row.uuid, patient_uuid: row.patient_uuid },
+      };
+    };
+    const key = inboxMessagesQueryKey(contactId);
+    await queryClient.cancelQueries({ queryKey: key });
+    queryClient.setQueryData<Awaited<ReturnType<typeof inboxApi.messagePage>>>(key, (current) =>
+      current && { ...current, messages: current.messages.map(update) });
+    setEarlierMessages((current) => current.map(update));
+    setSelectedMessageIds((current) => current.filter((id) => !saved.has(id)));
+    setGalleryMessageIds(null);
+    void queryClient.invalidateQueries({ queryKey: key });
+    for (const patientId of new Set(rows.map((row) => row.patient_uuid))) {
+      void queryClient.invalidateQueries({ queryKey: ["attachments", patientId] });
+    }
+  }
+
   const groups = React.useMemo(() => {
     const days: { day: string; label: string; messages: ConversationMessage[] }[] = [];
     for (const message of ordered) {
@@ -202,6 +317,31 @@ export function ChatPanel() {
 
   return (
     <div data-inbox-chat-body className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {canWrite && selectedMessages.length ? (
+        <div role="group" aria-label="Выбранные сообщения" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
+          <span>Выбрано {selectedMessages.length}</span>
+          <Button type="button" variant="outline" size="sm" disabled={Boolean(selectionBlock)} onClick={() => setGalleryMessageIds(selectedMessageIds)}>
+            Добавить в галерею
+          </Button>
+          <Button type="button" variant="outline" size="sm" disabled={Boolean(linkBlock)} onClick={() => {
+            if (selectedPatient) setEncounterLink({ messageIds: selectedMessageIds, patientId: selectedPatient });
+          }}>
+            Связать с приёмом
+          </Button>
+          <Button type="button" variant="outline" size="sm" disabled={Boolean(complaintBlock)} onClick={() => {
+            setComplaint({
+              draft: complaintMessages.map((message) => message.body?.trim()).join("\n\n"),
+              taggedPatient: complaintPatient,
+            });
+          }}>
+            Подготовить жалобу
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedMessageIds([])}>Снять выбор</Button>
+          {[...new Set([selectionBlock, linkBlock, complaintBlock].filter(Boolean))].map((reason) => (
+            <span key={reason} className="text-xs text-muted-foreground">{reason}</span>
+          ))}
+        </div>
+      ) : null}
       <div
         ref={scrollerRef}
         data-inbox-scroll="chat"
@@ -224,6 +364,10 @@ export function ChatPanel() {
             </Button>
           ) : null}
           {earlierError ? <p role="alert" className="text-center text-sm text-destructive">{earlierError}</p> : null}
+          {targetMessageId && !targetLoaded && targetHistory.isFetching ? <p role="status" className="text-center text-sm text-muted-foreground">Поиск исходного сообщения…</p> : null}
+          {targetMessageId && !targetLoaded && (targetHistory.isError || (targetHistory.data && !targetHistory.data.some((message) => message.uuid === targetMessageId))) ? (
+            <p role="status" className="text-center text-sm text-muted-foreground">Исходное сообщение недоступно</p>
+          ) : null}
           {latestQuery.isLoading ? <p role="status" className="text-center text-sm text-muted-foreground">Загрузка переписки…</p> : null}
           {latestQuery.isError ? (
             <p role="alert" className="text-center text-sm text-destructive">
@@ -248,6 +392,11 @@ export function ChatPanel() {
                       canRetry={canWrite && bot.connected}
                       onRetry={retry}
                       onTag={tag}
+                      selected={selectedMessageIds.includes(message.uuid)}
+                      onToggleSelection={toggleSelection}
+                      onSaveToGallery={openSingleSave}
+                      onLinkEncounter={openSingleLink}
+                      gallerySaveBlock={clientBlock}
                     />
                   </div>
                 );
@@ -280,6 +429,27 @@ export function ChatPanel() {
           canWrite={canWrite}
           bot={bot}
         />
+      ) : null}
+      {canWrite && galleryMessageIds ? (
+        <GallerySaveDialog
+          messages={galleryMessages}
+          patients={patients}
+          patientsPending={patientsQuery.isPending}
+          patientsError={patientsQuery.error}
+          blocked={clientBlock || gallerySelectionBlock(galleryMessages)}
+          onClose={() => setGalleryMessageIds(null)}
+          onSaved={gallerySaved}
+        />
+      ) : null}
+      {canWrite && encounterLink ? (
+        <EncounterLinkDialog
+          {...encounterLink}
+          onClose={() => setEncounterLink(null)}
+          onSaved={encounterLinksSaved}
+        />
+      ) : null}
+      {canWrite && complaint ? (
+        <ComplaintDraftDialog {...complaint} patients={patients} onClose={() => setComplaint(null)} />
       ) : null}
     </div>
   );

@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ClientContext } from "@/features/inbox/components/client-context";
-import { InboxProvider, useInbox } from "@/features/inbox/inbox-context";
+import { clearInboxDrafts, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
 import { ApiError } from "@/shared/api/client";
 
 const CONTACT = "11111111-1111-4111-8111-111111111111";
@@ -82,6 +82,7 @@ function renderContext() {
 }
 
 beforeEach(() => {
+  clearInboxDrafts();
   auth.role = "member";
   state.localName = "Анна";
   state.profileName = "Анна Тг";
@@ -275,13 +276,14 @@ it("shows link history and the patient card link to a viewer without the appoint
   expect(screen.getByText(linked)).toBeInTheDocument();
   expect(screen.getByText(/Олег/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Бонни" })).toHaveAttribute("href", `/patients/${PATIENT}`);
-  expect(screen.queryByRole("link", { name: /^Запись/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /^Создать приём/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /^Запланировать визит/ })).not.toBeInTheDocument();
   expect(screen.getByText("Только просмотр")).toBeInTheDocument();
   expect(screen.getByText("В вашей роли отправка сообщений недоступна")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Перейти в настройки" })).not.toBeInTheDocument();
 });
 
-it("gives the middle patient of nine two focusable links with the same patient ID for a write role", async () => {
+it("gives the middle patient of nine focusable clinical actions with the same patient ID for a write role", async () => {
   state.clientUuid = CLIENT;
   state.patients = Array.from({ length: 9 }, (_, index) => ({
     uuid: index === 4 ? PATIENT : `66666666-6666-4666-8666-66666666666${index}`,
@@ -293,11 +295,14 @@ it("gives the middle patient of nine two focusable links with the same patient I
   expect(rows).toHaveLength(9);
   const middle = within(rows[4]!);
   const card = middle.getByRole("link", { name: "Бонни" });
-  const appointment = middle.getByRole("link", { name: "Запись для пациента Бонни" });
-  expect(middle.getAllByRole("link")).toEqual([card, appointment]);
+  const encounter = middle.getByRole("link", { name: "Создать приём для пациента Бонни" });
+  const appointment = middle.getByRole("link", { name: "Запланировать визит для пациента Бонни" });
+  expect(middle.getAllByRole("link")).toEqual([card, encounter, appointment]);
   expect(card).toHaveAttribute("href", `/patients/${PATIENT}`);
+  expect(encounter).toHaveAttribute("href", `/encounter?patientId=${PATIENT}`);
   expect(appointment).toHaveAttribute("href", `/schedule?patient=${PATIENT}`);
   expect(card.tabIndex).toBe(0);
+  expect(encounter.tabIndex).toBe(0);
   expect(appointment.tabIndex).toBe(0);
   card.focus();
   expect(card).toHaveFocus();

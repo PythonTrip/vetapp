@@ -6,6 +6,7 @@ import { AppShell } from "@/app/_components/app-shell";
 import type { InboxConversation } from "@/features/inbox/api";
 import { ApiError, api } from "@/shared/api/client";
 import {
+  clearInboxDrafts,
   INBOX_REFRESH_MS,
   InboxProvider,
   useInbox,
@@ -114,6 +115,7 @@ function renderWorkspace() {
 }
 
 beforeEach(() => {
+  clearInboxDrafts();
   navigation.params = new URLSearchParams();
   navigation.pathname = "/messages";
   clientApi.get.mockReset();

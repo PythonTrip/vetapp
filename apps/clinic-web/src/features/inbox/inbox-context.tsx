@@ -20,13 +20,58 @@ export function inboxMessagesQueryKey(contactId: string | null) {
 
 export type InboxPanel = "list" | "chat" | "context";
 
+export type PreparedGalleryFile = {
+  name: string;
+  contentType: string;
+  source: "gallery";
+  id: string;
+};
+
+type PreparedSummaryFile = Omit<PreparedGalleryFile, "source"> & { source: "visit-summary" };
+
 export type InboxDraft = {
   text: string;
   file: File | null;
+  preparedFiles: readonly (PreparedGalleryFile | PreparedSummaryFile)[];
 };
+
+const draftStore: { drafts: Record<string, InboxDraft> } = { drafts: {} };
+const draftListeners = new Set<() => void>();
+
+function publishDrafts() {
+  for (const listener of draftListeners) listener();
+}
+
+export function setInboxDraft(contactId: string, draft: InboxDraft) {
+  draftStore.drafts = { ...draftStore.drafts, [contactId]: draft };
+  publishDrafts();
+}
+
+export function clearInboxDrafts() {
+  draftStore.drafts = {};
+  publishDrafts();
+}
+
+export function inboxDraftFor(contactId: string): InboxDraft | undefined {
+  return draftStore.drafts[contactId];
+}
+
+function useInboxDraftStore() {
+  const [drafts, setDrafts] = React.useState(draftStore.drafts);
+  React.useEffect(() => {
+    const listener = () => setDrafts(draftStore.drafts);
+    draftListeners.add(listener);
+    listener();
+    return () => {
+      draftListeners.delete(listener);
+    };
+  }, []);
+  return drafts;
+}
 
 export type InboxState = {
   contactId: string | null;
+  targetMessageId: string | null;
   panel: InboxPanel;
   contextOpen: boolean;
   pinnedToLatest: boolean;
@@ -88,10 +133,10 @@ function useInboxRefresh() {
 }
 
 function useContactSelection(
+  contactParam: string | null,
   setContactId: (contactId: string | null) => void,
   setPanel: (panel: InboxPanel) => void,
 ) {
-  const contactParam = useSearchParams().get("contact");
   React.useEffect(() => {
     const requested = contactParam?.trim() ?? "";
     if (!requested) return;
@@ -118,15 +163,19 @@ function useContactSelection(
 }
 
 export function InboxProvider({ children }: { children: React.ReactNode }) {
+  const params = useSearchParams();
+  const contactParam = params.get("contact")?.trim().toLowerCase() ?? null;
+  const messageParam = params.get("message")?.trim().toLowerCase() ?? "";
   const [contactId, setContactIdState] = React.useState<string | null>(null);
+  const targetMessageId = contactId === contactParam && CONTACT_UUID.test(messageParam) ? messageParam : null;
   const contactIdRef = React.useRef<string | null>(null);
   const [panel, setPanel] = React.useState<InboxPanel>("list");
   const [contextOpen, setContextOpen] = React.useState(true);
   const [pinnedToLatest, setPinnedToLatest] = React.useState(true);
   const [newestVisibleMessageId, setNewestVisibleMessageId] = React.useState<string | null>(null);
-  const [drafts, setDrafts] = React.useState<Record<string, InboxDraft>>({});
+  const drafts = useInboxDraftStore();
   const setDraft = React.useCallback((id: string, draft: InboxDraft) => {
-    setDrafts((current) => ({ ...current, [id]: draft }));
+    setInboxDraft(id, draft);
   }, []);
   const setContactId = React.useCallback((nextId: string | null) => {
     if (contactIdRef.current !== nextId) {
@@ -135,11 +184,12 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
       setNewestVisibleMessageId(null);
     }
     setContactIdState(nextId);
-  }, []);
+  }, [setContactIdState]);
   useInboxRefresh();
-  useContactSelection(setContactId, setPanel);
+  useContactSelection(contactParam, setContactId, setPanel);
   const value = React.useMemo<InboxState>(() => ({
     contactId,
+    targetMessageId,
     panel,
     contextOpen,
     pinnedToLatest,
@@ -151,7 +201,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     setPinnedToLatest,
     setNewestVisibleMessageId,
     setDraft,
-  }), [contactId, contextOpen, drafts, newestVisibleMessageId, panel, pinnedToLatest, setContactId, setDraft]);
+  }), [contactId, targetMessageId, contextOpen, drafts, newestVisibleMessageId, panel, pinnedToLatest, setContactId, setDraft]);
   return <InboxContext.Provider value={value}>{children}</InboxContext.Provider>;
 }
 

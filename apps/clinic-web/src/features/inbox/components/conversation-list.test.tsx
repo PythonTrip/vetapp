@@ -4,7 +4,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AppShell } from "@/app/_components/app-shell";
 import { ConversationList } from "@/features/inbox/components/conversation-list";
-import { InboxProvider, useInbox } from "@/features/inbox/inbox-context";
+import { clearInboxDrafts, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
 import { unreadDialogLabel } from "@/features/inbox/plural";
 import { ApiError } from "@/shared/api/client";
 
@@ -152,7 +152,7 @@ function renderList({ shell = false }: { shell?: boolean } = {}) {
     const inbox = useInbox();
     return (
       <>
-        <button type="button" onClick={() => inbox.setDraft(BORIS, { text: "черновик", file: null })}>
+        <button type="button" onClick={() => inbox.setDraft(BORIS, { text: "черновик", file: null, preparedFiles: [] })}>
           Записать черновик
         </button>
         <span data-testid="draft">{inbox.drafts[BORIS]?.text ?? ""}</span>
@@ -175,6 +175,7 @@ function renderList({ shell = false }: { shell?: boolean } = {}) {
 }
 
 beforeEach(() => {
+  clearInboxDrafts();
   auth.user = {
     organization: { org_id: "org-1", name: "Клиника", org_role: "member", status: "active" },
   };

@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { clearPendingSendKeys } from "@/features/inbox/components/composer";
-import { INBOX_REFRESH_MS, InboxProvider, useInbox } from "@/features/inbox/inbox-context";
+import { clearInboxDrafts, INBOX_REFRESH_MS, InboxProvider, setInboxDraft, useInbox } from "@/features/inbox/inbox-context";
 import { InboxWorkspaceLayout } from "@/features/inbox/workspace";
 import { ApiConnectionError, ApiError } from "@/shared/api/client";
 
@@ -13,7 +13,7 @@ const CLIENT = "33333333-3333-4333-8333-333333333333";
 const PATIENT = "44444444-4444-4444-8444-444444444444";
 const HISTORICAL = "55555555-5555-4555-8555-555555555555";
 
-const navigation = vi.hoisted(() => ({ params: new URLSearchParams() }));
+const navigation = vi.hoisted(() => ({ params: new URLSearchParams(), push: vi.fn() }));
 const auth = vi.hoisted(() => ({ role: "member" }));
 const state = vi.hoisted(() => ({
   messages: [] as Record<string, unknown>[],
@@ -21,17 +21,20 @@ const state = vi.hoisted(() => ({
   botStatus: "connected" as string | null,
   clientUuid: "33333333-3333-4333-8333-333333333333" as string | null,
   patients: [] as { uuid: string; name: string }[],
+  encounters: [] as { uuid: string; occurred_at: string; specialty: string }[],
+  encounterLinks: {} as Record<string, string[]>,
   lastError: null as string | null,
   botError: null as Error | null,
   templates: [] as { uuid: string; title: string; body: string }[],
   earlierPage: null as { messages: Record<string, unknown>[]; has_earlier: boolean } | null,
 }));
-const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
+const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn() }));
 const binaryApi = vi.hoisted(() => ({ apiUpload: vi.fn(), apiBlob: vi.fn(), apiRequest: vi.fn() }));
 
 vi.mock("next/navigation", () => ({
   useSearchParams: () => navigation.params,
   usePathname: () => "/messages",
+  useRouter: () => ({ push: navigation.push }),
 }));
 vi.mock("@/features/authentication/auth-provider", () => ({
   useAuth: () => ({ user: { organization: { org_role: auth.role } } }),
@@ -117,13 +120,17 @@ async function openChat(withWorkspace = false) {
 }
 
 beforeEach(() => {
+  clearInboxDrafts();
   navigation.params = new URLSearchParams();
+  navigation.push.mockReset();
   auth.role = "member";
   state.messages = [];
   state.hasEarlier = false;
   state.botStatus = "connected";
   state.clientUuid = CLIENT;
   state.patients = [];
+  state.encounters = [];
+  state.encounterLinks = {};
   state.lastError = null;
   state.botError = null;
   state.templates = [];
@@ -132,6 +139,7 @@ beforeEach(() => {
   clientApi.get.mockReset();
   clientApi.post.mockReset();
   clientApi.patch.mockReset();
+  clientApi.put.mockReset();
   binaryApi.apiUpload.mockReset();
   binaryApi.apiBlob.mockReset();
   binaryApi.apiRequest.mockReset();
@@ -150,6 +158,8 @@ beforeEach(() => {
       if (state.botError) return Promise.reject(state.botError);
       return Promise.resolve({ status: state.botStatus, last_error: state.lastError, webhook_secret: "whsec-hidden" });
     }
+    if (url.startsWith("/encounter-message-links?")) return Promise.resolve(state.encounterLinks);
+    if (url.endsWith("/encounters")) return Promise.resolve(state.encounters);
     if (url.startsWith("/patients")) return Promise.resolve(state.patients);
     if (url.includes("/link-events")) return Promise.resolve([]);
     if (url.startsWith("/clients/")) return Promise.resolve({ uuid: CLIENT, name: "Клиент Анны" });
@@ -166,6 +176,150 @@ it("shows an empty thread until messages arrive", async () => {
   expect(screen.getByText("Ответ в Telegram")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
   expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
+});
+
+it("replaces the links for a historically tagged message and opens them from the count", async () => {
+  const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const first = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01";
+  const second = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02";
+  state.messages = [message({ uuid: id, body: "Сообщение", patient_uuid: HISTORICAL })];
+  state.encounters = [
+    { uuid: first, occurred_at: "2026-11-20T09:00:00Z", specialty: "general" },
+    { uuid: second, occurred_at: "2026-11-21T09:00:00Z", specialty: "general" },
+  ];
+  clientApi.put.mockImplementation(async (_, body: { encounter_ids: string[] }) => {
+    state.encounterLinks[id] = body.encounter_ids;
+    state.messages[0] = { ...state.messages[0], linked_encounter_count: body.encounter_ids.length };
+  });
+  await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Связать с приёмом" }));
+  let dialog = within(await screen.findByRole("dialog"));
+  const checks = await dialog.findAllByRole("checkbox");
+  fireEvent.click(checks[0]);
+  fireEvent.click(checks[1]);
+  fireEvent.click(dialog.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(clientApi.put).toHaveBeenCalledWith("/encounter-message-links", {
+    message_ids: [id], encounter_ids: [first, second],
+  }, expect.any(String)));
+
+  fireEvent.click(await screen.findByRole("button", { name: "Связано с приёмами · 2" }));
+  dialog = within(await screen.findByRole("dialog"));
+  const linked = await dialog.findAllByRole("checkbox");
+  expect(linked[0]).toBeChecked();
+  expect(linked[1]).toBeChecked();
+  fireEvent.click(linked[1]);
+  fireEvent.click(dialog.getByRole("button", { name: "Сохранить" }));
+  expect(await screen.findByRole("button", { name: "Связано с приёмами · 1" })).toBeInTheDocument();
+  expect(clientApi.put).toHaveBeenLastCalledWith("/encounter-message-links", {
+    message_ids: [id], encounter_ids: [first],
+  }, expect.any(String));
+  expect(clientApi.patch).not.toHaveBeenCalled();
+  expect(clientApi.post).not.toHaveBeenCalled();
+});
+
+it("prepares an editable complaint in timestamp and UUID order and only creates a draft on confirmation", async () => {
+  const encounter = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01";
+  state.messages = [
+    message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03", body: "  Третье ", patient_uuid: PATIENT, occurred_at: "2026-11-28T09:00:00.000001Z" }),
+    message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02", body: " Второе ", patient_uuid: PATIENT, occurred_at: "2026-11-28T09:00:00Z" }),
+    message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01", body: "Первое ", patient_uuid: PATIENT, occurred_at: "2026-11-28T09:00:00Z" }),
+    message({ body: "  ", patient_uuid: HISTORICAL, occurred_at: "2026-11-28T10:00:00Z" }),
+  ];
+  clientApi.post.mockResolvedValue({ uuid: encounter, patient_uuid: PATIENT });
+  await openChat();
+  const checks = await screen.findAllByRole("checkbox", { name: "Выбрать сообщение" });
+  fireEvent.click(checks[3]);
+  const toolbar = within(screen.getByRole("group", { name: "Выбранные сообщения" }));
+  const draftAction = toolbar.getByRole("button", { name: "Подготовить жалобу" });
+  expect(draftAction).toBeDisabled();
+  expect(toolbar.getByText("В выбранных сообщениях нет текста")).toBeInTheDocument();
+  for (const check of checks.slice(0, 3).reverse()) fireEvent.click(check);
+  expect(toolbar.getByRole("button", { name: "Связать с приёмом" })).toBeDisabled();
+  fireEvent.click(draftAction);
+  let dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByLabelText("Жалоба")).toHaveValue("Первое\n\nВторое\n\nТретье");
+  fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
+  expect(clientApi.post).not.toHaveBeenCalled();
+
+  fireEvent.click(draftAction);
+  dialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("Жалоба"), { target: { value: "Уточнённая жалоба" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Создать черновик" }));
+  await waitFor(() => expect(navigation.push).toHaveBeenCalledWith(`/encounter?patientId=${PATIENT}&encounterId=${encounter}`));
+  expect(clientApi.post).toHaveBeenCalledExactlyOnceWith(`/patients/${PATIENT}/encounters`, {
+    specialty: "general", type: "appointment", status: "draft", chief_complaint: "Уточнённая жалоба",
+  }, expect.any(String));
+  expect(clientApi.put).not.toHaveBeenCalled();
+});
+
+it("saves the eligible selection for its tagged patient and shows both gallery links", async () => {
+  const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+  state.patients = [{ uuid: PATIENT, name: "Рекс" }];
+  state.messages = [
+    message({ uuid: first, body: "Фото", gallery_eligible: true, patient_uuid: PATIENT, patient_current: true }),
+    message({ uuid: second, body: "PDF", gallery_eligible: true, patient_uuid: PATIENT, patient_current: true }),
+    message({ body: "Несовместимое вложение", gallery_eligible: false }),
+  ];
+  clientApi.post.mockImplementation(async (path: string) => {
+    expect(path).toBe(`/patients/${PATIENT}/attachments/from-messages`);
+    const rows = [first, second].map((id) => ({
+      uuid: id, patient_uuid: PATIENT, message_source: { message_uuid: id },
+    }));
+    state.messages = state.messages.map((item) => item.gallery_eligible
+      ? { ...item, gallery_source: { patient_uuid: PATIENT, attachment_uuid: item.uuid } }
+      : item);
+    return rows;
+  });
+  await openChat();
+  const [photo, document, ineligible] = await screen.findAllByRole("checkbox", { name: "Выбрать сообщение" });
+  fireEvent.click(ineligible);
+  fireEvent.click(photo);
+  const selection = screen.getByRole("group", { name: "Выбранные сообщения" });
+  expect(within(selection).getByRole("button", { name: "Добавить в галерею" })).toBeDisabled();
+  fireEvent.click(ineligible);
+  fireEvent.click(document);
+  fireEvent.click(within(selection).getByRole("button", { name: "Добавить в галерею" }));
+  const dialog = await screen.findByRole("dialog", { name: "Добавить в галерею" });
+  await waitFor(() => expect(within(dialog).getByLabelText("Пациент")).toHaveValue(PATIENT));
+  fireEvent.change(within(dialog).getByLabelText("Клиническая подпись"), { target: { value: "Осмотр" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(clientApi.post).toHaveBeenCalledWith(
+    `/patients/${PATIENT}/attachments/from-messages`,
+    { message_ids: [first, second], caption: "Осмотр", body_region: null, encounter_uuid: null },
+    expect.any(String),
+  ));
+  const links = await screen.findAllByRole("link", { name: "В галерее" });
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    `/patients/${PATIENT}?tab=gallery&attachment=${first}`,
+    `/patients/${PATIENT}?tab=gallery&attachment=${second}`,
+  ]);
+});
+
+it("scrolls to an older source message and shows its gallery link to a viewer", async () => {
+  const target = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  auth.role = "viewer";
+  navigation.params = new URLSearchParams({ contact: CONTACT, message: target });
+  state.messages = [message({ body: "Новое сообщение" })];
+  state.hasEarlier = true;
+  binaryApi.apiRequest.mockResolvedValue([
+    message({ uuid: target, body: "Исходное сообщение", gallery_eligible: true,
+      gallery_source: { patient_uuid: PATIENT, attachment_uuid: target } }),
+    ...state.messages,
+  ]);
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  try {
+    renderChat();
+    expect(await screen.findByText("Исходное сообщение")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "В галерее" })).toHaveAttribute(
+      "href", `/patients/${PATIENT}?tab=gallery&attachment=${target}`,
+    );
+    expect(scroll.mock.contexts).toContain(document.querySelector(`[data-message-id="${target}"]`));
+    expect(screen.queryByRole("button", { name: "Добавить в галерею" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Выбрать сообщение" })).toBeNull();
+  } finally {
+    scroll.mockRestore();
+  }
 });
 
 it("renders direction, line breaks, edits, owner history, and delivery without the raw error", async () => {
@@ -569,6 +723,132 @@ it("keeps the draft, refuses a second or invalid file, and reuses the idempotenc
   expect(screen.queryByText("skin.png")).not.toBeInTheDocument();
 });
 
+it("sends each prepared gallery file on confirmation, with the draft text only on the first", async () => {
+  await openChat();
+  const photo = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const pdf = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+  setInboxDraft(CONTACT, {
+    text: "",
+    file: null,
+    preparedFiles: [
+      { name: "Осмотр", contentType: "image/jpeg", source: "gallery", id: photo },
+      { name: "document.pdf", contentType: "application/pdf", source: "gallery", id: pdf },
+    ],
+  });
+  const reply = await screen.findByLabelText("Ответ в Telegram");
+  expect(await screen.findByText("Осмотр")).toBeInTheDocument();
+  expect(screen.getByText("document.pdf")).toBeInTheDocument();
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+  fireEvent.change(reply, { target: { value: "Только этот текст" } });
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+
+  binaryApi.apiUpload
+    .mockResolvedValueOnce({ uuid: "sent-1" })
+    .mockRejectedValueOnce(new ApiError("Файл больше 20 МБ", 413));
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2));
+  const first = binaryApi.apiUpload.mock.calls[0];
+  const second = binaryApi.apiUpload.mock.calls[1];
+  expect([...(first?.[1] as FormData).entries()]).toEqual([
+    ["text", "Только этот текст"],
+    ["gallery_attachment_id", photo],
+  ]);
+  expect([...(second?.[1] as FormData).entries()]).toEqual([["gallery_attachment_id", pdf]]);
+  expect((first?.[1] as FormData).get("file")).toBeNull();
+  const firstKey = (first?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  const secondKey = (second?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+  expect(firstKey).not.toBe(secondKey);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Файл больше 20 МБ");
+  expect(reply).toHaveValue("Только этот текст");
+  expect(screen.getByText("Осмотр")).toBeInTheDocument();
+
+  fireEvent.change(reply, { target: { value: "Другой текст" } });
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent-2" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(3));
+  const retried = binaryApi.apiUpload.mock.calls[2];
+  expect([...(retried?.[1] as FormData).entries()]).toEqual([["gallery_attachment_id", pdf]]);
+  expect((retried?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(secondKey);
+  expect(binaryApi.apiUpload.mock.calls.filter((call) => (call[1] as FormData).get("gallery_attachment_id") === photo)).toHaveLength(1);
+  expect((binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(firstKey);
+  await waitFor(() => expect(reply).toHaveValue(""));
+  expect(screen.queryByText("Осмотр")).not.toBeInTheDocument();
+});
+
+it("does not queue a sent gallery file again after the rejected file is removed", async () => {
+  await openChat();
+  const photo = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const pdf = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+  setInboxDraft(CONTACT, {
+    text: "Только этот текст",
+    file: null,
+    preparedFiles: [
+      { name: "Осмотр", contentType: "image/jpeg", source: "gallery", id: photo },
+      { name: "document.pdf", contentType: "application/pdf", source: "gallery", id: pdf },
+    ],
+  });
+  binaryApi.apiUpload
+    .mockResolvedValueOnce({ uuid: "sent-1" })
+    .mockRejectedValueOnce(new ApiError("Файл больше 20 МБ", 413));
+  fireEvent.click(await screen.findByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2));
+  const queuedKey = (binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+
+  fireEvent.click(screen.getByRole("button", { name: "Убрать document.pdf" }));
+  expect(screen.queryByText("document.pdf")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(screen.queryByText("Осмотр")).not.toBeInTheDocument());
+  expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2);
+  expect((binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(queuedKey);
+  expect(screen.getByLabelText("Ответ в Telegram")).toHaveValue("");
+});
+
+it("confirms the prepared visit summary and its gallery selection in one request", async () => {
+  await openChat();
+  const artifact = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  setInboxDraft(CONTACT, {
+    text: "Черновик",
+    file: null,
+    preparedFiles: [
+      { name: "visit-summary.pdf", contentType: "application/pdf", source: "visit-summary", id: artifact },
+      { name: "attachment-1.jpg", contentType: "image/jpeg", source: "gallery", id: "photo" },
+    ],
+  });
+  expect(await screen.findByText("visit-summary.pdf")).toBeInTheDocument();
+  expect(screen.getByText("attachment-1.jpg")).toBeInTheDocument();
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(screen.queryByText("visit-summary.pdf")).not.toBeInTheDocument());
+  expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1);
+  expect([...(binaryApi.apiUpload.mock.calls[0]?.[1] as FormData).entries()]).toEqual([
+    ["text", "Черновик"], ["visit_summary_artifact_id", artifact],
+  ]);
+});
+
+it("removes one prepared gallery file before send", async () => {
+  await openChat();
+  setInboxDraft(CONTACT, {
+    text: "Черновик",
+    file: null,
+    preparedFiles: [
+      { name: "Осмотр", contentType: "image/jpeg", source: "gallery", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01" },
+      { name: "Заключение", contentType: "application/pdf", source: "gallery", id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02" },
+    ],
+  });
+  expect(await screen.findByText("Заключение")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Убрать Заключение" }));
+  expect(screen.queryByText("Заключение")).not.toBeInTheDocument();
+  expect(screen.getByText("Осмотр")).toBeInTheDocument();
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1));
+  expect([...(binaryApi.apiUpload.mock.calls[0]?.[1] as FormData).entries()]).toEqual([
+    ["text", "Черновик"],
+    ["gallery_attachment_id", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01"],
+  ]);
+});
+
 it("uses a new idempotency key after a server response or a draft edit", async () => {
   await openChat();
   const reply = await screen.findByLabelText("Ответ в Telegram");
@@ -671,9 +951,14 @@ it("lets a viewer read a tag without sending, attaching, tagging, or retrying", 
     delivery_status: "failed",
     patient_uuid: HISTORICAL,
     patient_current: false,
+    linked_encounter_count: 2,
   })];
   await openChat();
   expect(await screen.findByText("историческая метка")).toBeInTheDocument();
+  expect(screen.getByText("Связано с приёмами · 2")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Связано с приёмами · 2" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Связать с приёмом" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Подготовить жалобу" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "историческая метка" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Метка пациента" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();

@@ -1,9 +1,11 @@
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 
 class Species(StrEnum):
@@ -36,30 +38,27 @@ def _string_list(value: object) -> list[str]:
     return []
 
 
-class ClientCreate(BaseModel):
+ClientName = Annotated[str, Field(min_length=1, max_length=255)]
+
+
+class ClientContactFields(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    name: str = Field(min_length=1)
-    email: str | None = None
-    phone: str | None = None
+    email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
 
-    @field_validator("email", "phone", mode="before")
+    @field_validator("email", "phone")
     @classmethod
     def empty_contact_to_none(cls, value: str | None) -> str | None:
-        return _blank_to_none(value)
+        return value or None
 
 
-class ClientUpdate(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True)
+class ClientCreate(ClientContactFields):
+    name: ClientName
 
-    name: str | None = Field(default=None, min_length=1)
-    email: str | None = None
-    phone: str | None = None
 
-    @field_validator("email", "phone", mode="before")
-    @classmethod
-    def empty_contact_to_none(cls, value: str | None) -> str | None:
-        return _blank_to_none(value)
+class ClientUpdate(ClientContactFields):
+    name: ClientName | MISSING = MISSING
 
 
 class ClientRead(BaseModel):

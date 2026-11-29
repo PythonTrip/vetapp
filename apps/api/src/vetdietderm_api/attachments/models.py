@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, Uuid, false
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from vetdietderm_api.clock import utc_now
@@ -42,3 +42,20 @@ class Attachment(TenantOwned, Base):
 
     patient: Mapped[Patient] = relationship()
     encounter: Mapped[Encounter | None] = relationship()
+    message_source: Mapped["GalleryMessageSource | None"] = relationship(viewonly=True, lazy="selectin")
+
+
+class GalleryMessageSource(Base):
+    __tablename__ = "gallery_message_sources"
+    __table_args__ = (
+        UniqueConstraint("message_uuid", "patient_uuid", name="uq_gallery_message_source_patient"),
+    )
+
+    uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID]
+    attachment_uuid: Mapped[UUID] = mapped_column(ForeignKey("attachments.uuid", ondelete="CASCADE"), unique=True)
+    # Keep the original identifiers with the gallery row, even if the conversation is removed.
+    message_uuid: Mapped[UUID]
+    patient_uuid: Mapped[UUID]
+    sender_contact_uuid: Mapped[UUID]
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

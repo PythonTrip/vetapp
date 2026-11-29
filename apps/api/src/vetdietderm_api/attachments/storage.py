@@ -1,4 +1,5 @@
 from pathlib import Path
+from shutil import copyfileobj
 
 from loguru import logger
 
@@ -62,6 +63,26 @@ def resolve_file(storage_key: str) -> Path:
     if not path.is_relative_to(root) or not path.is_file():
         raise FileNotFoundError(storage_key)
     return path
+
+
+def link_stored_file(source_key: str) -> str:
+    source = resolve_file(source_key)
+    key = f"{uuid6()}{source.suffix}"
+    destination = attachment_root() / key
+    try:
+        destination.hardlink_to(source)
+    except FileExistsError:
+        raise
+    except OSError:
+        with source.open("rb") as original:
+            output = destination.open("xb")
+            try:
+                with output:
+                    copyfileobj(original, output)
+            except OSError:
+                destination.unlink(missing_ok=True)
+                raise
+    return key
 
 
 def delete_file(storage_key: str) -> None:

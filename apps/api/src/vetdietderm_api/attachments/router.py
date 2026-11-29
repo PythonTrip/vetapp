@@ -1,13 +1,19 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from loguru import logger
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.attachments import repository
-from vetdietderm_api.attachments.schemas import AttachmentKind, AttachmentRead, AttachmentUpdate
+from vetdietderm_api.attachments.schemas import (
+    AttachmentKind,
+    AttachmentRead,
+    AttachmentsFromMessages,
+    AttachmentUpdate,
+    BodyRegion,
+)
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.db import get_session
 
@@ -24,6 +30,16 @@ def list_patient_attachments(patient_id: UUID, session: SessionDep) -> list[Atta
     return [AttachmentRead.model_validate(row) for row in repository.list_attachments(session, patient_id)]
 
 
+@patient_attachments.post("/patients/{patient_id}/attachments/from-messages")
+def save_patient_attachments_from_messages(
+    patient_id: UUID, data: AttachmentsFromMessages, request: Request, session: SessionDep,
+) -> list[AttachmentRead]:
+    return [
+        AttachmentRead.model_validate(row)
+        for row in repository.save_message_attachments(session, UUID(str(request.state.tenant_id)), patient_id, data)
+    ]
+
+
 @patient_attachments.post(
     "/patients/{patient_id}/attachments",
     response_model=AttachmentRead,
@@ -36,7 +52,7 @@ def upload_patient_attachment(
     file: Annotated[UploadFile, File()],
     kind: Annotated[AttachmentKind, Form()] = AttachmentKind.lesion_photo,
     caption: Annotated[str | None, Form()] = None,
-    body_region: Annotated[str | None, Form()] = None,
+    body_region: Annotated[BodyRegion | None, Form()] = None,
     vas_score: Annotated[int | None, Form()] = None,
     encounter_uuid: Annotated[UUID | None, Form()] = None,
 ) -> AttachmentRead:

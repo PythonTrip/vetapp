@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Ellipsis, Link2, PawPrint, Pencil, Plus } from "lucide-react";
+import { ChevronDown, Ellipsis, Link2, PawPrint, Pencil } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type ContactLinkEvent, type ContactRecord } from "@/features/inbox/api";
 import { BotStatus, useInboxBot } from "@/features/inbox/components/bot-status";
@@ -387,7 +387,7 @@ function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canW
       {patients.length > 0 ? (
         <ul className="space-y-1.5">
           {patients.map((patient) => (
-            <li key={patient.uuid} className="flex items-center justify-between gap-2 rounded-xl bg-muted/60 p-2.5">
+            <li key={patient.uuid} className="flex flex-col items-start gap-2 rounded-xl bg-muted/60 p-2.5">
               <Link
                 href={`/patients/${patient.uuid}`}
                 className="flex min-h-8 min-w-0 items-center gap-2 rounded-sm text-sm font-medium text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -396,11 +396,18 @@ function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canW
                 <span className="min-w-0 wrap-anywhere">{patient.name}</span>
               </Link>
               {canWrite ? (
-                <Button asChild variant="secondary" size="sm" className="shrink-0">
-                  <Link href={`/schedule?patient=${patient.uuid}`} aria-label={`Запись для пациента ${patient.name}`}>
-                    <Plus aria-hidden="true" />Запись
-                  </Link>
-                </Button>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button asChild variant="secondary" size="sm">
+                    <Link href={`/encounter?patientId=${patient.uuid}`} aria-label={`Создать приём для пациента ${patient.name}`}>
+                      Создать приём
+                    </Link>
+                  </Button>
+                  <Button asChild variant="secondary" size="sm">
+                    <Link href={`/schedule?patient=${patient.uuid}`} aria-label={`Запланировать визит для пациента ${patient.name}`}>
+                      Запланировать визит
+                    </Link>
+                  </Button>
+                </div>
               ) : null}
             </li>
           ))}

@@ -5,17 +5,26 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from loguru import logger
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, with_expression
+from sqlalchemy.orm import Session, selectinload, with_expression
 
 from vetdietderm_api.attachments import storage
+from vetdietderm_api.attachments.models import Attachment
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
+from vetdietderm_api.encounters import visit_summary
+from vetdietderm_api.encounters.models import Encounter, VisitSummaryArtifact
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
 from vetdietderm_api.messaging.attachment_kind import AttachmentKind
-from vetdietderm_api.messaging.content import store_message_file, validate_staff_composition
+from vetdietderm_api.messaging.content import (
+    MessageFile,
+    compose_staff_message,
+    message_file_from_storage,
+    store_message_file,
+    validate_staff_composition,
+)
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ClinicReplyTemplate, ConversationMessage
 from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_conversation_count, unread_message_exists
-from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages
+from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages, require_contact_patient
 from vetdietderm_api.messaging.schemas import (
     ContactClientUpdate,
     ContactLinkEventRead,
@@ -27,6 +36,8 @@ from vetdietderm_api.messaging.schemas import (
     InboxConversationRead,
     InboxUnreadCount,
     MessagePatientUpdate,
+    MessagingRecipient,
+    MessagingRecipientsRead,
     PatientConversationLink,
     ReplyTemplateCreate,
     ReplyTemplatePatch,
@@ -172,7 +183,10 @@ def messages_with_patient(clinic_id: UUID):
             & (Patient.client_uuid == ClinicContact.client_uuid)
             & (Patient.tenant_id == ClinicContact.clinic_id),
         )
-        .options(with_expression(ConversationMessage.patient_current, Patient.uuid.is_not(None)))
+        .options(
+            with_expression(ConversationMessage.patient_current, Patient.uuid.is_not(None)),
+            selectinload(ConversationMessage.gallery_sources),
+        )
     )
 
 
@@ -225,6 +239,64 @@ def get_contact_messages(contact_id: UUID, request: Request, db: DatabaseSession
     return [ConversationMessageRead.model_validate(message) for message in messages]
 
 
+def _connected_bot_id(bot: ClinicBot | None) -> int | None:
+    if bot is None or bot.bot_id is None or bot.status != ClinicBotStatus.connected:
+        return None
+    return bot.bot_id
+
+
+def _heard_current_bot(clinic_id: UUID, conversation_uuid, bot_id: int):
+    return select(ConversationMessage.uuid).where(
+        ConversationMessage.clinic_id == clinic_id,
+        ConversationMessage.conversation_uuid == conversation_uuid,
+        ConversationMessage.direction == "inbound",
+        ConversationMessage.origin == "telegram",
+        ConversationMessage.bot_id == bot_id,
+    ).exists()
+
+
+def _visit_summary_for_send(
+    db: Session, clinic_id: UUID, contact: ClinicContact, artifact_id: UUID,
+) -> tuple[VisitSummaryArtifact, Encounter]:
+    artifact = visit_summary.get_artifact(db, clinic_id, artifact_id, lock=True)
+    if artifact is None:
+        raise HTTPException(404, "Предпросмотр не найден")
+    encounter = db.scalar(select(Encounter).join(Patient, Patient.uuid == Encounter.patient_uuid).where(
+        Encounter.uuid == artifact.encounter_uuid,
+        Encounter.tenant_id == clinic_id,
+        Patient.tenant_id == clinic_id,
+        Patient.client_uuid == contact.client_uuid,
+    ).with_for_update(read=True, of=(Encounter, Patient)))
+    if encounter is None:
+        raise HTTPException(404, "Предпросмотр не найден")
+    if artifact.sent_message_uuid is not None:
+        raise HTTPException(409, "Этот итог приёма уже отправлен")
+    return artifact, encounter
+
+
+def _gallery_for_send(
+    db: Session, clinic_id: UUID, contact: ClinicContact, attachment_id: UUID,
+) -> Attachment:
+    gallery = db.scalar(select(Attachment).join(Patient, Patient.uuid == Attachment.patient_uuid).where(
+        Attachment.uuid == attachment_id,
+        Attachment.tenant_id == clinic_id,
+        Patient.tenant_id == clinic_id,
+        Patient.client_uuid == contact.client_uuid,
+    ).with_for_update(read=True, of=(Attachment, Patient)))
+    if gallery is None:
+        raise HTTPException(404, "Файл не найден")
+    return gallery
+
+
+def _visit_summary_file(storage_key: str, name: str) -> MessageFile:
+    try:
+        return message_file_from_storage(storage_key, file_name=name)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        raise HTTPException(409, visit_summary.PREVIEW_REQUIRED) from None
+
+
 @contacts.post(
     "/{contact_id}/messages", status_code=201,
     responses={200: {"model": ConversationMessageRead, "description": "Existing message for this idempotency key"}},
@@ -237,6 +309,8 @@ def send_contact_message(
     idempotency_key: Annotated[str, Header(min_length=1, max_length=200)],
     text: Annotated[str | None, Form()] = None,
     file: Annotated[list[UploadFile] | None, File(max_length=1)] = None,
+    gallery_attachment_id: Annotated[UUID | None, Form()] = None,
+    visit_summary_artifact_id: Annotated[UUID | None, Form()] = None,
 ) -> ConversationMessageRead:
     clinic_id = UUID(str(request.state.tenant_id))
     user = request.state.user
@@ -255,50 +329,75 @@ def send_contact_message(
         response.status_code = 200
         return ConversationMessageRead.model_validate(existing)
 
-    body, attachment = validate_staff_composition(text, file[0] if file else None)
-    bot = db.get(ClinicBot, clinic_id, with_for_update={"read": True})
-    if bot is None or bot.bot_id is None or bot.status != ClinicBotStatus.connected:
+    upload = file[0] if file else None
+    if visit_summary_artifact_id is not None and (upload is not None or gallery_attachment_id is not None):
+        raise HTTPException(422, "Итог приёма уже содержит выбранные вложения")
+    if upload is not None and gallery_attachment_id is not None:
+        raise HTTPException(422, "Нельзя одновременно передать файл и вложение галереи")
+    artifact = None
+    summary_attachments = []
+    if visit_summary_artifact_id is not None:
+        artifact, encounter = _visit_summary_for_send(db, clinic_id, contact, visit_summary_artifact_id)
+        summary_attachments = visit_summary.selected_attachments(
+            db, encounter, [UUID(value) for value in artifact.attachment_uuids],
+        )
+        body, attachment = compose_staff_message(
+            text, _visit_summary_file(artifact.storage_key, visit_summary.PDF_NAME),
+        )
+    elif gallery_attachment_id is not None:
+        gallery = _gallery_for_send(db, clinic_id, contact, gallery_attachment_id)
+        body, attachment = compose_staff_message(text, message_file_from_storage(gallery.storage_key))
+    else:
+        body, attachment = validate_staff_composition(text, upload)
+    bot_id = _connected_bot_id(db.get(ClinicBot, clinic_id, with_for_update={"read": True}))
+    if bot_id is None:
         raise HTTPException(422, "Подключите бота клиники")
-    has_inbound = select(ConversationMessage.uuid).where(
-        ConversationMessage.clinic_id == clinic_id,
-        ConversationMessage.conversation_uuid == conversation_uuid,
-        ConversationMessage.direction == "inbound",
-        ConversationMessage.origin == "telegram",
-        ConversationMessage.bot_id == bot.bot_id,
-    ).exists()
-    if not db.scalar(select(has_inbound)):
+    if not db.scalar(select(_heard_current_bot(clinic_id, conversation_uuid, bot_id))):
         raise HTTPException(422, "Контакт ещё не писал текущему боту клиники")
 
     display_name = user.get("display_name")
-    message = ConversationMessage(
-        clinic_id=clinic_id,
-        conversation_uuid=conversation_uuid,
-        direction="outbound",
-        origin="telegram",
-        channel="telegram",
-        occurred_at=utc_now(),
-        telegram_chat_id=contact.telegram_chat_id,
-        body=body,
-        author_user_id=user_id,
-        author_label=display_name if isinstance(display_name, str) and display_name else user["email"],
-        patient_current=False,
-        delivery_status="queued",
-        idempotency_key=idempotency_key,
-        target_bot_id=bot.bot_id,
-    )
-    storage_key = None
+    storage_keys = []
+
+    def queue_message(
+        message_body: str | None, message_file: MessageFile | None, key: str | None,
+    ) -> ConversationMessage:
+        message = ConversationMessage(
+            clinic_id=clinic_id,
+            conversation_uuid=conversation_uuid,
+            direction="outbound",
+            origin="telegram",
+            channel="telegram",
+            occurred_at=utc_now(),
+            telegram_chat_id=contact.telegram_chat_id,
+            body=message_body,
+            author_user_id=user_id,
+            author_label=display_name if isinstance(display_name, str) and display_name else user["email"],
+            patient_current=False,
+            delivery_status="queued",
+            idempotency_key=key,
+            target_bot_id=bot_id,
+        )
+        if message_file is not None:
+            storage_keys.append(store_message_file(message, message_file))
+        db.add(message)
+        return message
+
     committing_message_id = None
     try:
-        if attachment is not None:
-            storage_key = store_message_file(message, attachment)
-        db.add(message)
+        message = queue_message(body, attachment, idempotency_key)
+        last_message = message
+        for index, item in enumerate(summary_attachments, start=1):
+            message_file = _visit_summary_file(item.storage_key, visit_summary.attachment_name(index, item.storage_key))
+            last_message = queue_message(None, message_file, None)
         db.flush()
-        advance_read_cursor(db, clinic_id, user_id, conversation_uuid, message)
+        if artifact is not None:
+            artifact.sent_message_uuid = message.uuid
+        advance_read_cursor(db, clinic_id, user_id, conversation_uuid, last_message)
         result = ConversationMessageRead.model_validate(message)
         committing_message_id = result.uuid
         db.commit()
     except Exception:
-        if storage_key is not None:
+        if storage_keys:
             try:
                 persisted_key = None
                 if committing_message_id is not None:
@@ -311,10 +410,12 @@ def send_contact_message(
                         ConversationMessage.uuid == committing_message_id,
                         ConversationMessage.clinic_id == clinic_id,
                     ))
-                if persisted_key != storage_key:
-                    storage.delete_file(storage_key)
+                # If the first file was committed, the entire batch was committed.
+                if persisted_key != storage_keys[0]:
+                    for storage_key in storage_keys:
+                        storage.delete_file(storage_key)
             except (SQLAlchemyError, OSError) as exc:
-                logger.warning("Outbound attachment cleanup failed for {} ({})", storage_key, type(exc).__name__)
+                logger.warning("Outbound attachment cleanup failed for contact {} ({})", contact_id, type(exc).__name__)
         raise
     return result
 
@@ -355,24 +456,19 @@ def update_message_patient(
     if contact is None:
         raise HTTPException(404, "Запись не найдена")
     if body.patient_uuid is not None:
-        if contact.client_uuid is None or db.scalar(
-            select(Patient.uuid)
-            .where(
-                Patient.uuid == body.patient_uuid,
-                Patient.client_uuid == contact.client_uuid,
-                Patient.tenant_id == clinic_id,
-            )
-            .with_for_update(read=True)
-        ) is None:
-            raise HTTPException(422, "Пациент не относится к текущему клиенту контакта")
-    message = db.scalars(
-        update(ConversationMessage)
+        require_contact_patient(db, clinic_id, contact.client_uuid, body.patient_uuid)
+    message = db.scalar(
+        select(ConversationMessage)
         .where(ConversationMessage.uuid == message_id, ConversationMessage.clinic_id == clinic_id)
-        .values(patient_uuid=body.patient_uuid)
-        .returning(ConversationMessage)
-    ).one_or_none()
+        .with_for_update(of=ConversationMessage)
+    )
     if message is None:
         raise HTTPException(404, "Запись не найдена")
+    # Read the count after locking in case a concurrent transaction just linked the message.
+    db.refresh(message, ["linked_encounter_count"])
+    if message.patient_uuid != body.patient_uuid and message.linked_encounter_count:
+        raise HTTPException(422, "Сначала удалите связи сообщения с приёмами")
+    message.patient_uuid = body.patient_uuid
     message.patient_current = body.patient_uuid is not None
     db.commit()
     return ConversationMessageRead.model_validate(message)
@@ -664,8 +760,37 @@ def list_patient_conversations(
     ]
 
 
+client_recipients = APIRouter(tags=["clients"])
+
+
+@client_recipients.get("/clients/{client_id}/messaging-recipients")
+def list_messaging_recipients(
+    client_id: UUID, request: Request, db: DatabaseSession,
+) -> MessagingRecipientsRead:
+    clinic_id = UUID(str(request.state.tenant_id))
+    client = db.scalar(select(Client.uuid).where(Client.uuid == client_id, Client.tenant_id == clinic_id))
+    if client is None:
+        raise HTTPException(404, "Запись не найдена")
+    bot_id = _connected_bot_id(db.get(ClinicBot, clinic_id))
+    if bot_id is None:
+        return MessagingRecipientsRead(bot_connected=False, contacts=[])
+    rows = db.execute(
+        clinic_contacts(clinic_id)
+        .where(ClinicContact.client_uuid == client_id, _heard_current_bot(clinic_id, ClinicConversation.uuid, bot_id))
+        .order_by(ClinicContact.local_name, ClinicContact.uuid)
+    )
+    return MessagingRecipientsRead(
+        bot_connected=True,
+        contacts=[
+            MessagingRecipient(contact_uuid=contact.uuid, local_name=contact.local_name)
+            for contact, _conversation_uuid in rows
+        ],
+    )
+
+
 router.include_router(contacts)
 router.include_router(messages)
 router.include_router(inbox)
 router.include_router(reply_templates)
 router.include_router(patient_conversations)
+router.include_router(client_recipients)

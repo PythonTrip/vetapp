@@ -92,6 +92,13 @@ class ContactRead(BaseModel):
     updated_at: datetime
 
 
+class MessageGalleryLink(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    attachment_uuid: UUID
+    patient_uuid: UUID
+
+
 class ConversationMessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -113,6 +120,9 @@ class ConversationMessageRead(BaseModel):
     attachment_kind: AttachmentKind | None
     attachment_file_name: str | None
     has_attachment: bool
+    gallery_eligible: bool = False
+    gallery_source: MessageGalleryLink | None = None
+    linked_encounter_count: int = 0
     author_user_id: UUID | None
     author_label: str | None
     source_chat_message_uuid: UUID | None
@@ -153,3 +163,13 @@ class PatientConversationLink(BaseModel):
     conversation_uuid: UUID
     local_name: str
     has_current_patient_tag: bool
+
+
+class MessagingRecipient(BaseModel):
+    contact_uuid: UUID
+    local_name: str
+
+
+class MessagingRecipientsRead(BaseModel):
+    bot_connected: bool
+    contacts: list[MessagingRecipient]
