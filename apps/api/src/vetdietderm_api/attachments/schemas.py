@@ -33,6 +33,23 @@ class AttachmentUpdate(BaseModel):
         return _blank_to_none(value)
 
 
+class AttachmentsFromMessages(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    message_ids: list[UUID] = Field(min_length=1)
+    caption: str | None = None
+    body_region: str | None = Field(default=None, max_length=128)
+    encounter_uuid: UUID | None = None
+
+
+class GalleryMessageSourceRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    message_uuid: UUID
+    sender_contact_uuid: UUID
+    received_at: datetime
+
+
 class AttachmentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -49,6 +66,7 @@ class AttachmentRead(BaseModel):
     uploaded_by_owner: bool
     created_at: datetime
     updated_at: datetime
+    message_source: GalleryMessageSourceRead | None = None
 
 
 class OwnerFileRead(BaseModel):

@@ -1,18 +1,23 @@
 from uuid import UUID
 
 from fastapi import HTTPException, UploadFile, status
+from loguru import logger
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from vetdietderm_api.attachments.models import Attachment, utc_now
-from vetdietderm_api.attachments.schemas import AttachmentKind, AttachmentUpdate
+from vetdietderm_api.attachments.models import Attachment, GalleryMessageSource, utc_now
+from vetdietderm_api.attachments.schemas import AttachmentKind, AttachmentsFromMessages, AttachmentUpdate
 from vetdietderm_api.attachments.storage import (
     ALLOWED_CONTENT_TYPES,
     MAX_ATTACHMENT_BYTES,
     delete_file,
+    link_stored_file,
     write_bytes,
 )
 from vetdietderm_api.encounters.repository import get_encounter
+from vetdietderm_api.messaging.models import ClinicContact, ConversationMessage
+from vetdietderm_api.messaging.repository import clinic_messages, require_contact_patient
 from vetdietderm_api.owners.models import JoinCode, OwnerAccount
 from vetdietderm_api.owners.repository import registration_for_owner, workspace_filter
 from vetdietderm_api.patients.models import Patient
@@ -42,6 +47,101 @@ def get_attachment(session: Session, attachment_uuid: UUID) -> Attachment:
     if attachment is None:
         raise _not_found("Файл не найден")
     return attachment
+
+
+def save_message_attachments(
+    session: Session, clinic_id: UUID, patient_uuid: UUID, data: AttachmentsFromMessages,
+) -> list[Attachment]:
+    message_ids = list(dict.fromkeys(data.message_ids))
+    selection = clinic_messages(clinic_id).where(ConversationMessage.uuid.in_(message_ids))
+    contact_ids = session.scalars(selection.with_only_columns(ClinicContact.uuid).distinct()).all()
+    if not contact_ids:
+        raise _not_found("Сообщения не найдены")
+    if len(contact_ids) != 1:
+        raise _bad_request("Выберите сообщения из одной переписки")
+
+    # Relinking and tagging take the contact lock first. Edits also lock the message
+    # before replacing its file, so the selected storage key remains valid through commit.
+    contact = session.scalar(select(ClinicContact).where(
+        ClinicContact.uuid == contact_ids[0], ClinicContact.clinic_id == clinic_id,
+    ).with_for_update())
+    if contact is None:
+        raise _not_found("Контакт не найден")
+    messages = session.scalars(
+        selection.where(ClinicContact.uuid == contact.uuid)
+        .order_by(ConversationMessage.uuid).with_for_update(of=ConversationMessage)
+    ).all()
+    if len(messages) != len(message_ids):
+        raise _not_found("Сообщения не найдены")
+    if contact.client_uuid is None:
+        raise _bad_request("Сначала привяжите контакт к клиенту")
+    require_contact_patient(session, clinic_id, contact.client_uuid, patient_uuid)
+    if any(message.patient_uuid not in (None, patient_uuid) for message in messages):
+        raise _bad_request("Выберите сообщения с меткой одного пациента")
+    if data.encounter_uuid is not None:
+        encounter = get_encounter(session, data.encounter_uuid)
+        if encounter.patient_uuid != patient_uuid or encounter.tenant_id != clinic_id:
+            raise _bad_request("Приём принадлежит другому пациенту")
+
+    saved = dict(session.execute(
+        select(GalleryMessageSource.message_uuid, GalleryMessageSource.attachment_uuid)
+        .join(Attachment, Attachment.uuid == GalleryMessageSource.attachment_uuid)
+        .where(
+            GalleryMessageSource.clinic_id == clinic_id,
+            GalleryMessageSource.patient_uuid == patient_uuid,
+            GalleryMessageSource.message_uuid.in_(message_ids),
+        )
+        .with_for_update(read=True, of=Attachment)
+    ).tuples().all())
+    pending = [message for message in messages if message.uuid not in saved]
+    if any(not message.gallery_eligible for message in pending):
+        raise _bad_request("В галерею можно добавить изображения и PDF до 8 МБ")
+    new_keys = []
+    commit_uncertain = False
+    try:
+        for message in pending:
+            try:
+                key = link_stored_file(message.attachment_storage_key)
+            except FileNotFoundError as exc:
+                raise _bad_request("Вложение недоступно") from exc
+            new_keys.append(key)
+            attachment = Attachment(
+                tenant_id=clinic_id, patient_uuid=patient_uuid, encounter_uuid=data.encounter_uuid,
+                kind="lesion_photo" if message.attachment_kind == "image" else "document",
+                caption=data.caption or None, body_region=data.body_region or None,
+                content_type=message.attachment_content_type, byte_size=message.attachment_byte_size,
+                storage_key=key, owner_visible=False, uploaded_by_owner=False,
+            )
+            session.add(attachment)
+            session.flush()
+            session.add(GalleryMessageSource(
+                clinic_id=clinic_id, attachment_uuid=attachment.uuid, message_uuid=message.uuid,
+                patient_uuid=patient_uuid, sender_contact_uuid=contact.uuid, received_at=message.occurred_at,
+            ))
+            saved[message.uuid] = attachment.uuid
+        for message in messages:
+            if message.patient_uuid is None:
+                message.patient_uuid = patient_uuid
+        session.flush()
+        rows = session.scalars(select(Attachment).where(Attachment.uuid.in_(saved.values()))).all()
+        by_id = {row.uuid: row for row in rows}
+        result = [by_id[saved[message_id]] for message_id in message_ids]
+        try:
+            session.commit()
+        except DBAPIError as exc:
+            # A disconnected commit may already have persisted the attachment rows.
+            commit_uncertain = exc.connection_invalidated
+            raise
+    except Exception:
+        session.rollback()
+        if not commit_uncertain:
+            for key in new_keys:
+                try:
+                    delete_file(key)
+                except OSError as exc:
+                    logger.warning("Gallery attachment cleanup failed for {} ({})", key, type(exc).__name__)
+        raise
+    return result
 
 
 def create_attachment(

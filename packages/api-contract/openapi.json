@@ -1220,6 +1220,16 @@
           "kind": {
             "$ref": "#/components/schemas/AttachmentKind"
           },
+          "message_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GalleryMessageSourceRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "owner_visible": {
             "title": "Owner Visible",
             "type": "boolean"
@@ -1345,6 +1355,59 @@
           }
         },
         "title": "AttachmentUpdate",
+        "type": "object"
+      },
+      "AttachmentsFromMessages": {
+        "properties": {
+          "body_region": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body Region"
+          },
+          "caption": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caption"
+          },
+          "encounter_uuid": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Encounter Uuid"
+          },
+          "message_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Message Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "message_ids"
+        ],
+        "title": "AttachmentsFromMessages",
         "type": "object"
       },
       "Body_send_contact_message_contacts__contact_id__messages_post": {
@@ -2488,6 +2551,21 @@
               }
             ],
             "title": "Edited At"
+          },
+          "gallery_eligible": {
+            "default": false,
+            "title": "Gallery Eligible",
+            "type": "boolean"
+          },
+          "gallery_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageGalleryLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "has_attachment": {
             "title": "Has Attachment",
@@ -4835,6 +4913,32 @@
         "title": "FormulaSuggestionOption",
         "type": "object"
       },
+      "GalleryMessageSourceRead": {
+        "properties": {
+          "message_uuid": {
+            "format": "uuid",
+            "title": "Message Uuid",
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "sender_contact_uuid": {
+            "format": "uuid",
+            "title": "Sender Contact Uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_uuid",
+          "sender_contact_uuid",
+          "received_at"
+        ],
+        "title": "GalleryMessageSourceRead",
+        "type": "object"
+      },
       "GuidelineContextOptionsRead": {
         "properties": {
           "edition_code": {
@@ -5008,6 +5112,26 @@
           "count"
         ],
         "title": "InboxUnreadCount",
+        "type": "object"
+      },
+      "MessageGalleryLink": {
+        "properties": {
+          "attachment_uuid": {
+            "format": "uuid",
+            "title": "Attachment Uuid",
+            "type": "string"
+          },
+          "patient_uuid": {
+            "format": "uuid",
+            "title": "Patient Uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_uuid",
+          "patient_uuid"
+        ],
+        "title": "MessageGalleryLink",
         "type": "object"
       },
       "MessagePatientUpdate": {
@@ -11583,6 +11707,63 @@
           }
         },
         "summary": "Upload Patient Attachment",
+        "tags": [
+          "attachments"
+        ]
+      }
+    },
+    "/patients/{patient_id}/attachments/from-messages": {
+      "post": {
+        "operationId": "save_patient_attachments_from_messages_patients__patient_id__attachments_from_messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Patient Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentsFromMessages"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AttachmentRead"
+                  },
+                  "title": "Response Save Patient Attachments From Messages Patients  Patient Id  Attachments From Messages Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Patient Attachments From Messages",
         "tags": [
           "attachments"
         ]
@@ -27900,6 +28081,207 @@
           }
         ],
         "summary": "Upload Patient Attachment",
+        "tags": [
+          "v1 staff",
+          "attachments"
+        ]
+      }
+    },
+    "/v1/staff/patients/{patient_id}/attachments/from-messages": {
+      "post": {
+        "operationId": "save_patient_attachments_from_messages_v1_staff_patients__patient_id__attachments_from_messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patient_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Patient Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentsFromMessages"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AttachmentRead"
+                  },
+                  "title": "Response Save Patient Attachments From Messages V1 Staff Patients  Patient Id  Attachments From Messages Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "Save Patient Attachments From Messages",
         "tags": [
           "v1 staff",
           "attachments"

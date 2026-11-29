@@ -963,6 +963,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/patients/{patient_id}/attachments/from-messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Patient Attachments From Messages */
+        post: operations["save_patient_attachments_from_messages_patients__patient_id__attachments_from_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/patients/{patient_id}/conversations": {
         parameters: {
             query?: never;
@@ -2096,6 +2113,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/staff/patients/{patient_id}/attachments/from-messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Save Patient Attachments From Messages */
+        post: operations["save_patient_attachments_from_messages_v1_staff_patients__patient_id__attachments_from_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/staff/patients/{patient_id}/conversations": {
         parameters: {
             query?: never;
@@ -2789,6 +2823,7 @@ export interface components {
             /** Encounter Uuid */
             encounter_uuid: string | null;
             kind: components["schemas"]["AttachmentKind"];
+            message_source?: components["schemas"]["GalleryMessageSourceRead"] | null;
             /** Owner Visible */
             owner_visible: boolean;
             /**
@@ -2810,6 +2845,17 @@ export interface components {
             uuid: string;
             /** Vas Score */
             vas_score: number | null;
+        };
+        /** AttachmentsFromMessages */
+        AttachmentsFromMessages: {
+            /** Body Region */
+            body_region?: string | null;
+            /** Caption */
+            caption?: string | null;
+            /** Encounter Uuid */
+            encounter_uuid?: string | null;
+            /** Message Ids */
+            message_ids: string[];
         };
         /** AttachmentUpdate */
         AttachmentUpdate: {
@@ -3191,6 +3237,12 @@ export interface components {
             direction: "inbound" | "outbound";
             /** Edited At */
             edited_at: string | null;
+            /**
+             * Gallery Eligible
+             * @default false
+             */
+            gallery_eligible?: boolean;
+            gallery_source?: components["schemas"]["MessageGalleryLink"] | null;
             /** Has Attachment */
             has_attachment: boolean;
             /** Next Attempt At */
@@ -3937,6 +3989,24 @@ export interface components {
              */
             result_kind: "point" | "range";
         };
+        /** GalleryMessageSourceRead */
+        GalleryMessageSourceRead: {
+            /**
+             * Message Uuid
+             * Format: uuid
+             */
+            message_uuid: string;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /**
+             * Sender Contact Uuid
+             * Format: uuid
+             */
+            sender_contact_uuid: string;
+        };
         /** GuidelineContextOptionsRead */
         GuidelineContextOptionsRead: {
             /** Edition Code */
@@ -3988,6 +4058,19 @@ export interface components {
         InboxUnreadCount: {
             /** Count */
             count: number;
+        };
+        /** MessageGalleryLink */
+        MessageGalleryLink: {
+            /**
+             * Attachment Uuid
+             * Format: uuid
+             */
+            attachment_uuid: string;
+            /**
+             * Patient Uuid
+             * Format: uuid
+             */
+            patient_uuid: string;
         };
         /** MessagePatientUpdate */
         MessagePatientUpdate: {
@@ -7494,6 +7577,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AttachmentRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_patient_attachments_from_messages_patients__patient_id__attachments_from_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                patient_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachmentsFromMessages"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentRead"][];
                 };
             };
             /** @description Validation Error */
@@ -19706,6 +19824,152 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AttachmentRead"];
+                };
+            };
+            /** @description bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description method not allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description payload too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description bad gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description gateway timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    save_patient_attachments_from_messages_v1_staff_patients__patient_id__attachments_from_messages_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection. */
+                "X-Vetapp-CSRF"?: string | null;
+            };
+            path: {
+                patient_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachmentsFromMessages"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentRead"][];
                 };
             };
             /** @description bad request */

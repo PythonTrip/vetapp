@@ -4,7 +4,7 @@ prd_id: 2026-11-29-clinical-messaging-integration
 cycle_id: 2026-11-29-clinical-messaging-integration
 cycle_slug: clinical-messaging-integration
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Messages to gallery
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 Staff save a compatible inbox attachment, or a selected group of them, into the patient gallery without a second clinical copy of the bytes. The gallery row keeps the source message, sender, and received time, and the message shows that it is already in the gallery.
@@ -63,14 +63,14 @@ None
 - `packages/api-contract/`
 
 ## Implementation Steps
-- [ ] Add `GalleryMessageSource` on `attachments` with the columns and unique constraint in Requirements. Add Alembic revision whose `down_revision` is the single current head (`0056_conversation_file_kinds` unless a later head already exists).
-- [ ] Add `link_stored_file(source_key) -> str` in `attachments/storage.py`. It creates a new key name, hardlinks the source file, and copies the bytes only when the hard link fails.
-- [ ] Add `POST /patients/{patient_id}/attachments/from-messages` with body `message_ids`, optional `caption`, optional `body_region`, and optional `encounter_uuid`. Validate clinic, one contact, client link, patient ownership, encounter ownership, eligibility, and the duplicate key. Set a missing Patient tag inside the same transaction. Return the gallery rows and their source message ids.
-- [ ] Extend `ConversationMessageRead` and `AttachmentRead` with the gallery link fields needed by «В галерее» and «Из сообщения»: gallery attachment id and patient id on the message, and source message id, contact id, and `received_at` on the attachment.
-- [ ] Add `selectedMessageIds` in `chat-panel.tsx`, a checkbox on each `MessageBubble` (`data-message-id` equal to the message uuid), and the selection toolbar action that opens `gallery-save-dialog.tsx`.
-- [ ] Teach `InboxWorkspace` to read the `message` query on `/messages` and scroll the matching `[data-message-id]` into view.
-- [ ] On `DermatologyGallery`, read `attachment` from the page query, show «Из сообщения» with the conversation link, and scroll that card into view.
-- [ ] Run `pnpm api:generate` from the repo root and use the generated types in the inbox and encounter API modules.
+- [x] Add `GalleryMessageSource` on `attachments` with the columns and unique constraint in Requirements. Add Alembic revision whose `down_revision` is the single current head (`0056_conversation_file_kinds` unless a later head already exists).
+- [x] Add `link_stored_file(source_key) -> str` in `attachments/storage.py`. It creates a new key name, hardlinks the source file, and copies the bytes only when the hard link fails.
+- [x] Add `POST /patients/{patient_id}/attachments/from-messages` with body `message_ids`, optional `caption`, optional `body_region`, and optional `encounter_uuid`. Validate clinic, one contact, client link, patient ownership, encounter ownership, eligibility, and the duplicate key. Set a missing Patient tag inside the same transaction. Return the gallery rows and their source message ids.
+- [x] Extend `ConversationMessageRead` and `AttachmentRead` with the gallery link fields needed by «В галерее» and «Из сообщения»: gallery attachment id and patient id on the message, and source message id, contact id, and `received_at` on the attachment.
+- [x] Add `selectedMessageIds` in `chat-panel.tsx`, a checkbox on each `MessageBubble` (`data-message-id` equal to the message uuid), and the selection toolbar action that opens `gallery-save-dialog.tsx`.
+- [x] Teach `InboxWorkspace` to read the `message` query on `/messages` and scroll the matching `[data-message-id]` into view.
+- [x] On `DermatologyGallery`, read `attachment` from the page query, show «Из сообщения» with the conversation link, and scroll that card into view.
+- [x] Run `pnpm api:generate` from the repo root and use the generated types in the inbox and encounter API modules.
 
 ## Verification
 - Save one eligible PDF and one eligible image for a tagged patient, then repeat the same save and confirm a single gallery row per message.

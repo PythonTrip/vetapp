@@ -2,8 +2,10 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false, text
-from sqlalchemy.orm import Mapped, mapped_column, query_expression
+from sqlalchemy.orm import Mapped, foreign, mapped_column, query_expression, relationship
 
+from vetdietderm_api.attachments.models import GalleryMessageSource
+from vetdietderm_api.attachments.storage import ALLOWED_CONTENT_TYPES, MAX_ATTACHMENT_BYTES
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import Base
 from vetdietderm_api.ids import uuid6
@@ -118,6 +120,14 @@ class ConversationMessage(Base):
         ForeignKey("patients.uuid", name="fk_conversation_messages_patient", ondelete="RESTRICT"),
     )
     patient_current: Mapped[bool] = query_expression()
+    gallery_sources: Mapped[list[GalleryMessageSource]] = relationship(
+        primaryjoin=lambda: (
+            (ConversationMessage.uuid == foreign(GalleryMessageSource.message_uuid))
+            & (ConversationMessage.clinic_id == foreign(GalleryMessageSource.clinic_id))
+        ),
+        viewonly=True,
+        order_by=GalleryMessageSource.uuid.desc(),
+    )
     delivery_status: Mapped[str | None] = mapped_column(Text)
     delivery_attempt_count: Mapped[int] = mapped_column(server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -129,6 +139,24 @@ class ConversationMessage(Base):
     @property
     def has_attachment(self) -> bool:
         return self.attachment_storage_key is not None
+
+    @property
+    def gallery_eligible(self) -> bool:
+        return (
+            self.has_attachment
+            and not self.unsupported_attachment
+            and self.attachment_kind in {"image", "pdf"}
+            and self.attachment_content_type in ALLOWED_CONTENT_TYPES
+            and self.attachment_byte_size is not None
+            and 0 < self.attachment_byte_size <= MAX_ATTACHMENT_BYTES
+        )
+
+    @property
+    def gallery_source(self) -> GalleryMessageSource | None:
+        return next(
+            (source for source in self.gallery_sources if source.patient_uuid == self.patient_uuid),
+            self.gallery_sources[0] if self.gallery_sources else None,
+        )
 
 
 class ConversationReadState(Base):

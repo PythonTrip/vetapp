@@ -1,5 +1,6 @@
 "use client";
 
+import { useCallback } from "react";
 import { PatientsWorkspace as PatientWorkspace } from "@/features/patients/components/patients-workspace";
 import type { RenderPatientTab } from "@/features/patients/components/patient-detail";
 import { RegistrationQueue } from "@/features/owner-cabinet/components/registration-queue";
@@ -8,14 +9,20 @@ import { EncounterPanel } from "@/features/encounters/components/encounter-panel
 import { DermatologyGallery } from "@/features/encounters/components/dermatology-gallery";
 import { PatientNutrition } from "@/features/nutrition/components/patient-nutrition";
 
-const renderTab: RenderPatientTab = (tab, patient) => {
-  switch (tab) {
-    case "encounters": return <EncounterPanel patient={patient} />;
-    case "gallery": return <DermatologyGallery patientId={patient.uuid} />;
-    case "nutrition": return <PatientNutrition patient={patient} />;
-  }
-};
-
-export function PatientsWorkspace(props: { initialPatientId?: string; initialTab?: string }) {
+export function PatientsWorkspace({ initialAttachmentId, ...props }: {
+  initialPatientId?: string;
+  initialTab?: string;
+  initialAttachmentId?: string;
+}) {
+  const renderTab = useCallback<RenderPatientTab>((tab, patient) => {
+    switch (tab) {
+      case "encounters": return <EncounterPanel patient={patient} />;
+      case "gallery": return <DermatologyGallery
+        patientId={patient.uuid}
+        targetAttachmentId={patient.uuid === props.initialPatientId ? initialAttachmentId : undefined}
+      />;
+      case "nutrition": return <PatientNutrition patient={patient} />;
+    }
+  }, [initialAttachmentId, props.initialPatientId]);
   return <PatientWorkspace {...props} renderTab={renderTab} queue={<><RegistrationQueue /><VisitRequestQueue /></>} />;
 }

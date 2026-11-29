@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from loguru import logger
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, with_expression
+from sqlalchemy.orm import Session, selectinload, with_expression
 
 from vetdietderm_api.attachments import storage
 from vetdietderm_api.clock import utc_now
@@ -15,7 +15,7 @@ from vetdietderm_api.messaging.attachment_kind import AttachmentKind
 from vetdietderm_api.messaging.content import store_message_file, validate_staff_composition
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ClinicReplyTemplate, ConversationMessage
 from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_conversation_count, unread_message_exists
-from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages
+from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages, require_contact_patient
 from vetdietderm_api.messaging.schemas import (
     ContactClientUpdate,
     ContactLinkEventRead,
@@ -172,7 +172,10 @@ def messages_with_patient(clinic_id: UUID):
             & (Patient.client_uuid == ClinicContact.client_uuid)
             & (Patient.tenant_id == ClinicContact.clinic_id),
         )
-        .options(with_expression(ConversationMessage.patient_current, Patient.uuid.is_not(None)))
+        .options(
+            with_expression(ConversationMessage.patient_current, Patient.uuid.is_not(None)),
+            selectinload(ConversationMessage.gallery_sources),
+        )
     )
 
 
@@ -355,16 +358,7 @@ def update_message_patient(
     if contact is None:
         raise HTTPException(404, "Запись не найдена")
     if body.patient_uuid is not None:
-        if contact.client_uuid is None or db.scalar(
-            select(Patient.uuid)
-            .where(
-                Patient.uuid == body.patient_uuid,
-                Patient.client_uuid == contact.client_uuid,
-                Patient.tenant_id == clinic_id,
-            )
-            .with_for_update(read=True)
-        ) is None:
-            raise HTTPException(422, "Пациент не относится к текущему клиенту контакта")
+        require_contact_patient(db, clinic_id, contact.client_uuid, body.patient_uuid)
     message = db.scalars(
         update(ConversationMessage)
         .where(ConversationMessage.uuid == message_id, ConversationMessage.clinic_id == clinic_id)

@@ -1,7 +1,7 @@
 ---
 project_id: vetdietderm
 title: Vet Space
-updated: 2026-11-28
+updated: 2026-11-29
 source: product-discovery
 ---
 
@@ -16,7 +16,7 @@ Vet Space is a veterinary clinical workbench for specialists who manage patients
 - Private-practice veterinary nutritionists and dermatologists
 - Small specialty clinics and cabinets
 - Assistants and admins who schedule visits and owner communications
-The roadmap is closed through Client Contacts and Messaging Domain (#13). Clinic Inbox is #14. Bot Commands, Templates, and Files is #15. Specialty Depth is #16. The clinic workspace runs on an existing VPS.
+The roadmap is closed through Client Contacts and Messaging Domain (#13). Clinic Inbox is #14. Bot Commands, Templates, and Files is #15. Clinical Messaging Integration is #16. Specialty Depth is #17. The clinic workspace runs on an existing VPS.
 
 ## Business Model
 
@@ -30,7 +30,7 @@ Near-term emphasis remains a trustworthy FEDIAF 2025 dietetics assistant. The Fo
 
 The nutrition workbench lets the clinician start from a real Patient or a manual profile, browse the Food catalog as a nutrient table, and assess a ration against FEDIAF for dogs and cats. Catalog browse is a category tree on the catalog tab and the same table inside the ration add dialog. Energy need and nutrient norms are independent clinical questions, joined only by animal-context compatibility. The clinician works a scenario (animal, energy method, nutrient standard, ration). Disease-specific therapeutic nutrient profiles remain a later specialization.
 
-The Owner Cabinet (owner web host, owner API, owner sessions, Telegram Mini App and Login Widget sign-in) is removed from the active runtime. Its full source is archived on branch `archive/owner-cabinet`. The clinician workspace is the system of record. Clinic bot credentials and the staff-side registrations queue and visit requests remain; the per-animal chat API and its staff surfaces are removed, while `chat_threads`, `chat_messages`, and `owner_uploads` stay; existing owner-side data stays in PostgreSQL untouched, and existing owner sessions are revoked by migration `0041_revoke_owner_sessions`. Clinic bot webhooks now receive and persist private Telegram updates. Cycle #13 turns those stored updates into clinic-scoped contacts and conversations and delivers replies. The staff workspace for that conversation is cycle #14. Cycle #15 adds clinic-configured bot commands, shared reply templates, and a wider set of conversation files.
+The Owner Cabinet (owner web host, owner API, owner sessions, Telegram Mini App and Login Widget sign-in) is removed from the active runtime. Its full source is archived on branch `archive/owner-cabinet`. The clinician workspace is the system of record. Clinic bot credentials and the staff-side registrations queue and visit requests remain; the per-animal chat API and its staff surfaces are removed, while `chat_threads`, `chat_messages`, and `owner_uploads` stay; existing owner-side data stays in PostgreSQL untouched, and existing owner sessions are revoked by migration `0041_revoke_owner_sessions`. Clinic bot webhooks now receive and persist private Telegram updates. Cycle #13 turns those stored updates into clinic-scoped contacts and conversations and delivers replies. The staff workspace for that conversation is cycle #14. Cycle #15 adds clinic-configured bot commands, shared reply templates, and a wider set of conversation files. Cycle #16 bridges those conversations into Patient Gallery and Encounters without replacing the contact-based thread.
 
 ## Current Functionality
 
@@ -95,7 +95,7 @@ Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, 
 | 2 | ❌ Cancelled | Core | FEDIAF Relational Assessment | Trustworthy Postgres-backed ration analysis on the Next/Prisma prototype. Cancelled: the same clinical outcome shipped on the split stack in cycle 3. | Historical PRD cleaned 2026-08-31 |
 | 3 | ✅ Done | Core | Split-Stack Nutrition | Nutritionist uses the rebuilt workbench (Next.js UI + one FastAPI process + existing PostgreSQL): Client/Patient, Food catalog, ration, honest FEDIAF 2025 assessment, reproducible saved plan. The therapeutic-goal gate from this cycle was removed in #4. | [PRD](prd/2026-08-28_split-stack-nutrition_prd.md) |
 | 4 | ✅ Done | Core | Nutrition Workbench Polish | Nutritionist picks a Patient on `/nutrition`, browses Foods as a category-filtered nutrient table, and always gets a FEDIAF comparison after confirm. Confirmed profile and MER formula were strictly paired until #6. | [PRD](prd/2026-08-29_nutrition-workbench-polish_prd.md) |
-| 5 | ✅ Done | Core | Clinical CRM Pivot | Client/Patient/Encounter workspace with schedule, attachments, communications, structured form builder, encounter templates, and accounts with an organization. Signed encounters and encounter-stored calculations remain in Specialty Depth (#16). | — |
+| 5 | ✅ Done | Core | Clinical CRM Pivot | Client/Patient/Encounter workspace with schedule, attachments, communications, structured form builder, encounter templates, and accounts with an organization. Signed encounters and encounter-stored calculations remain in Specialty Depth (#17). | — |
 | 6 | ✅ Done | Core | Nutrition Context Split | Energy formulas and nutrient profiles stay independent. The server resolves both from the animal card. Adult verdicts use imported MER95/110 and MER75/100 profiles. Stale results cannot look valid. | [PRD](prd/2026-08-29_nutrition-context-split_prd.md) |
 | 7 | ✅ Done | Pro | Owner Cabinet | A pet owner registers animals, chats, requests a visit, and downloads files the clinician shares. The later clinic door (#9) replaced doctor-code join and the platform bot. Runtime removed 2026-11-26; source archived on `archive/owner-cabinet`. | [PRD](prd/2026-10-27_owner-cabinet_prd.md) |
 | 8 | ✅ Done | Platform | Pilot Hardening | The running API calculates nutrition only with the in-process FEDIAF provider. Public `/ready` requires the clinical session. The container waits for PostgreSQL before the UI starts. Backup and restore stay later. | [PRD](prd/2026-10-27_pilot-hardening_prd.md) |
@@ -106,7 +106,8 @@ Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, 
 | 13 | ✅ Done | Pro | Client Contacts and Messaging Domain | A person who messages the clinic bot becomes a clinic contact with one conversation. The staff API can link a Client, tag a Patient, and deliver a reply. The phone journal and the per-animal chat leave the product. This cycle has no new messaging screens. | [PRD](prd/2026-11-27_client-contacts-messaging_prd.md) (draft) |
 | 14 | 🚧 In Progress | Pro | Clinic Inbox | Staff read and reply to clinic Telegram conversations in «Сообщения»: a three-panel inbox, per-staff read state, client context, and delivery through the clinic bot. | [PRD](prd/2026-11-28_clinic-inbox_prd.md) (draft) |
 | 15 | 🚧 In Progress | Pro | Bot Commands, Templates, and Files | Each clinic configures `/start`, `/help`, and its own bot commands, staff insert shared reply templates in «Сообщения», and the conversation keeps voice, office documents, video, circles, and stickers. | [PRD](prd/2026-11-28_bot-commands-templates-files_prd.md) (draft) |
-| 16 | ⬜ Planned | Pro | Specialty Depth | Stronger derm/nutrition encounter templates, follow-up CRM, signed encounters, encounter-stored calculations, additional clinical calculators (dose, fluids), and disease-specific therapeutic nutrient profiles if still wanted. No PRD yet. | — |
+| 16 | 🚧 In Progress | Pro | Clinical Messaging Integration | Staff can move clinically relevant owner messages and files between Inbox, Patient Gallery, and Encounters, reply from the encounter context, and send an explicit patient-facing visit summary through the existing composer. | [PRD](prd/2026-11-29_clinical-messaging-integration_prd.md) (draft) |
+| 17 | ⬜ Planned | Pro | Specialty Depth | Stronger derm/nutrition encounter templates, follow-up CRM, signed encounters, encounter-stored calculations, additional clinical calculators (dose, fluids), and disease-specific therapeutic nutrient profiles if still wanted. No PRD yet. | — |
 
 ## Product Architecture
 
@@ -119,7 +120,7 @@ Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, 
 - **Access:** external module-auth (`MODULE_AUTH_URL`) behind a FastAPI BFF. The browser holds an opaque HttpOnly staff cookie; tokens stay in `browser_sessions`. There is no owner authentication: the API has no owner routes, and `vetapp_owner_session` is not accepted. `require_clinical_access` sets `tenant_id` from the doctor's active organization. Organization viewers are read-only except unsaved assessments. Food catalog writes require global `super_admin`.
 - **Core entities:** Client, Patient, Encounter, EncounterTemplate, ClinicalCatalogItem, Appointment, Attachment, Food, Nutrient, Diet Plan, Owner account, Clinic link, Clinic bot, Visit request, Visit questionnaire, Clinic contact, Conversation. FEDIAF edition identity is provider-owned. `guideline_standards` / `guideline_editions` remain in `public` as leftover metadata. Retained `chat_threads` are archive, not the live inbox.
 - **Nutrition analysis model:** Animal Context lets the server independently resolve an Energy Formula and a Nutrient Profile. Compatibility is species + physiological context + required fields. Adult verdicts use imported MER95/110 and MER75/100 concentration profiles. Growth and reproduction keep their published life-stage profiles. Table VII-11 stays reference data and is not auto-selected for adults.
-- **Later:** Clinic Inbox workspace (#14, in progress); signed encounters and specialty calculators (#16); S3. The manual post-visit charge is not a payment provider. Staff accounts live in module-auth. Client stays the owner and Patient stays the animal.
+- **Later:** Clinic Inbox workspace (#14, in progress); Bot Commands, Templates, and Files (#15, in progress); Clinical Messaging Integration (#16, planned); signed encounters and specialty calculators (#17); S3. The manual post-visit charge is not a payment provider. Staff accounts live in module-auth. Client stays the owner and Patient stays the animal.
 
 ## Data
 
@@ -285,6 +286,7 @@ Never opened by FastAPI request handlers or Next.js. Catalog import is the opera
 - Clinic messaging is a clinic-scoped Telegram contact and one conversation per contact. It replaces the owner-account thread and the thread per animal. Cycle #13 is the domain, API, migration, and delivery. Cycle #14 is the staff workspace. A Telegram user id does not by itself allow a send: the person must have written to the current clinic bot.
 - Clinic Inbox (#14) is one staff workspace inside the existing clinic shell. «Сообщения» is a three-panel inbox: conversation list, chronological chat, and client context. Read state is per staff member. The composer sends only text and one allowed file; staff metadata stays off that payload. There is no internal note, no message edit or delete, no Patient created from the inbox, and no separate client application. The reviewed static reference sets composition, density, and Clinical Calm; pet-name search and a replacement app shell stay out.
 - Bot Commands, Templates, and Files (#15) is the next messaging cycle after Clinic Inbox. `/start` and `/help` always exist for the clinic bot and reply with clinic-edited text. The clinic may add up to 10 more commands. Shared reply templates are text inserted into the composer. Conversation files grow to voice, audio, office documents, video, circles, and stickers, with a 20 MiB conversation limit. Gallery files stay at 8 MiB. Staff do not send circles or stickers. Placeholders, personal templates, inline keyboards, and in-Telegram booking stay out.
+- Clinical Messaging Integration (#16) keeps the contact-based conversation model and one Patient tag per message, but adds explicit bridges to Patient Gallery and Encounters. “Связать с приёмом” only creates or removes a source link. Moving message text into complaint, anamnesis, or plan is a separate clinician-confirmed action. Encounter-message links are many-to-many, but a message may link only to encounters of its tagged patient. Automatically assembled owner text preserves the original phrasing and keeps source metadata outside the clinical text fields.
 
 ## Cycle History
 
@@ -300,6 +302,7 @@ Never opened by FastAPI request handlers or Next.js. Catalog import is the opera
 - 2026-11-27 — Clinic Telegram Conversation (#13) was defined as **Client Contacts and Messaging Domain**: domain, API, migration, and delivery, with a draft PRD. The staff workspace was inserted as **Clinic Messaging Interface** (#14). Specialty Depth moved to #15.
 - 2026-11-28 — Cycle #14 was renamed **Clinic Inbox** and received a draft PRD. The staff workspace stays Planned until that PRD is approved. Specialty Depth remains #15.
 - 2026-11-28 — **Bot Commands, Templates, and Files** was inserted as #15 ahead of Specialty Depth. Specialty Depth moved to #16 and still has no PRD. The new cycle PRD is a draft.
+- 2026-11-29 — **Clinical Messaging Integration** was inserted as #16 ahead of Specialty Depth. Specialty Depth moved to #17. The new cycle bridges Inbox, Patient Gallery, and Encounters while preserving the existing contact-based conversation model and explicit send confirmation.
 
 ## Open Product Questions
 
@@ -319,4 +322,4 @@ Never opened by FastAPI request handlers or Next.js. Catalog import is the opera
 - When a clinician can rotate a leaked clinic link
 - When online visit payment returns beyond the manual ruble amount
 - When a doctor can move a clinic that already has patients or connected owners
-- When the clinic bot sends visit and chat notices, or accepts a booking inside Telegram. Contact, conversation, and delivery are cycle #13. The staff workspace is cycle #14. Bot commands, reply templates, and conversation files are cycle #15. Notices and in-Telegram booking stay outside all three
+- When the clinic bot sends visit and chat notices, or accepts a booking inside Telegram. Contact, conversation, and delivery are cycle #13. The staff workspace is cycle #14. Bot commands, reply templates, and conversation files are cycle #15. Inbox/gallery/encounter bridging is cycle #16. Notices and in-Telegram booking stay outside all four

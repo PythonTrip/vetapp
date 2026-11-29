@@ -45,6 +45,8 @@ export const inboxApi = {
   },
   messageFile: (messageId: string) =>
     apiBlob(`/messages/${messageId}/file`, "Вложение недоступно"),
+  listMessages: (contactId: string, signal: AbortSignal) =>
+    apiRequest<ConversationMessage[]>(`/contacts/${contactId}/messages`, { signal }, "Не удалось загрузить переписку"),
   sendMessage: (contactId: string, body: FormData, idempotencyKey: string) =>
     apiUpload<ConversationMessage>(
       `/contacts/${contactId}/messages`,

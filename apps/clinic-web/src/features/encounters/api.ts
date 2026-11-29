@@ -21,6 +21,7 @@ export type EncounterWrite = Schemas["EncounterWrite"];
 export type AttachmentRecord = Schemas["AttachmentRead"];
 
 export type AttachmentPatch = Schemas["AttachmentUpdate"];
+export type AttachmentsFromMessages = Schemas["AttachmentsFromMessages"];
 
 export const encountersApi = {
   get: (id: string, fallbackMessage = "Не удалось загрузить приём") =>
@@ -36,6 +37,8 @@ export const encountersApi = {
 };
 
 export const attachmentsApi = {
+  saveFromMessages: (patientId: string, body: AttachmentsFromMessages) =>
+    api.post<AttachmentRecord[]>(`/patients/${patientId}/attachments/from-messages`, body, "Не удалось сохранить вложения"),
   list: (patientId: string, fallbackMessage = "Не удалось загрузить галерею") =>
     api.get<AttachmentRecord[]>(`/patients/${patientId}/attachments`, fallbackMessage),
   upload: (patientId: string, body: FormData, fallbackMessage = "Не удалось загрузить файл") =>

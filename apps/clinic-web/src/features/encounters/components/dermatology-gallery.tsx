@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Loader2, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/features/authentication/auth-provider";
@@ -20,7 +21,7 @@ import {
   SelectValue,
 } from "@/shared/ui/select";
 import { BODY_REGIONS } from "@/features/encounters/body-regions";
-import { ApiError } from "@/shared/api/client";
+import { ApiError, getApiBaseUrl } from "@/shared/api/client";
 import { attachmentsApi, type AttachmentRecord, type EncounterRecord } from "@/features/encounters/api";
 import { SPECIALTY_LABELS } from "@/features/encounters/labels";
 import { formatDateTime } from "@/shared/lib/date-time";
@@ -53,8 +54,8 @@ function AttachmentThumb({ attachment }: { attachment: AttachmentRecord }) {
 
   if (!attachment.content_type.startsWith("image/")) {
     return (
-      <div className="flex h-40 items-center justify-center rounded-lg bg-muted text-xs text-muted-foreground">
-        PDF / документ
+      <div className="flex h-40 items-center justify-center rounded-lg bg-muted text-xs">
+        <a className="text-primary underline underline-offset-2" href={`${getApiBaseUrl()}/attachments/${attachment.uuid}/file`}>Скачать PDF</a>
       </div>
     );
   }
@@ -69,7 +70,7 @@ function AttachmentThumb({ attachment }: { attachment: AttachmentRecord }) {
   return <img src={url} alt={attachment.caption || "Поражение"} className="h-40 w-full rounded-lg object-cover" />;
 }
 
-export function DermatologyGallery({ patientId }: { patientId: string }) {
+export function DermatologyGallery({ patientId, targetAttachmentId }: { patientId: string; targetAttachmentId?: string }) {
   const { user } = useAuth();
   const canShare = ["owner", "admin", "member"].includes(user?.organization?.org_role ?? "");
   const attachments = useAttachmentsQuery(patientId);
@@ -84,6 +85,9 @@ export function DermatologyGallery({ patientId }: { patientId: string }) {
   const [vasScore, setVasScore] = React.useState<number | null>(null);
   const [encounterId, setEncounterId] = React.useState("none");
   const [error, setError] = React.useState<string | null>(null);
+  const scrollToAttachment = React.useCallback((card: HTMLDivElement | null) => {
+    card?.scrollIntoView?.({ block: "center" });
+  }, []);
 
   async function onFile(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -202,13 +206,20 @@ export function DermatologyGallery({ patientId }: { patientId: string }) {
         <div className="grid gap-3 sm:grid-cols-2">
           {(attachments.data ?? []).map((item) => {
             const linked = item.encounter_uuid ? encounterById.get(item.encounter_uuid) : undefined;
+            const source = item.message_source;
             return (
-              <div key={item.uuid} className="rounded-xl border p-2">
+              <div key={item.uuid} data-attachment-id={item.uuid} ref={item.uuid === targetAttachmentId ? scrollToAttachment : undefined} className="rounded-xl border p-2">
                 <AttachmentThumb attachment={item} />
                 <div className="mt-2 flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="break-words text-sm font-medium">{item.caption || "Без подписи"}</p>
                     <p className="text-xs text-muted-foreground">{formatDateTime(item.created_at)}</p>
+                    {source ? (
+                      <div className="flex flex-wrap items-center gap-x-2 text-xs">
+                        <Link className="text-primary underline underline-offset-2" href={`/messages?contact=${source.sender_contact_uuid}&message=${source.message_uuid}`}>Из сообщения</Link>
+                        <time className="text-muted-foreground" dateTime={source.received_at}>{formatDateTime(source.received_at)}</time>
+                      </div>
+                    ) : null}
                     <div className="mt-1 flex flex-wrap gap-1">
                       {item.body_region ? <Badge variant="outline">{item.body_region}</Badge> : null}
                       {item.vas_score != null ? <Badge>VAS {item.vas_score}</Badge> : null}

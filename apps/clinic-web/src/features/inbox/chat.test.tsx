@@ -168,6 +168,76 @@ it("shows an empty thread until messages arrive", async () => {
   expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
 });
 
+it("saves the eligible selection for its tagged patient and shows both gallery links", async () => {
+  const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const second = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+  state.patients = [{ uuid: PATIENT, name: "Рекс" }];
+  state.messages = [
+    message({ uuid: first, body: "Фото", gallery_eligible: true, patient_uuid: PATIENT, patient_current: true }),
+    message({ uuid: second, body: "PDF", gallery_eligible: true, patient_uuid: PATIENT, patient_current: true }),
+    message({ body: "Несовместимое вложение", gallery_eligible: false }),
+  ];
+  clientApi.post.mockImplementation(async (path: string) => {
+    expect(path).toBe(`/patients/${PATIENT}/attachments/from-messages`);
+    const rows = [first, second].map((id) => ({
+      uuid: id, patient_uuid: PATIENT, message_source: { message_uuid: id },
+    }));
+    state.messages = state.messages.map((item) => item.gallery_eligible
+      ? { ...item, gallery_source: { patient_uuid: PATIENT, attachment_uuid: item.uuid } }
+      : item);
+    return rows;
+  });
+  await openChat();
+  const [photo, document, ineligible] = await screen.findAllByRole("checkbox", { name: "Выбрать сообщение" });
+  fireEvent.click(ineligible);
+  fireEvent.click(photo);
+  const selection = screen.getByRole("group", { name: "Выбранные сообщения" });
+  expect(within(selection).getByRole("button", { name: "Добавить в галерею" })).toBeDisabled();
+  fireEvent.click(ineligible);
+  fireEvent.click(document);
+  fireEvent.click(within(selection).getByRole("button", { name: "Добавить в галерею" }));
+  const dialog = await screen.findByRole("dialog", { name: "Добавить в галерею" });
+  await waitFor(() => expect(within(dialog).getByLabelText("Пациент")).toHaveValue(PATIENT));
+  fireEvent.change(within(dialog).getByLabelText("Клиническая подпись"), { target: { value: "Осмотр" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(clientApi.post).toHaveBeenCalledWith(
+    `/patients/${PATIENT}/attachments/from-messages`,
+    { message_ids: [first, second], caption: "Осмотр", body_region: null, encounter_uuid: null },
+    expect.any(String),
+  ));
+  const links = await screen.findAllByRole("link", { name: "В галерее" });
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    `/patients/${PATIENT}?tab=gallery&attachment=${first}`,
+    `/patients/${PATIENT}?tab=gallery&attachment=${second}`,
+  ]);
+});
+
+it("scrolls to an older source message and shows its gallery link to a viewer", async () => {
+  const target = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  auth.role = "viewer";
+  navigation.params = new URLSearchParams({ contact: CONTACT, message: target });
+  state.messages = [message({ body: "Новое сообщение" })];
+  state.hasEarlier = true;
+  binaryApi.apiRequest.mockResolvedValue([
+    message({ uuid: target, body: "Исходное сообщение", gallery_eligible: true,
+      gallery_source: { patient_uuid: PATIENT, attachment_uuid: target } }),
+    ...state.messages,
+  ]);
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  try {
+    renderChat();
+    expect(await screen.findByText("Исходное сообщение")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "В галерее" })).toHaveAttribute(
+      "href", `/patients/${PATIENT}?tab=gallery&attachment=${target}`,
+    );
+    expect(scroll.mock.contexts).toContain(document.querySelector(`[data-message-id="${target}"]`));
+    expect(screen.queryByRole("button", { name: "Добавить в галерею" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Выбрать сообщение" })).toBeNull();
+  } finally {
+    scroll.mockRestore();
+  }
+});
+
 it("renders direction, line breaks, edits, owner history, and delivery without the raw error", async () => {
   const inboundAt = "2026-11-20T10:30:00.000Z";
   const outboundAt = "2026-11-28T08:15:00.000Z";

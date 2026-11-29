@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Check, Clock3, PawPrint, TriangleAlert } from "lucide-react";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
 import type { PatientRecord } from "@/features/patients/api";
@@ -114,6 +115,10 @@ export const MessageBubble = React.memo(function MessageBubble({
   canRetry,
   onRetry,
   onTag,
+  selected,
+  onToggleSelection,
+  onSaveToGallery,
+  gallerySaveBlock,
 }: {
   message: ConversationMessage;
   continuesGroup?: boolean;
@@ -122,6 +127,10 @@ export const MessageBubble = React.memo(function MessageBubble({
   canRetry: boolean;
   onRetry: (messageId: string) => Promise<void>;
   onTag: (messageId: string, patientUuid: string | null) => Promise<void>;
+  selected?: boolean;
+  onToggleSelection?: (messageId: string) => void;
+  onSaveToGallery?: (messageId: string) => void;
+  gallerySaveBlock?: string;
 }) {
   const [retryError, setRetryError] = React.useState<string | null>(null);
   const [tagError, setTagError] = React.useState<string | null>(null);
@@ -134,6 +143,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   const DeliveryIcon = message.delivery_status === "queued" ? Clock3 : Check;
   const deliveryIssue = lines.length > 1;
   const time = MESSAGE_TIME_FORMAT.format(new Date(message.occurred_at));
+  const source = message.gallery_source;
 
   async function retry() {
     setRetryError(null);
@@ -172,6 +182,11 @@ export const MessageBubble = React.memo(function MessageBubble({
     <article data-message-id={message.uuid} data-direction={message.direction} className={cn("flex flex-col gap-1", outbound ? "items-end" : "items-start")}>
       {message.author_label && !continuesGroup ? <p className="px-1 text-xs text-muted-foreground">{message.author_label}</p> : null}
       <div className={cn("group/message flex max-w-full min-w-0 items-start gap-1 sm:max-w-[min(90%,38rem)]", outbound && "flex-row-reverse")}>
+        {canWrite && onToggleSelection ? (
+          <label className="grid size-8 shrink-0 cursor-pointer place-items-center any-pointer-coarse:size-11">
+            <input type="checkbox" className="size-4 accent-primary" aria-label="Выбрать сообщение" checked={selected} onChange={() => onToggleSelection(message.uuid)} />
+          </label>
+        ) : null}
         <div className={cn(
           "min-w-0 rounded-xl px-3 py-1.5 text-sm leading-5 wrap-anywhere",
           outbound ? "bg-accent" : "border border-border bg-card",
@@ -215,6 +230,19 @@ export const MessageBubble = React.memo(function MessageBubble({
           </Popover>
         ) : null}
       </div>
+      {source ? (
+        <Link className="text-xs text-primary underline underline-offset-2" href={`/patients/${source.patient_uuid}?tab=gallery&attachment=${source.attachment_uuid}`}>
+          В галерее
+        </Link>
+      ) : null}
+      {canWrite && message.gallery_eligible && onSaveToGallery ? (
+        <div className="flex flex-wrap items-center gap-x-2">
+          <Button type="button" variant="ghost" size="sm" disabled={Boolean(gallerySaveBlock)} onClick={() => onSaveToGallery(message.uuid)}>
+            Добавить в галерею
+          </Button>
+          {gallerySaveBlock ? <span className="text-xs text-muted-foreground">{gallerySaveBlock}</span> : null}
+        </div>
+      ) : null}
       {label ? (
         <Badge variant="secondary" className="max-w-full gap-1 rounded-full font-normal">
           <PawPrint aria-hidden="true" />

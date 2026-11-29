@@ -17,11 +17,12 @@ from starlette.datastructures import Headers
 
 from tests.postgres_auth_stub import CLINIC_ID
 from vetdietderm_api import auth, main
-from vetdietderm_api.attachments.models import Attachment
-from vetdietderm_api.attachments.storage import attachment_root
+from vetdietderm_api.attachments.models import Attachment, GalleryMessageSource
+from vetdietderm_api.attachments.storage import MAX_ATTACHMENT_BYTES, attachment_root, resolve_file
 from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.encounters.models import Encounter
 from vetdietderm_api.messaging import intake
-from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES, validate_staff_composition
+from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES, MessageFile, validate_staff_composition
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
@@ -483,6 +484,131 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
     paths = api_app.openapi()["paths"]
     assert set(paths["/messages/{message_id}/file"]) == {"get"}
     assert set(paths["/messages/{message_id}"]) == {"patch"}
+
+
+def test_gallery_save_preserves_message_provenance_and_independent_files(api_app, staff_client, monkeypatch):
+    jpeg = b"\xff\xd8\xffphoto"
+    pdf = b"%PDF-report"
+    replacement = b"%PDF-replacement"
+    files = {
+        1: MessageFile("image", "image/jpeg", ".jpg", None, jpeg),
+        2: MessageFile("pdf", "application/pdf", ".pdf", None, pdf),
+        3: MessageFile("voice", "audio/ogg", ".ogg", None, b"OggSvoice"),
+        4: MessageFile("sticker", "image/webp", ".webp", None, b"RIFF0000WEBP"),
+        5: MessageFile("document", "application/msword", ".doc", None, b"document"),
+        6: MessageFile("pdf", "application/pdf", ".pdf", None, pdf.ljust(MAX_ATTACHMENT_BYTES + 1)),
+        7: MessageFile("pdf", "application/pdf", ".pdf", None, replacement),
+    }
+    monkeypatch.setattr(intake, "load_telegram_file", lambda _db, update, _message: files[update.update_id])
+    for index in range(1, 7):
+        queue_update(index, index, None, caption="Сообщение", document={"file_id": str(index)})
+        assert intake.process_next_business_update() is not None
+
+    clinic = UUID(CLINIC_ID)
+    factory = get_session_factory()
+    with factory.begin() as db:
+        client = Client(tenant_id=clinic, name="Клиент")
+        other = Client(tenant_id=clinic, name="Другой клиент")
+        db.add_all([client, other])
+        db.flush()
+        patient = Patient(tenant_id=clinic, client_uuid=client.uuid, name="Пациент", species="dog")
+        db.add(patient)
+        db.flush()
+        encounter = Encounter(
+            tenant_id=clinic, patient_uuid=patient.uuid, specialty="dermatology", type="initial", status="draft",
+        )
+        db.add(encounter)
+        db.flush()
+        contact_id = db.scalars(select(ClinicContact.uuid)).one()
+        messages = db.scalars(select(ConversationMessage).order_by(ConversationMessage.telegram_message_id)).all()
+        patient_id, client_id, other_id, encounter_id = map(str, (patient.uuid, client.uuid, other.uuid, encounter.uuid))
+        messages[0].patient_uuid = patient.uuid
+
+    path = f"/patients/{patient_id}/attachments"
+    thread = f"/contacts/{contact_id}/messages"
+    ids = [str(message.uuid) for message in messages]
+    body = {"message_ids": ids[:2], "caption": "Осмотр", "body_region": "Лапы", "encounter_uuid": encounter_id}
+    with staff_client(api_app) as staff:
+        unlinked = staff.post(f"{path}/from-messages", json=body)
+        assert unlinked.json()["detail"] == "Сначала привяжите контакт к клиенту"
+        assert staff.put(f"/contacts/{contact_id}/client", json={"client_uuid": client_id}).status_code == 200
+        listed = staff.get(f"{thread}/page").json()["messages"]
+        assert [item["gallery_eligible"] for item in listed] == [True, True, False, False, False, False]
+        for invalid_message_id in ids[2:]:
+            assert staff.post(f"{path}/from-messages", json={"message_ids": [ids[1], invalid_message_id]}).status_code == 400
+        assert staff.get(path).json() == []
+        saved_response = staff.post(f"{path}/from-messages", json=body)
+        assert saved_response.status_code == 200, saved_response.text
+        image_row, pdf_row = saved_response.json()
+        assert [image_row["kind"], pdf_row["kind"]] == ["lesion_photo", "document"]
+        for row, source_id in zip((image_row, pdf_row), ids[:2], strict=True):
+            assert (row["caption"], row["body_region"], row["encounter_uuid"], row["vas_score"]) == (
+                "Осмотр", "Лапы", encounter_id, None,
+            )
+            assert (row["owner_visible"], row["uploaded_by_owner"]) == (False, False)
+            assert row["message_source"]["message_uuid"] == source_id
+            assert row["message_source"]["sender_contact_uuid"] == str(contact_id)
+            assert row["message_source"]["received_at"] == listed[0]["occurred_at"]
+        duplicate = staff.post(f"{path}/from-messages", json={**body, "caption": "Новая подпись"})
+        assert duplicate.json() == [image_row, pdf_row]
+        assert len(staff.get(path).json()) == 2
+
+        with factory() as db:
+            image = db.get(Attachment, UUID(image_row["uuid"]))
+            original_key = messages[0].attachment_storage_key
+            assert image.storage_key != original_key
+            assert resolve_file(image.storage_key).samefile(resolve_file(original_key))
+
+        queue_update(7, 1, None, edited=True, edit_date=SENT_AT + 1, caption="Изменено", document={"file_id": "replacement"})
+        assert intake.process_next_business_update() is not None
+        assert not (attachment_root() / original_key).exists()
+        image_path = f"/attachments/{image_row['uuid']}"
+        pdf_path = f"/attachments/{pdf_row['uuid']}"
+        assert staff.get(f"{image_path}/file").content == jpeg
+        assert staff.get(image_path).json() == image_row
+        assert staff.get(f"/messages/{ids[0]}/file").content == replacement
+        assert staff.delete(pdf_path).status_code == 204
+        assert staff.get(f"/messages/{ids[1]}/file").content == pdf
+
+        def unavailable_hardlink(_destination, _source):
+            raise OSError("Hard links unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "hardlink_to", unavailable_hardlink)
+            copied = staff.post(f"{path}/from-messages", json={"message_ids": [ids[1]]})
+        assert copied.status_code == 200, copied.text
+        copied_id = copied.json()[0]["uuid"]
+        with factory() as db:
+            copy_path = resolve_file(db.get(Attachment, UUID(copied_id)).storage_key)
+            assert copy_path.read_bytes() == pdf
+            assert not copy_path.samefile(resolve_file(messages[1].attachment_storage_key))
+        assert staff.delete(f"/attachments/{copied_id}").status_code == 204
+
+        assert staff.put(f"/contacts/{contact_id}/client", json={"client_uuid": other_id}).status_code == 200
+        first, second, *_ = staff.get(thread).json()
+        assert first["patient_uuid"] == second["patient_uuid"] == patient_id
+        assert first["patient_current"] is False
+        assert first["gallery_source"] == {"attachment_uuid": image_row["uuid"], "patient_uuid": patient_id}
+        assert second["gallery_source"] is None
+        assert staff.get(image_path).json() == image_row
+        with factory() as db:
+            assert count(db, GalleryMessageSource) == 1
+
+    upstream = auth.upstream
+
+    def viewer(method, url, body=None, token=None):
+        response = upstream(method, url, body, token)
+        if url == "/me":
+            payload = response.json()
+            payload["organization"]["org_role"] = "viewer"
+            return httpx.Response(200, json=payload)
+        return response
+
+    monkeypatch.setattr(auth, "upstream", viewer)
+    with staff_client(api_app, "editor@example.test") as staff:
+        denied = staff.post(f"{path}/from-messages", json=body)
+        assert (denied.status_code, denied.json()["detail"]) == (403, "Роль наблюдателя разрешает только просмотр")
+        assert staff.get(f"{thread}/page").json()["messages"][0]["gallery_source"]["attachment_uuid"] == image_row["uuid"]
 
 
 def test_new_inbound_files_are_stored_once_and_previewed(api_app, staff_client, monkeypatch):

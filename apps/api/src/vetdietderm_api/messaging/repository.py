@@ -1,11 +1,13 @@
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
+from vetdietderm_api.patients.models import Patient
 
 
 def open_contact(
@@ -94,3 +96,18 @@ def clinic_messages(clinic_id: UUID):
         )
         .where(ConversationMessage.clinic_id == clinic_id)
     )
+
+
+def require_contact_patient(
+    session: Session, clinic_id: UUID, client_uuid: UUID | None, patient_uuid: UUID,
+) -> None:
+    if client_uuid is None or session.scalar(
+        select(Patient.uuid)
+        .where(
+            Patient.uuid == patient_uuid,
+            Patient.client_uuid == client_uuid,
+            Patient.tenant_id == clinic_id,
+        )
+        .with_for_update(read=True)
+    ) is None:
+        raise HTTPException(422, "Пациент не относится к текущему клиенту контакта")

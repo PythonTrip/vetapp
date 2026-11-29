@@ -27,6 +27,7 @@ export type InboxDraft = {
 
 export type InboxState = {
   contactId: string | null;
+  targetMessageId: string | null;
   panel: InboxPanel;
   contextOpen: boolean;
   pinnedToLatest: boolean;
@@ -88,10 +89,10 @@ function useInboxRefresh() {
 }
 
 function useContactSelection(
+  contactParam: string | null,
   setContactId: (contactId: string | null) => void,
   setPanel: (panel: InboxPanel) => void,
 ) {
-  const contactParam = useSearchParams().get("contact");
   React.useEffect(() => {
     const requested = contactParam?.trim() ?? "";
     if (!requested) return;
@@ -118,7 +119,11 @@ function useContactSelection(
 }
 
 export function InboxProvider({ children }: { children: React.ReactNode }) {
+  const params = useSearchParams();
+  const contactParam = params.get("contact")?.trim().toLowerCase() ?? null;
+  const messageParam = params.get("message")?.trim().toLowerCase() ?? "";
   const [contactId, setContactIdState] = React.useState<string | null>(null);
+  const targetMessageId = contactId === contactParam && CONTACT_UUID.test(messageParam) ? messageParam : null;
   const contactIdRef = React.useRef<string | null>(null);
   const [panel, setPanel] = React.useState<InboxPanel>("list");
   const [contextOpen, setContextOpen] = React.useState(true);
@@ -135,11 +140,12 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
       setNewestVisibleMessageId(null);
     }
     setContactIdState(nextId);
-  }, []);
+  }, [setContactIdState]);
   useInboxRefresh();
-  useContactSelection(setContactId, setPanel);
+  useContactSelection(contactParam, setContactId, setPanel);
   const value = React.useMemo<InboxState>(() => ({
     contactId,
+    targetMessageId,
     panel,
     contextOpen,
     pinnedToLatest,
@@ -151,7 +157,7 @@ export function InboxProvider({ children }: { children: React.ReactNode }) {
     setPinnedToLatest,
     setNewestVisibleMessageId,
     setDraft,
-  }), [contactId, contextOpen, drafts, newestVisibleMessageId, panel, pinnedToLatest, setContactId, setDraft]);
+  }), [contactId, targetMessageId, contextOpen, drafts, newestVisibleMessageId, panel, pinnedToLatest, setContactId, setDraft]);
   return <InboxContext.Provider value={value}>{children}</InboxContext.Provider>;
 }
 
