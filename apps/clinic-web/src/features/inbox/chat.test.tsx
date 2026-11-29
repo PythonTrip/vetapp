@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   patients: [] as { uuid: string; name: string }[],
   lastError: null as string | null,
   botError: null as Error | null,
+  templates: [] as { uuid: string; title: string; body: string }[],
   earlierPage: null as { messages: Record<string, unknown>[]; has_earlier: boolean } | null,
 }));
 const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
@@ -123,6 +124,7 @@ beforeEach(() => {
   state.patients = [];
   state.lastError = null;
   state.botError = null;
+  state.templates = [];
   state.earlierPage = null;
   clearPendingSendKeys();
   clientApi.get.mockReset();
@@ -137,6 +139,7 @@ beforeEach(() => {
     releasePointerCapture: () => undefined,
   });
   clientApi.get.mockImplementation((url: string) => {
+    if (url === "/reply-templates") return Promise.resolve(state.templates);
     if (url.includes("/messages/page")) {
       if (url.includes("before=") && state.earlierPage) return Promise.resolve(state.earlierPage);
       return Promise.resolve({ messages: state.messages, has_earlier: state.hasEarlier });
@@ -446,6 +449,39 @@ it("retries only a failed telegram send and shows the conflict detail", async ()
   expect(await screen.findByRole("alert")).toHaveTextContent("Повторить можно только неудачную отправку");
 });
 
+it("inserts clinic templates into the draft and sends only after the member chooses to send", async () => {
+  const template = { uuid: "template", title: "Уточнение", body: "Как питомец?\nНапишите нам." };
+  state.templates = [template];
+  await openChat();
+  const reply = await screen.findByLabelText("Ответ в Telegram");
+  const picker = screen.getByRole("button", { name: "Вставить шаблон" });
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("button", { name: template.title }));
+  expect(reply).toHaveValue(template.body);
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+
+  fireEvent.change(reply, { target: { value: "Добрый день!" } });
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("button", { name: template.title }));
+  expect(reply).toHaveValue(`Добрый день!\n${template.body}`);
+
+  state.templates = [];
+  fireEvent.click(picker);
+  expect(await screen.findByText("Шаблонов пока нет")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: template.title })).not.toBeInTheDocument();
+  expect(reply).toHaveValue(`Добрый день!\n${template.body}`);
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "Шаблоны ответов" }), { key: "Escape" });
+
+  const edited = "Добрый день!\nКак чувствует себя питомец?";
+  fireEvent.change(reply, { target: { value: edited } });
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1));
+  const payload = binaryApi.apiUpload.mock.calls[0]?.[1] as FormData;
+  expect([...payload.entries()]).toEqual([["text", edited]]);
+  await waitFor(() => expect(reply).toHaveValue(""));
+});
+
 it("keeps the draft, refuses a second or invalid file, and reuses the idempotency key", async () => {
   await openChat();
   const reply = await screen.findByLabelText("Ответ в Telegram");
@@ -604,6 +640,7 @@ it("lets a viewer read a tag without sending, attaching, tagging, or retrying", 
   expect(screen.queryByRole("button", { name: "историческая метка" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Метка пациента" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Вставить шаблон" })).not.toBeInTheDocument();
   expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Прикрепить файл" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();

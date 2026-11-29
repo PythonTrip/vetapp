@@ -12,7 +12,7 @@ from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
 from vetdietderm_api.messaging.content import validate_staff_composition
-from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
+from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ClinicReplyTemplate, ConversationMessage
 from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_conversation_count, unread_message_exists
 from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages
 from vetdietderm_api.messaging.schemas import (
@@ -27,6 +27,9 @@ from vetdietderm_api.messaging.schemas import (
     InboxUnreadCount,
     MessagePatientUpdate,
     PatientConversationLink,
+    ReplyTemplateCreate,
+    ReplyTemplatePatch,
+    ReplyTemplateRead,
 )
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.owners.schemas import ClinicBotStatus
@@ -38,7 +41,62 @@ router = APIRouter()
 contacts = APIRouter(prefix="/contacts", tags=["contacts"])
 messages = APIRouter(prefix="/messages", tags=["messages"])
 inbox = APIRouter(prefix="/inbox", tags=["inbox"])
+reply_templates = APIRouter(prefix="/reply-templates", tags=["reply-templates"])
 DatabaseSession = Annotated[Session, Depends(get_session)]
+
+
+@reply_templates.get("")
+def list_reply_templates(request: Request, db: DatabaseSession) -> list[ReplyTemplateRead]:
+    if request.state.user["organization"].get("org_role") not in {"owner", "admin", "member"}:
+        raise HTTPException(403, "Роль наблюдателя не позволяет использовать шаблоны ответов")
+    clinic_id = UUID(str(request.state.tenant_id))
+    rows = db.scalars(
+        select(ClinicReplyTemplate).where(ClinicReplyTemplate.clinic_id == clinic_id)
+        .order_by(ClinicReplyTemplate.created_at, ClinicReplyTemplate.uuid)
+    )
+    return [ReplyTemplateRead.model_validate(row) for row in rows]
+
+
+@reply_templates.post("", status_code=201)
+def create_reply_template(body: ReplyTemplateCreate, request: Request, db: DatabaseSession) -> ReplyTemplateRead:
+    row = ClinicReplyTemplate(clinic_id=UUID(str(request.state.tenant_id)), **body.model_dump())
+    db.add(row)
+    db.flush()
+    result = ReplyTemplateRead.model_validate(row)
+    db.commit()
+    return result
+
+
+def get_reply_template_for_update(template_id: UUID, request: Request, db: Session) -> ClinicReplyTemplate:
+    row = db.scalar(select(ClinicReplyTemplate).where(
+        ClinicReplyTemplate.uuid == template_id,
+        ClinicReplyTemplate.clinic_id == UUID(str(request.state.tenant_id)),
+    ).with_for_update())
+    if row is None:
+        raise HTTPException(404, "Шаблон не найден")
+    return row
+
+
+@reply_templates.patch("/{template_id}")
+def update_reply_template(
+    template_id: UUID, body: ReplyTemplatePatch, request: Request, db: DatabaseSession,
+) -> ReplyTemplateRead:
+    row = get_reply_template_for_update(template_id, request, db)
+    if "title" in body:
+        row.title = body["title"]
+    if "body" in body:
+        row.body = body["body"]
+    db.flush()
+    result = ReplyTemplateRead.model_validate(row)
+    db.commit()
+    return result
+
+
+@reply_templates.delete("/{template_id}", status_code=204)
+def delete_reply_template(template_id: UUID, request: Request, db: DatabaseSession) -> Response:
+    db.delete(get_reply_template_for_update(template_id, request, db))
+    db.commit()
+    return Response(status_code=204)
 
 
 def contact_read(contact: ClinicContact, conversation_uuid: UUID) -> ContactRead:
@@ -585,4 +643,5 @@ def list_patient_conversations(
 router.include_router(contacts)
 router.include_router(messages)
 router.include_router(inbox)
+router.include_router(reply_templates)
 router.include_router(patient_conversations)

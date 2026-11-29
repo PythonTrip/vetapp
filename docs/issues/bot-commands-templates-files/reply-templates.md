@@ -4,7 +4,7 @@ prd_id: 2026-11-28-bot-commands-templates-files
 cycle_id: 2026-11-28-bot-commands-templates-files
 cycle_slug: bot-commands-templates-files
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Reply templates
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 A reply template is a clinic-wide title and text body. Organization owner and admin keep the list in «Настройки». A staff member who can write in «Сообщения» inserts one template into the draft and still sends the message themselves.
@@ -52,16 +52,16 @@ Existing «Настройки» screen in `apps/clinic-web/src/app/_components/s
 - `docs/PROJECT.md` — the sentence that says shared reply templates are not shipped
 
 ## Implementation Steps
-- [ ] Add an Alembic revision chained from the current head that creates `clinic_reply_templates` with `uuid`, `clinic_id`, `title`, `body`, `created_at`, and `updated_at`.
-- [ ] Add the SQLAlchemy model and Pydantic schemas. Title is 1–120 characters. Body is 1–4096 characters. Both are required.
-- [ ] Add `GET /reply-templates`, `POST /reply-templates`, `PATCH /reply-templates/{template_id}`, and `DELETE /reply-templates/{template_id}` on the staff API. Scope every query by the caller's clinic. Return 404 when the template is not in that clinic.
-- [ ] In `require_clinical_access`, reject non-GET `/reply-templates` unless `org_role` is `owner` or `admin`. In the GET handler, reject `viewer` with 403. Return the clinic rows oldest first to owner, admin, and member.
-- [ ] Add the template editor beside `ClinicBotSettings` in `apps/clinic-web/src/app/_components/settings.tsx`. Owner and admin create, edit, and delete. Show the Russian validation error from the API and leave the list unchanged when the save or delete fails.
-- [ ] In `apps/clinic-web/src/features/inbox/components/composer.tsx`, show an insert control only when `canWrite` is true. Load `GET /reply-templates`. Insert writes into the existing draft: replace an empty draft with the body, or append a newline plus the body when the draft already has text. Do not call send.
-- [ ] When the list is empty, show «Шаблонов пока нет» and leave the draft unchanged.
-- [ ] Regenerate `packages/api-contract` from the updated OpenAPI schema.
-- [ ] Update the `docs/PROJECT.md` sentence that says shared reply templates are not shipped, so it describes clinic-shared title-and-body templates inserted into the composer.
-- [ ] Walk through the acceptance criteria: create, insert into an empty draft, insert below typed text, send the edited draft, delete the template, and confirm the sent message is unchanged. Confirm viewer and member permissions.
+- [x] Add an Alembic revision chained from the current head that creates `clinic_reply_templates` with `uuid`, `clinic_id`, `title`, `body`, `created_at`, and `updated_at`.
+- [x] Add the SQLAlchemy model and Pydantic schemas. Title is 1–120 characters. Body is 1–4096 characters. Both are required.
+- [x] Add `GET /reply-templates`, `POST /reply-templates`, `PATCH /reply-templates/{template_id}`, and `DELETE /reply-templates/{template_id}` on the staff API. Scope every query by the caller's clinic. Return 404 when the template is not in that clinic.
+- [x] In `require_clinical_access`, reject non-GET `/reply-templates` unless `org_role` is `owner` or `admin`. In the GET handler, reject `viewer` with 403. Return the clinic rows oldest first to owner, admin, and member.
+- [x] Add the template editor beside `ClinicBotSettings` in `apps/clinic-web/src/app/_components/settings.tsx`. Owner and admin create, edit, and delete. Show the Russian validation error from the API and leave the list unchanged when the save or delete fails.
+- [x] In `apps/clinic-web/src/features/inbox/components/composer.tsx`, show an insert control only when `canWrite` is true. Load `GET /reply-templates`. Insert writes into the existing draft: replace an empty draft with the body, or append a newline plus the body when the draft already has text. Do not call send.
+- [x] When the list is empty, show «Шаблонов пока нет» and leave the draft unchanged.
+- [x] Regenerate `packages/api-contract` from the updated OpenAPI schema.
+- [x] Update the `docs/PROJECT.md` sentence that says shared reply templates are not shipped, so it describes clinic-shared title-and-body templates inserted into the composer.
+- [x] Walk through the acceptance criteria: create, insert into an empty draft, insert below typed text, send the edited draft, delete the template, and confirm the sent message is unchanged. Confirm viewer and member permissions.
 
 ## Verification
 - As owner, `POST` a template and `GET` it back. `POST` an empty body and confirm 422 with a Russian reason and no new row.

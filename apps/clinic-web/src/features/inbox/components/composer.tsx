@@ -1,14 +1,18 @@
 "use client";
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { Paperclip, Send, X } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Files, Paperclip, Send, X } from "lucide-react";
+import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi } from "@/features/inbox/api";
 import { BotStatus, type useInboxBot } from "@/features/inbox/components/bot-status";
 import { inboxMessagesQueryKey, useInbox, type InboxDraft } from "@/features/inbox/inbox-context";
+import { replyTemplatesApi, replyTemplatesQueryKey } from "@/features/inbox/reply-templates-api";
 import { ApiConnectionError, ApiError } from "@/shared/api/client";
+import { apiErrorMessage } from "@/shared/api/error-message";
 import { Button } from "@/shared/ui/button";
 import { Label } from "@/shared/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { Textarea } from "@/shared/ui/textarea";
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -58,6 +62,56 @@ function fileRejection(file: File): string | null {
   if (!allowed) return "Допустимы JPEG, PNG, WebP, GIF и PDF";
   if (file.size > MAX_FILE_BYTES) return "Файл больше 8 МБ";
   return null;
+}
+
+function ReplyTemplatePicker({ disabled, insert }: { disabled: boolean; insert: (body: string) => void }) {
+  const { user } = useAuth();
+  const [open, setOpen] = React.useState(false);
+  const templates = useQuery({
+    queryKey: replyTemplatesQueryKey(user?.organization?.org_id),
+    queryFn: replyTemplatesApi.list,
+    enabled: open && !disabled,
+    staleTime: 0,
+  });
+
+  return (
+    <Popover open={open && !disabled} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground"
+          aria-label="Вставить шаблон" title="Вставить шаблон" disabled={disabled}>
+          <Files />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent aria-label="Шаблоны ответов" side="top" align="start"
+        className="max-h-[min(20rem,var(--radix-popover-content-available-height))] max-w-[calc(100vw-2rem)] overflow-y-auto p-2">
+        {(templates.isFetching || templates.isPending) ? (
+          <p role="status" className="px-2 py-1 text-sm text-muted-foreground">Загрузка шаблонов…</p>
+        ) : templates.isError ? (
+          <div className="space-y-2 px-2 py-1 text-sm">
+            <p role="alert">{apiErrorMessage(templates.error)}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void templates.refetch()}>
+              Повторить загрузку
+            </Button>
+          </div>
+        ) : templates.data.length ? (
+          <ul>
+            {templates.data.map((template) => (
+              <li key={template.uuid}>
+                <Button type="button" variant="ghost"
+                  className="h-auto w-full justify-start whitespace-normal text-left wrap-anywhere"
+                  onClick={() => {
+                    insert(template.body);
+                    setOpen(false);
+                  }}>
+                  {template.title}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="px-2 py-1 text-sm text-muted-foreground">Шаблонов пока нет</p>}
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export function Composer({
@@ -183,6 +237,10 @@ export function Composer({
           >
             <Paperclip />
           </Button>
+          {canWrite && (
+            <ReplyTemplatePicker key={contactId} disabled={sending}
+              insert={(body) => updateDraft({ ...draft, text: draft.text ? `${draft.text}\n${body}` : body })} />
+          )}
           <Textarea
             ref={replyInput}
             id="inbox-reply"
