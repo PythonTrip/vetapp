@@ -128,7 +128,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const activeSection = sectionFromPathname(pathname);
 
   return (
-    <div className={cn("grid h-dvh grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-background md:grid-cols-[16rem_minmax(0,1fr)]", activeSection === "encounter" && "fixed inset-0")}>
+    <div data-inbox-shell={activeSection === "messages" || undefined} className={cn("grid h-dvh grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-background md:grid-cols-[16rem_minmax(0,1fr)]", activeSection === "encounter" && "fixed inset-0")}>
         <aside className="hidden h-full min-h-0 w-64 shrink-0 flex-col overflow-hidden border-r bg-sidebar row-start-1 col-start-1 md:flex">
           <Link href="/" className="flex h-16 items-center gap-2.5 border-b px-5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-emerald-600 text-primary-foreground shadow-sm">
@@ -176,6 +176,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     </span>
                     <span
                       className={cn(
+                        activeSection === "messages" && "hidden",
                         "mt-0.5 text-[11px] leading-tight",
                         active ? "text-primary-foreground/70" : "text-muted-foreground",
                       )}
@@ -188,6 +189,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </nav>
           <div className="flex items-center justify-end border-t p-3">
+            {activeSection === "messages" && user?.display_name ? <span className="mr-auto truncate px-2 text-sm font-medium">{user.display_name}</span> : null}
             <ThemeToggle />
           </div>
         </aside>

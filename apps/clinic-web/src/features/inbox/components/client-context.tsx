@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Ellipsis, Link2, PawPrint, Pencil } from "lucide-react";
+import { CalendarDays, ChevronDown, Ellipsis, Images, Send, Settings, Stethoscope, Link2, PawPrint, Pencil } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type ContactLinkEvent, type ContactRecord } from "@/features/inbox/api";
 import { BotStatus, useInboxBot } from "@/features/inbox/components/bot-status";
@@ -387,7 +387,7 @@ function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canW
       {patients.length > 0 ? (
         <ul className="space-y-1.5">
           {patients.map((patient) => (
-            <li key={patient.uuid} className="flex flex-col items-start gap-2 rounded-xl bg-muted/60 p-2.5">
+            <li key={patient.uuid} className="flex flex-col gap-2 rounded-lg border p-2.5">
               <Link
                 href={`/patients/${patient.uuid}`}
                 className="flex min-h-8 min-w-0 items-center gap-2 rounded-sm text-sm font-medium text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -396,19 +396,22 @@ function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canW
                 <span className="min-w-0 wrap-anywhere">{patient.name}</span>
               </Link>
               {canWrite ? (
-                <div className="flex flex-wrap gap-1.5">
-                  <Button asChild variant="secondary" size="sm">
+                <div className="grid gap-1.5">
+                  <Button asChild variant="outline" size="sm">
                     <Link href={`/encounter?patientId=${patient.uuid}`} aria-label={`Создать приём для пациента ${patient.name}`}>
-                      Создать приём
+                      <Stethoscope />Создать приём
                     </Link>
                   </Button>
-                  <Button asChild variant="secondary" size="sm">
+                  <Button asChild variant="outline" size="sm">
                     <Link href={`/schedule?patient=${patient.uuid}`} aria-label={`Запланировать визит для пациента ${patient.name}`}>
-                      Запланировать визит
+                      <CalendarDays />Запланировать визит
                     </Link>
                   </Button>
                 </div>
               ) : null}
+              <Link href={`/patients/${patient.uuid}?tab=gallery`} className="flex min-h-8 items-center gap-2 border-t pt-2 text-xs font-medium text-primary hover:underline">
+                <Images className="size-4" />Галерея пациента
+              </Link>
             </li>
           ))}
         </ul>
@@ -421,18 +424,24 @@ function ChannelBlock({ role }: { role: string | undefined }) {
   const bot = useInboxBot();
   return (
     <section className="space-y-1.5" aria-label="Канал">
-      <h3 className="text-sm font-semibold text-foreground">Канал</h3>
-      <BotStatus bot={bot} showConnected />
+      <h3 className="text-sm font-medium text-muted-foreground">Канал связи</h3>
+      <div className="flex items-center gap-2.5">
+        <Send className="size-5 text-sky-600" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">Telegram</p>
+          <BotStatus bot={bot} showConnected />
+        </div>
+        {canManageBot(role) && (
+          <Button asChild variant="ghost" size="icon" className="size-9 text-muted-foreground">
+            <Link href="/settings" aria-label="Перейти в настройки" title="Перейти в настройки"><Settings /></Link>
+          </Button>
+        )}
+      </div>
       {role === "viewer" ? (
         <div className="space-y-1 text-xs text-muted-foreground">
           <p>Только просмотр</p>
           <p>В вашей роли отправка сообщений недоступна</p>
         </div>
-      ) : null}
-      {canManageBot(role) ? (
-        <Button asChild variant="link" size="sm" className="px-0">
-          <Link href="/settings">Перейти в настройки</Link>
-        </Button>
       ) : null}
     </section>
   );

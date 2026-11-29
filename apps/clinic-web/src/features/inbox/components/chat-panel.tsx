@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, SquareCheck } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import type { AttachmentRecord } from "@/features/encounters/api";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
@@ -79,7 +79,7 @@ function messageAtTop(scroller: HTMLElement): { id: string; offset: number } | n
   return { id: first.dataset.messageId, offset: box.top - scrollerTop };
 }
 
-export function ChatPanel() {
+export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.ReactNode) => React.ReactNode }) {
   const { user } = useAuth();
   const { contactId, targetMessageId, pinnedToLatest, setPinnedToLatest, setNewestVisibleMessageId } = useInbox();
   const queryClient = useQueryClient();
@@ -92,6 +92,7 @@ export function ChatPanel() {
   const [hasEarlierOverride, setHasEarlierOverride] = React.useState<boolean | null>(null);
   const [loadingEarlier, setLoadingEarlier] = React.useState(false);
   const [earlierError, setEarlierError] = React.useState<string | null>(null);
+  const [selecting, setSelecting] = React.useState(false);
   const [selectedMessageIds, setSelectedMessageIds] = React.useState<string[]>([]);
   const [galleryMessageIds, setGalleryMessageIds] = React.useState<string[] | null>(null);
   const [encounterLink, setEncounterLink] = React.useState<{ messageIds: string[]; patientId: string } | null>(null);
@@ -315,8 +316,21 @@ export function ChatPanel() {
     return days;
   }, [ordered]);
 
+  function toggleMode() {
+    setSelecting(!selecting);
+    setSelectedMessageIds([]);
+  }
+
+  const selectionButton = canWrite && ordered.length > 0 ? (
+    <Button type="button" variant="ghost" size="icon" className="size-9 aria-pressed:bg-accent aria-pressed:text-primary any-pointer-coarse:size-11"
+      aria-label="Выбрать сообщения" title="Выбрать сообщения" aria-pressed={selecting} onClick={toggleMode}>
+      <SquareCheck />
+    </Button>
+  ) : null;
+
   return (
     <div data-inbox-chat-body className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      {renderHeader ? renderHeader(selectionButton) : selectionButton}
       {canWrite && selectedMessages.length ? (
         <div role="group" aria-label="Выбранные сообщения" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
           <span>Выбрано {selectedMessages.length}</span>
@@ -336,7 +350,7 @@ export function ChatPanel() {
           }}>
             Подготовить жалобу
           </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedMessageIds([])}>Снять выбор</Button>
+          <Button type="button" variant="ghost" size="sm" onClick={toggleMode}>Снять выбор</Button>
           {[...new Set([selectionBlock, linkBlock, complaintBlock].filter(Boolean))].map((reason) => (
             <span key={reason} className="text-xs text-muted-foreground">{reason}</span>
           ))}
@@ -347,10 +361,10 @@ export function ChatPanel() {
         data-inbox-scroll="chat"
         tabIndex={0}
         aria-label="Лента переписки"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [overflow-anchor:none] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring scrollbar-thin"
+        className="min-h-0 flex-1 overflow-y-auto bg-muted/50 overscroll-y-contain [overflow-anchor:none] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring scrollbar-thin"
         onScroll={onScroll}
       >
-        <div ref={contentRef} className="flex flex-col gap-4 px-3 py-4 md:px-5">
+        <div ref={contentRef} className="mx-auto flex min-h-full w-full max-w-[60rem] flex-col justify-end gap-4 px-3 py-5 lg:px-8 2xl:px-12">
           {hasEarlier ? (
             <Button
               type="button"
@@ -393,7 +407,7 @@ export function ChatPanel() {
                       onRetry={retry}
                       onTag={tag}
                       selected={selectedMessageIds.includes(message.uuid)}
-                      onToggleSelection={toggleSelection}
+                      onToggleSelection={selecting ? toggleSelection : undefined}
                       onSaveToGallery={openSingleSave}
                       onLinkEncounter={openSingleLink}
                       gallerySaveBlock={clientBlock}
@@ -425,6 +439,7 @@ export function ChatPanel() {
       ) : null}
       {contactId ? (
         <Composer
+          patients={patients}
           contactId={contactId}
           canWrite={canWrite}
           bot={bot}

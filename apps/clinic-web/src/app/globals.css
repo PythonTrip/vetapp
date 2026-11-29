@@ -52,6 +52,31 @@
   }
 }
 
+[data-inbox-shell] {
+  --primary: #087b64;
+  --accent: #e3f1ea;
+  --sidebar: #f7f9f8;
+  --muted: #edf2ef;
+  --border: #dfe6e2;
+}
+.dark [data-inbox-shell] {
+  --primary: #6ed6b7;
+  --accent: #223e35;
+  --sidebar: #19241f;
+  --muted: #25342d;
+  --border: #37453e;
+}
+[data-inbox-shell] > footer { display: none; }
+@media (min-width: 48rem) {
+  [data-inbox-shell] { grid-template-columns: clamp(10rem, 14vw, 14rem) minmax(0, 1fr); }
+  [data-inbox-shell] > aside { width: auto; }
+  [data-inbox-shell] > aside > a { height: 4.25rem; border: 0; }
+  [data-inbox-shell] > aside > a > :first-child { background: var(--primary); box-shadow: none; }
+  [data-inbox-shell] > aside nav a { align-items: center; min-height: 2.625rem; border-radius: .5rem; }
+  [data-inbox-shell] > aside nav [aria-current] { background: var(--accent); color: var(--primary); box-shadow: none; }
+  [data-inbox-shell] > aside nav [aria-current] > span { background: var(--primary); width: 3px; }
+}
+
 /* Print styles for the PDF report */
 @media print {
   body * {

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { ArrowLeft, MessageSquare, PanelRight, X } from "lucide-react";
+import { ContactAvatar } from "./components/contact-avatar";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { ConversationList } from "@/features/inbox/components/conversation-list";
 import { ClientContext } from "@/features/inbox/components/client-context";
@@ -103,7 +104,7 @@ export function InboxWorkspaceLayout() {
           data-inbox-slot="list"
           inert={overlayOpen}
           className={cn(
-            "hidden min-h-0 min-w-0 flex-col overflow-hidden border-border bg-card md:flex md:w-60 md:shrink-0 md:border-r lg:w-72 xl:w-80",
+            "hidden min-h-0 min-w-0 flex-col overflow-hidden border-border bg-card md:flex md:w-60 md:shrink-0 md:border-r lg:w-72 xl:w-[19.5rem]",
             showList && "max-md:flex max-md:w-full",
           )}
         >
@@ -121,34 +122,6 @@ export function InboxWorkspaceLayout() {
             showChat && "max-md:flex",
           )}
         >
-          {contactId !== null ? (
-            <header className="flex min-h-14 shrink-0 items-center gap-2 border-b bg-card px-2 py-1.5 md:px-4">
-              <Button ref={backButton} type="button" variant="ghost" size="icon" aria-label="К списку" className="size-11 shrink-0 md:hidden" onClick={() => setPanel("list")}>
-                <ArrowLeft />
-              </Button>
-              <div className="min-w-0 flex-1">
-                <h2 className="truncate text-base font-semibold leading-5">{contact?.local_name ?? "Переписка"}</h2>
-                <p className="truncate text-xs leading-4 text-muted-foreground">
-                  {contact?.username ? `Telegram · @${contact.username}` : "Telegram"}
-                </p>
-              </div>
-              <Button
-                ref={contextButton}
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-11 shrink-0 md:data-[open=true]:bg-accent"
-                aria-label="Показать или скрыть контекст клиента"
-                aria-expanded={layout.narrow ? showContext : contextOpen}
-                data-open={contextOpen}
-                aria-controls="inbox-client-context"
-                title="Контекст клиента"
-                onClick={toggleContext}
-              >
-                <PanelRight />
-              </Button>
-            </header>
-          ) : null}
           {contactId === null ? (
             <div data-inbox-scroll="chat" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
               {conversations?.length ? (
@@ -159,7 +132,36 @@ export function InboxWorkspaceLayout() {
               ) : null}
             </div>
           ) : (
-            <ChatPanel key={contactId} />
+            <ChatPanel key={contactId} renderHeader={(selectionButton) => (
+              <header className="flex min-h-16 shrink-0 items-center gap-2 border-b bg-card px-2 py-1.5 md:px-4">
+                <Button ref={backButton} type="button" variant="ghost" size="icon" aria-label="К списку" className="size-11 shrink-0 md:hidden" onClick={() => setPanel("list")}>
+                  <ArrowLeft />
+                </Button>
+                <ContactAvatar name={contact?.local_name ?? ""} />
+                <div className="min-w-0 flex-1">
+                  <h2 className="truncate text-base font-semibold leading-5">{contact?.local_name ?? "Переписка"}</h2>
+                  <p className="truncate text-xs leading-4 text-muted-foreground">
+                    {contact?.username ? `Telegram · @${contact.username}` : "Telegram"}
+                  </p>
+                </div>
+                {selectionButton}
+                <Button
+                  ref={contextButton}
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-9 shrink-0 any-pointer-coarse:size-11 md:data-[open=true]:bg-accent"
+                  aria-label="Показать или скрыть контекст клиента"
+                  aria-expanded={layout.narrow ? showContext : contextOpen}
+                  data-open={contextOpen}
+                  aria-controls="inbox-client-context"
+                  title="Контекст клиента"
+                  onClick={toggleContext}
+                >
+                  <PanelRight />
+                </Button>
+              </header>
+            )} />
           )}
         </section>
 
@@ -177,7 +179,7 @@ export function InboxWorkspaceLayout() {
             contactId && contextOpen && "md:flex",
           )}
         >
-          <header className="flex min-h-14 shrink-0 items-center justify-between gap-2 border-b py-1.5 ps-4 pe-2">
+          <header className="flex min-h-16 shrink-0 items-center justify-between gap-2 border-b py-1.5 ps-4 pe-2">
             <h2 className="text-sm font-semibold text-foreground">Контекст клиента</h2>
             <Button ref={closeButton} type="button" variant="ghost" size="icon" aria-label="Закрыть" title="Закрыть контекст" className="size-11" onClick={closeContext}>
               <X />

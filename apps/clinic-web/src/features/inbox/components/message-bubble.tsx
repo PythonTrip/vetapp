@@ -2,11 +2,12 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Check, Clock3, PawPrint, TriangleAlert } from "lucide-react";
+import { Check, Clock3, Download, Ellipsis, PawPrint, TriangleAlert } from "lucide-react";
 import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
 import type { PatientRecord } from "@/features/patients/api";
 import { ApiError } from "@/shared/api/client";
 import { cn } from "@/shared/lib/utils";
+import { AudioPlayer } from "./audio-player";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
@@ -68,13 +69,13 @@ function MessageAttachment({ message }: { message: ConversationMessage }) {
   if (!url) return <p role="status" className="text-sm text-muted-foreground">Загрузка вложения…</p>;
   const videoSticker = kind === "sticker" && contentType === "video/webm";
   const fileName = message.attachment_file_name ?? (kind === "animated_sticker" ? "sticker.tgs" : undefined);
+  if (kind === "voice" || kind === "audio") {
+    return <AudioPlayer url={url} label={kind === "voice" ? "Голосовое" : "Аудио"} filename={fileName} />;
+  }
+  const downloadLabel = kind === "pdf" ? "Скачать PDF" : kind === "animated_sticker" ? "Скачать стикер" : "Скачать";
   return (
     <div className="space-y-2">
-      {kind === "image" && <img src={url} alt="Изображение" className="max-h-80 max-w-full rounded-md" />}
-      {(kind === "voice" || kind === "audio") && (
-        <audio src={url} controls preload="metadata" aria-label={kind === "voice" ? "Голосовое" : "Аудио"}
-          className="w-72 max-w-full" />
-      )}
+      {kind === "image" && <img src={url} alt="Изображение" className="h-56 w-56 max-w-full rounded-md bg-foreground/5 object-contain" />}
       {kind === "video" && (
         <video src={url} controls playsInline preload="metadata" aria-label="Видео"
           className="max-h-80 w-96 max-w-full rounded-md" />
@@ -91,9 +92,10 @@ function MessageAttachment({ message }: { message: ConversationMessage }) {
       <a
         href={url}
         download={fileName ?? true}
-        className="inline-flex min-h-8 items-center text-sm font-medium text-foreground underline underline-offset-2"
+        aria-label={downloadLabel} title={downloadLabel}
+        className="inline-flex min-h-6 items-center gap-1.5 text-xs text-muted-foreground hover:text-primary"
       >
-        {kind === "pdf" ? "Скачать PDF" : kind === "animated_sticker" ? "Скачать стикер" : "Скачать"}
+        <Download className="size-3.5" />{kind === "image" ? "Фото" : downloadLabel}
       </a>
     </div>
   );
@@ -185,7 +187,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   return (
     <article data-message-id={message.uuid} data-direction={message.direction} className={cn("flex flex-col gap-1", outbound ? "items-end" : "items-start")}>
       {message.author_label && !continuesGroup ? <p className="px-1 text-xs text-muted-foreground">{message.author_label}</p> : null}
-      <div className={cn("group/message flex max-w-full min-w-0 items-start gap-1 sm:max-w-[min(90%,38rem)]", outbound && "flex-row-reverse")}>
+      <div className={cn("group/message flex max-w-full min-w-0 items-start gap-1 sm:max-w-[min(92%,32rem)]", outbound && "flex-row-reverse")}>
         {canWrite && onToggleSelection ? (
           <label className="grid size-8 shrink-0 cursor-pointer place-items-center any-pointer-coarse:size-11">
             <input type="checkbox" className="size-4 accent-primary" aria-label="Выбрать сообщение" checked={selected} onChange={() => onToggleSelection(message.uuid)} />
@@ -193,7 +195,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         ) : null}
         <div className={cn(
           "min-w-0 rounded-xl px-3 py-1.5 text-sm leading-5 wrap-anywhere",
-          outbound ? "bg-accent" : "border border-border bg-card",
+          outbound ? "rounded-br-sm bg-accent" : "rounded-bl-sm border border-border bg-card",
           continuesGroup && (outbound ? "rounded-tr-sm" : "rounded-tl-sm"),
         )}>
           <MessageFile message={message} />
@@ -211,15 +213,31 @@ export const MessageBubble = React.memo(function MessageBubble({
             </span>
           </div>
         </div>
-        {canWrite && (choices.length > 0 || message.patient_uuid) ? (
+        {canWrite && (choices.length > 0 || message.patient_uuid || (message.gallery_eligible && onSaveToGallery)) ? (
           <Popover open={actionsOpen} onOpenChange={setActionsOpen}>
             <PopoverTrigger asChild>
-              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground pointer-fine:opacity-50 group-hover/message:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 any-pointer-coarse:size-11 any-pointer-coarse:opacity-100" aria-label="Метка пациента" title="Метка пациента">
-                <PawPrint aria-hidden="true" />
+              <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground pointer-fine:opacity-0 group-hover/message:opacity-100 focus:opacity-100 data-[state=open]:opacity-100 any-pointer-coarse:size-11 any-pointer-coarse:opacity-100" aria-label="Действия с сообщением" title="Действия с сообщением">
+                <Ellipsis aria-hidden="true" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent aria-label="Метка пациента" align={outbound ? "end" : "start"} collisionPadding={8} className="max-h-(--radix-popover-content-available-height) w-56 overflow-y-auto p-1.5 shadow-sm">
-              <p className="px-2 py-1 text-xs font-medium text-muted-foreground">Метка пациента</p>
+            <PopoverContent aria-label="Действия с сообщением" align={outbound ? "end" : "start"} collisionPadding={8} className="max-h-(--radix-popover-content-available-height) w-56 overflow-y-auto p-1.5 shadow-sm">
+              {canWrite && message.patient_uuid && onLinkEncounter ? (
+                <Button type="button" variant="ghost" size="sm" onClick={() => {
+                  setActionsOpen(false);
+                  if (message.patient_uuid) onLinkEncounter(message.uuid, message.patient_uuid);
+                }}>
+                  {encounterLabel}
+                </Button>
+              ) : null}
+              {canWrite && message.gallery_eligible && onSaveToGallery ? (
+                <div className="flex flex-wrap items-center gap-x-2">
+                  <Button type="button" variant="ghost" size="sm" disabled={Boolean(gallerySaveBlock)} onClick={() => { setActionsOpen(false); onSaveToGallery(message.uuid); }}>
+                    Добавить в галерею
+                  </Button>
+                  {gallerySaveBlock ? <span className="text-xs text-muted-foreground">{gallerySaveBlock}</span> : null}
+                </div>
+              ) : null}
+              {choices.length > 0 && <p className="px-2 py-1 text-xs font-medium text-muted-foreground">Метка пациента</p>}
               {choices.map((patient) => (
                 <Button key={patient.uuid} type="button" variant="ghost" size="sm" className="h-auto min-h-9 w-full justify-start whitespace-normal text-left any-pointer-coarse:min-h-11" disabled={busy} onClick={() => void tag(patient.uuid)}>
                   {patient.name}
@@ -239,23 +257,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           В галерее
         </Link>
       ) : null}
-      {canWrite && message.patient_uuid && onLinkEncounter ? (
-        <Button type="button" variant="ghost" size="sm" onClick={() => {
-          if (message.patient_uuid) onLinkEncounter(message.uuid, message.patient_uuid);
-        }}>
-          {encounterLabel}
-        </Button>
-      ) : linkedCount > 0 ? (
-        <span className="text-xs text-muted-foreground">{encounterLabel}</span>
-      ) : null}
-      {canWrite && message.gallery_eligible && onSaveToGallery ? (
-        <div className="flex flex-wrap items-center gap-x-2">
-          <Button type="button" variant="ghost" size="sm" disabled={Boolean(gallerySaveBlock)} onClick={() => onSaveToGallery(message.uuid)}>
-            Добавить в галерею
-          </Button>
-          {gallerySaveBlock ? <span className="text-xs text-muted-foreground">{gallerySaveBlock}</span> : null}
-        </div>
-      ) : null}
+      {linkedCount > 0 ? <span className="text-xs text-muted-foreground">{encounterLabel}</span> : null}
       {label ? (
         <Badge variant="secondary" className="max-w-full gap-1 rounded-full font-normal">
           <PawPrint aria-hidden="true" />

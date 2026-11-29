@@ -192,6 +192,7 @@ it("replaces the links for a historically tagged message and opens them from the
     state.messages[0] = { ...state.messages[0], linked_encounter_count: body.encounter_ids.length };
   });
   await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сообщением" }));
   fireEvent.click(await screen.findByRole("button", { name: "Связать с приёмом" }));
   let dialog = within(await screen.findByRole("dialog"));
   const checks = await dialog.findAllByRole("checkbox");
@@ -202,6 +203,7 @@ it("replaces the links for a historically tagged message and opens them from the
     message_ids: [id], encounter_ids: [first, second],
   }, expect.any(String)));
 
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сообщением" }));
   fireEvent.click(await screen.findByRole("button", { name: "Связано с приёмами · 2" }));
   dialog = within(await screen.findByRole("dialog"));
   const linked = await dialog.findAllByRole("checkbox");
@@ -209,7 +211,7 @@ it("replaces the links for a historically tagged message and opens them from the
   expect(linked[1]).toBeChecked();
   fireEvent.click(linked[1]);
   fireEvent.click(dialog.getByRole("button", { name: "Сохранить" }));
-  expect(await screen.findByRole("button", { name: "Связано с приёмами · 1" })).toBeInTheDocument();
+  expect(await screen.findByText("Связано с приёмами · 1")).toBeInTheDocument();
   expect(clientApi.put).toHaveBeenLastCalledWith("/encounter-message-links", {
     message_ids: [id], encounter_ids: [first],
   }, expect.any(String));
@@ -227,6 +229,8 @@ it("prepares an editable complaint in timestamp and UUID order and only creates 
   ];
   clientApi.post.mockResolvedValue({ uuid: encounter, patient_uuid: PATIENT });
   await openChat();
+  expect(screen.queryByRole("checkbox", { name: "Выбрать сообщение" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Выбрать сообщения" }));
   const checks = await screen.findAllByRole("checkbox", { name: "Выбрать сообщение" });
   fireEvent.click(checks[3]);
   const toolbar = within(screen.getByRole("group", { name: "Выбранные сообщения" }));
@@ -272,6 +276,7 @@ it("saves the eligible selection for its tagged patient and shows both gallery l
     return rows;
   });
   await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Выбрать сообщения" }));
   const [photo, document, ineligible] = await screen.findAllByRole("checkbox", { name: "Выбрать сообщение" });
   fireEvent.click(ineligible);
   fireEvent.click(photo);
@@ -560,8 +565,8 @@ it("renders conversation media and preserves download names", async () => {
   ];
   try {
     await openChat();
-    expect(await screen.findByLabelText("Голосовое", { selector: "audio" })).toHaveAttribute("controls");
-    expect(screen.getByLabelText("Аудио", { selector: "audio" })).toHaveAttribute("controls");
+    expect(await screen.findByLabelText("Голосовое", { selector: "audio" })).not.toHaveAttribute("controls");
+    expect(screen.getByLabelText("Аудио", { selector: "audio" })).not.toHaveAttribute("controls");
     expect(screen.getByLabelText("Видео", { selector: "video" })).toHaveAttribute("controls");
     expect(screen.getByText("Видео осмотра")).toBeInTheDocument();
     expect(screen.getByLabelText("Кружок", { selector: "video" })).toHaveClass("rounded-full");
@@ -595,7 +600,7 @@ it("tags a current patient, keeps a historical tag, and shows a rejected tag", a
   });
   await openChat();
   expect(await screen.findByText("историческая метка")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Метка пациента" }));
+  fireEvent.click(screen.getByRole("button", { name: "Действия с сообщением" }));
   expect(await screen.findByRole("button", { name: "Бруно" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Бонни" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Бруно" }));
@@ -605,7 +610,7 @@ it("tags a current patient, keeps a historical tag, and shows a rejected tag", a
     "Не удалось обновить метку",
   ));
   expect(await screen.findByText("Бруно")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Метка пациента" }));
+  fireEvent.click(screen.getByRole("button", { name: "Действия с сообщением" }));
   fireEvent.click(await screen.findByRole("button", { name: "Снять метку" }));
   await waitFor(() => expect(clientApi.patch).toHaveBeenCalledWith(
     "/messages/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20",
@@ -960,7 +965,7 @@ it("lets a viewer read a tag without sending, attaching, tagging, or retrying", 
   expect(screen.queryByRole("button", { name: "Связать с приёмом" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Подготовить жалобу" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "историческая метка" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Метка пациента" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Действия с сообщением" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Вставить шаблон" })).not.toBeInTheDocument();
   expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();

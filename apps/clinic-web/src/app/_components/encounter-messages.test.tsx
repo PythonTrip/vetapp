@@ -221,7 +221,8 @@ it("saves to the gallery and links the current encounter without writing the cli
   await openPanel();
   const article = (await screen.findByText("фото осмотра")).closest("article");
   if (!(article instanceof HTMLElement)) throw new Error("Missing message");
-  fireEvent.click(within(article).getByRole("button", { name: "Добавить в галерею" }));
+  fireEvent.click(within(article).getByRole("button", { name: "Действия с сообщением" }));
+  fireEvent.click(screen.getByRole("button", { name: "Добавить в галерею" }));
   const gallery = await screen.findByRole("dialog", { name: "Добавить в галерею" });
   await waitFor(() => expect(within(gallery).getByLabelText("Приём")).toHaveValue(ENCOUNTER));
   fireEvent.click(within(gallery).getByRole("button", { name: "Сохранить" }));
@@ -234,7 +235,8 @@ it("saves to the gallery and links the current encounter without writing the cli
     "href",
     `/patients/${PATIENT}?tab=gallery&attachment=${TAGGED}`,
   );
-  fireEvent.click(within(article).getByRole("button", { name: "Связать с приёмом" }));
+  fireEvent.click(within(article).getByRole("button", { name: "Действия с сообщением" }));
+  fireEvent.click(screen.getByRole("button", { name: "Связать с приёмом" }));
   const linker = await screen.findByRole("dialog", { name: "Связать с приёмом" });
   expect(await within(linker).findByRole("checkbox")).toBeChecked();
   fireEvent.click(within(linker).getByRole("button", { name: "Сохранить" }));

@@ -7,6 +7,7 @@ import { Loader2, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type MessagingRecipient } from "@/features/inbox/api";
+import { preparedGalleryFile } from "@/shared/lib/prepared-gallery-file";
 import { setInboxDraft, type PreparedGalleryFile } from "@/features/inbox/inbox-context";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
@@ -72,19 +73,6 @@ function AttachmentThumb({ attachment }: { attachment: AttachmentRecord }) {
   }
   if (!url) return <Skeleton className="h-40 w-full" />;
   return <img src={url} alt={attachment.caption || "Поражение"} className="h-40 w-full rounded-lg object-cover" />;
-}
-
-function preparedGalleryFile(item: AttachmentRecord): PreparedGalleryFile {
-  const caption = item.caption?.trim() ?? "";
-  const pdf = item.content_type === "application/pdf";
-  const subtype = item.content_type.split("/")[1]?.split("+")[0] || "bin";
-  const extension = item.content_type === "image/jpeg" ? "jpg" : subtype;
-  return {
-    name: caption || (pdf ? "document.pdf" : `image.${extension}`),
-    contentType: item.content_type,
-    source: "gallery",
-    id: item.uuid,
-  };
 }
 
 export function DermatologyGallery({

@@ -121,6 +121,7 @@ function seedRows() {
 
 function installGets() {
   clientApi.get.mockImplementation((url: string) => {
+    if (url === "/clinic-bot") return Promise.resolve({ status: "connected" });
     if (url === "/inbox/conversations") {
       if (state.conversationsError) return Promise.reject(state.conversationsError);
       return Promise.resolve(state.rows);
@@ -201,7 +202,7 @@ it("shows order, previews, times, unread words, and link labels", async () => {
   expect(anna).toHaveTextContent("есть текст");
   expect(anna).toHaveTextContent("Непрочитано");
   expect(anna).toHaveTextContent("Барсик, Мурка");
-  expect(within(anna).getByText("Связан")).toBeInTheDocument();
+  expect(within(anna).getByText("Клиент Анны")).toBeInTheDocument();
   expect(boris).toHaveTextContent("Изображение");
   expect(boris).not.toHaveTextContent("Непрочитано");
   expect(within(boris).getByText("Не привязан")).toBeInTheDocument();
@@ -281,6 +282,7 @@ it("uses the empty-clinic sentence only when the clinic has no conversations", a
 it("shows a loading sentence until the conversations arrive", async () => {
   let release: (rows: Record<string, unknown>[]) => void = () => undefined;
   clientApi.get.mockImplementation((url: string) => {
+    if (url === "/clinic-bot") return Promise.resolve({ status: "connected" });
     if (url === "/inbox/conversations") return new Promise((resolve) => { release = resolve; });
     if (url === "/inbox/unread-count") return Promise.resolve({ count: 0 });
     return Promise.resolve(null);
@@ -346,7 +348,7 @@ it("shares the unread count between the heading and both navigation badges", asy
   state.count = 0;
   const hidden = renderList({ shell: true });
   expect(await screen.findByRole("heading", { name: "Сообщения" })).toBeInTheDocument();
-  expect(await screen.findByText(unreadDialogLabel(0))).toBeInTheDocument();
+  expect(screen.queryByText(unreadDialogLabel(0))).not.toBeInTheDocument();
   expect(screen.queryByLabelText(unreadDialogLabel(1))).not.toBeInTheDocument();
   expect(screen.queryAllByLabelText(unreadDialogLabel(0))).toHaveLength(0);
   hidden.unmount();

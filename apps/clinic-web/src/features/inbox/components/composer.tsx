@@ -2,6 +2,9 @@
 
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { PatientRecord } from "@/features/patients/api";
+import { preparedGalleryFile } from "@/shared/lib/prepared-gallery-file";
+import { GalleryPicker } from "./gallery-picker";
 import { Files, Paperclip, Send, X } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi } from "@/features/inbox/api";
@@ -122,9 +125,9 @@ function ReplyTemplatePicker({ disabled, insert }: { disabled: boolean; insert: 
   return (
     <Popover open={open && !disabled} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 text-muted-foreground"
+        <Button type="button" variant="ghost" size="sm" className="h-10 shrink-0 text-muted-foreground"
           aria-label="Вставить шаблон" title="Вставить шаблон" disabled={disabled}>
-          <Files />
+          <Files /><span className="hidden lg:inline">Шаблоны</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent aria-label="Шаблоны ответов" side="top" align="start"
@@ -163,11 +166,13 @@ export function Composer({
   contactId,
   canWrite,
   bot,
+  patients = [],
   onSent,
 }: {
   contactId: string;
   canWrite: boolean;
   bot: ReturnType<typeof useInboxBot>;
+  patients?: PatientRecord[];
   onSent?: (messageIds: readonly string[]) => void;
 }) {
   const { drafts, setDraft } = useInbox();
@@ -275,7 +280,7 @@ export function Composer({
 
   return (
     <form
-      className="shrink-0 space-y-1.5 border-t bg-card px-3 py-2 md:px-4"
+      className="shrink-0 space-y-1.5 border-t bg-card px-3 py-2 md:px-5 md:py-3"
       onSubmit={(event) => {
         event.preventDefault();
         void send();
@@ -313,7 +318,23 @@ export function Composer({
             )}
           </div>
         ))}
-        <div className="flex min-w-0 items-end gap-1">
+          <Textarea
+            ref={replyInput}
+            id="inbox-reply"
+            rows={1}
+            value={draft.text}
+            placeholder="Написать сообщение…"
+            disabled={!canCompose || sending}
+            className="max-h-[min(8rem,25dvh)] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto rounded-md border-0 bg-transparent px-2.5 py-2 leading-5 shadow-none focus-visible:ring-1 focus-visible:ring-inset dark:bg-transparent"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }
+            }}
+            onChange={(event) => updateDraft({ text: event.target.value, file: draft.file, preparedFiles: draft.preparedFiles })}
+          />
+        <div className="flex min-w-0 items-center gap-1">
           <input
             ref={fileInput}
             aria-label="Файл"
@@ -337,31 +358,27 @@ export function Composer({
             <Paperclip />
           </Button>
           {canWrite && (
+            <GalleryPicker patients={patients} disabled={!canCompose || sending || Boolean(draft.file || summary)}
+              selected={draft.preparedFiles.map((item) => item.id)}
+              choose={(item) => updateDraft({ ...draft, preparedFiles: [...draft.preparedFiles, preparedGalleryFile(item)] })} />
+          )}
+          {canWrite && (
             <ReplyTemplatePicker key={contactId} disabled={sending}
               insert={(body) => updateDraft({ ...draft, text: draft.text ? `${draft.text}\n${body}` : body })} />
           )}
-          <Textarea
-            ref={replyInput}
-            id="inbox-reply"
-            rows={1}
-            value={draft.text}
-            placeholder="Написать в Telegram…"
-            disabled={!canCompose || sending}
-            className="max-h-[min(8rem,25dvh)] min-h-11 min-w-0 flex-1 resize-none overflow-y-auto rounded-md border-0 bg-transparent px-1 py-3 leading-5 shadow-none focus-visible:ring-1 focus-visible:ring-inset dark:bg-transparent"
-            onChange={(event) => updateDraft({ text: event.target.value, file: draft.file, preparedFiles: draft.preparedFiles })}
-          />
           <Button
             type="submit"
-            size="icon"
-            className="size-11 shrink-0"
+            size="sm"
+            className="ml-auto h-9 shrink-0"
             disabled={!canCompose || sending || !hasPayload}
             aria-label="Отправить"
             title="Отправить"
           >
-            <Send />
+            Отправить <Send />
           </Button>
         </div>
       </div>
+      <p className="hidden text-[11px] text-muted-foreground md:block">Enter — отправить · Shift + Enter — новая строка</p>
       {fileError ? <p role="alert" className="text-sm text-destructive">{fileError}</p> : null}
       {sendError ? <p role="alert" className="text-sm text-destructive">{sendError}</p> : null}
     </form>

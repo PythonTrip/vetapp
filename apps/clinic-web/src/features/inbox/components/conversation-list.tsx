@@ -1,6 +1,9 @@
 "use client";
 
 import * as React from "react";
+import { Search } from "lucide-react";
+import { useInboxBot } from "./bot-status";
+import { ContactAvatar } from "./contact-avatar";
 import { useQuery } from "@tanstack/react-query";
 import { inboxApi, inboxUnreadCountQueryKey, type InboxConversation } from "@/features/inbox/api";
 import { isNarrowClinicShell, useInbox, useInboxConversations } from "@/features/inbox/inbox-context";
@@ -76,28 +79,30 @@ function ConversationRow({ row }: { row: InboxConversation }) {
       aria-current={selected ? "true" : undefined}
       onClick={openConversation}
       className={cn(
-        "flex w-full flex-col gap-0.5 rounded-xl border border-transparent px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "flex w-full items-center gap-2.5 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         selected ? "border-primary/20 bg-primary/10 text-foreground" : "hover:bg-muted/70",
       )}
     >
-      <span className="flex items-baseline justify-between gap-3">
-        <span className={cn("flex min-w-0 items-center gap-2 text-sm", row.unread ? "font-semibold" : "font-medium")}>
-          {row.unread ? <span className="size-1.5 shrink-0 rounded-full bg-primary"><span className="sr-only">Непрочитано</span></span> : null}
-          <span className="truncate">
-            {row.local_name}
+      <ContactAvatar name={row.local_name} />
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex items-baseline justify-between gap-3">
+          <span className={cn("flex min-w-0 items-center gap-2 text-sm", row.unread ? "font-semibold" : "font-medium")}>
+            {row.unread ? <span className="size-1.5 shrink-0 rounded-full bg-primary"><span className="sr-only">Непрочитано</span></span> : null}
+            <span className="truncate">
+              {row.local_name}
+            </span>
           </span>
+          {time ? <time className="shrink-0 text-xs text-muted-foreground" dateTime={row.latest_at ?? undefined}>{time}</time> : null}
         </span>
-        {time ? <time className="shrink-0 text-xs text-muted-foreground" dateTime={row.latest_at ?? undefined}>{time}</time> : null}
-      </span>
-      {row.preview ? <span className="truncate text-sm text-muted-foreground">{row.preview}</span> : null}
-      <span className="truncate text-xs text-muted-foreground">
-        {row.client_uuid === null ? "Не привязан" : (
-          <>
-            {row.patient_names.length > 0 ? <span>{row.patient_names.join(", ")}</span> : null}
-            {row.patient_names.length > 0 ? " · " : null}
-            <span>Связан</span>
-          </>
-        )}
+        {row.preview ? <span className="truncate text-xs text-muted-foreground">{row.preview}</span> : null}
+        <span className="truncate text-xs text-muted-foreground">
+          {row.client_uuid === null ? "Не привязан" : (
+            <>
+              <span>{row.client_name ?? "Связан"}</span>
+              {row.patient_names.length > 0 && <span> · {row.patient_names.join(", ")}</span>}
+            </>
+          )}
+        </span>
       </span>
     </button>
   );
@@ -107,6 +112,7 @@ export function ConversationList() {
   const [search, setSearch] = React.useState("");
   const [filter, setFilter] = React.useState<InboxListFilter>("all");
   const conversations = useInboxConversations();
+  const bot = useInboxBot();
   const unread = useQuery({
     queryKey: inboxUnreadCountQueryKey,
     queryFn: () => inboxApi.unreadCount(),
@@ -151,10 +157,10 @@ export function ConversationList() {
 
   return (
     <Tabs value={filter} onValueChange={(value) => setFilter(value as InboxListFilter)} className="min-h-0 flex-1 gap-0">
-      <div className="shrink-0 space-y-2 border-b border-border px-3 pt-3">
+      <div className="shrink-0 space-y-3 border-b border-border px-4 pt-5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-          <h1 className="text-lg font-semibold text-foreground">Сообщения</h1>
-          {typeof count === "number" ? (
+          <h1 className="text-xl tracking-tight font-semibold text-foreground">Сообщения</h1>
+          {typeof count === "number" && count > 0 ? (
             <p className="text-xs text-muted-foreground">{unreadDialogLabel(count)}</p>
           ) : null}
         </div>
@@ -164,14 +170,17 @@ export function ConversationList() {
             <Button type="button" variant="outline" className="h-11 min-h-11" onClick={retry}>Повторить</Button>
           </div>
         ) : null}
-        <Input
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder={SEARCH_LABEL}
-          aria-label={SEARCH_LABEL}
-          className="h-11 min-h-11 shadow-none"
-        />
+        <div className="relative">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={SEARCH_LABEL}
+            aria-label={SEARCH_LABEL}
+            className="h-10 bg-muted/50 pl-9 shadow-none"
+          />
+        </div>
         <TabsList aria-label="Фильтр диалогов" className="h-auto w-full justify-start gap-0.5 rounded-none bg-transparent p-0">
           {FILTERS.map((item) => (
             <TabsTrigger
@@ -194,6 +203,11 @@ export function ConversationList() {
           {filter === item.id ? body : null}
         </TabsContent>
       ))}
+      {bot.connected && (
+        <p className="mt-auto flex shrink-0 items-center gap-2 border-t px-4 py-3 text-xs text-muted-foreground">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />Telegram подключён
+        </p>
+      )}
     </Tabs>
   );
 }

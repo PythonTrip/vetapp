@@ -297,7 +297,9 @@ it("gives the middle patient of nine focusable clinical actions with the same pa
   const card = middle.getByRole("link", { name: "Бонни" });
   const encounter = middle.getByRole("link", { name: "Создать приём для пациента Бонни" });
   const appointment = middle.getByRole("link", { name: "Запланировать визит для пациента Бонни" });
-  expect(middle.getAllByRole("link")).toEqual([card, encounter, appointment]);
+  const gallery = middle.getByRole("link", { name: "Галерея пациента" });
+  expect(gallery).toHaveAttribute("href", `/patients/${PATIENT}?tab=gallery`);
+  expect(middle.getAllByRole("link")).toEqual([card, encounter, appointment, gallery]);
   expect(card).toHaveAttribute("href", `/patients/${PATIENT}`);
   expect(encounter).toHaveAttribute("href", `/encounter?patientId=${PATIENT}`);
   expect(appointment).toHaveAttribute("href", `/schedule?patient=${PATIENT}`);
