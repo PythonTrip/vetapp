@@ -5,7 +5,7 @@ import { ArrowLeft, MessageSquare, PanelRight, X } from "lucide-react";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { ConversationList } from "@/features/inbox/components/conversation-list";
 import { ClientContext } from "@/features/inbox/components/client-context";
-import { InboxProvider, isNarrowClinicShell, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
+import { InboxProvider, isNarrowClinicShell, useInbox, useInboxContact, useInboxConversations } from "@/features/inbox/inbox-context";
 import { useReadState } from "@/features/inbox/use-read-state";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
@@ -27,6 +27,7 @@ export function InboxWorkspaceLayout() {
   const backButton = React.useRef<HTMLButtonElement>(null);
   const previousPanel = React.useRef(panel);
   const { data: contact } = useInboxContact();
+  const { data: conversations } = useInboxConversations();
   const showList = panel === "list";
   const showChat = panel === "chat";
   const showContext = panel === "context";
@@ -150,10 +151,12 @@ export function InboxWorkspaceLayout() {
           ) : null}
           {contactId === null ? (
             <div data-inbox-scroll="chat" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
-              <div className="flex h-full min-h-40 flex-col items-center justify-center gap-2 p-6 text-center">
-                <MessageSquare aria-hidden="true" className="size-6 text-muted-foreground" />
-                <h2 className="text-sm font-medium text-foreground">Выберите переписку</h2>
-              </div>
+              {conversations?.length ? (
+                <div className="flex h-full min-h-40 flex-col items-center justify-center gap-2 p-6 text-center">
+                  <MessageSquare aria-hidden="true" className="size-6 text-muted-foreground" />
+                  <h2 className="text-sm font-medium text-foreground">Выберите переписку</h2>
+                </div>
+              ) : null}
             </div>
           ) : (
             <ChatPanel key={contactId} />

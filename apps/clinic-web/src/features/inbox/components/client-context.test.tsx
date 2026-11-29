@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ClientContext } from "@/features/inbox/components/client-context";
 import { InboxProvider, useInbox } from "@/features/inbox/inbox-context";
@@ -226,8 +226,7 @@ it("creates a client from the local name without creating a patient", async () =
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
   expect(screen.getByText("Клиент Анны")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Пациенты" })).toHaveAttribute("href", "/patients");
-  expect(screen.queryByRole("link", { name: "Карточка" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Запись" })).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Пациенты" })).getAllByRole("link")).toHaveLength(1);
 });
 
 it("shows the API text when linking fails", async () => {
@@ -244,7 +243,7 @@ it("shows the API text when linking fails", async () => {
   expect(await screen.findByText("Имя уже занято")).toBeInTheDocument();
 });
 
-it("shows link history, patient actions, and hides them from a viewer", async () => {
+it("shows link history and the patient card link to a viewer without the appointment action", async () => {
   state.clientUuid = CLIENT;
   state.patients = [{ uuid: PATIENT, name: "Бонни" }];
   state.events = [
@@ -275,20 +274,35 @@ it("shows link history, patient actions, and hides them from a viewer", async ()
   expect(screen.getByText("Клиент изменён Другой клиент")).toBeInTheDocument();
   expect(screen.getByText(linked)).toBeInTheDocument();
   expect(screen.getByText(/Олег/)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Карточка" })).toHaveAttribute("href", `/patients/${PATIENT}`);
-  expect(screen.queryByRole("link", { name: "Запись" })).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Бонни" })).toHaveAttribute("href", `/patients/${PATIENT}`);
+  expect(screen.queryByRole("link", { name: /^Запись/ })).not.toBeInTheDocument();
   expect(screen.getByText("Только просмотр")).toBeInTheDocument();
   expect(screen.getByText("В вашей роли отправка сообщений недоступна")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Перейти в настройки" })).not.toBeInTheDocument();
 });
 
-it("opens the card and the existing appointment flow for a write role", async () => {
+it("gives the middle patient of nine two focusable links with the same patient ID for a write role", async () => {
   state.clientUuid = CLIENT;
-  state.patients = [{ uuid: PATIENT, name: "Бонни" }];
+  state.patients = Array.from({ length: 9 }, (_, index) => ({
+    uuid: index === 4 ? PATIENT : `66666666-6666-4666-8666-66666666666${index}`,
+    name: index === 4 ? "Бонни" : `Пациент ${index + 1}`,
+  }));
   renderContext();
-  expect(await screen.findByRole("link", { name: "Карточка" })).toHaveAttribute("href", `/patients/${PATIENT}`);
-  expect(screen.getByRole("link", { name: "Запись" })).toHaveAttribute("href", `/schedule?patient=${PATIENT}`);
-  expect(screen.getByText("Бонни")).toBeInTheDocument();
+  const patients = within(await screen.findByRole("region", { name: "Пациенты" }));
+  const rows = await patients.findAllByRole("listitem");
+  expect(rows).toHaveLength(9);
+  const middle = within(rows[4]!);
+  const card = middle.getByRole("link", { name: "Бонни" });
+  const appointment = middle.getByRole("link", { name: "Запись для пациента Бонни" });
+  expect(middle.getAllByRole("link")).toEqual([card, appointment]);
+  expect(card).toHaveAttribute("href", `/patients/${PATIENT}`);
+  expect(appointment).toHaveAttribute("href", `/schedule?patient=${PATIENT}`);
+  expect(card.tabIndex).toBe(0);
+  expect(appointment.tabIndex).toBe(0);
+  card.focus();
+  expect(card).toHaveFocus();
+  appointment.focus();
+  expect(appointment).toHaveFocus();
 });
 
 it.each([

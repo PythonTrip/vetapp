@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { inboxApi, inboxUnreadCountQueryKey, type InboxConversation } from "@/features/inbox/api";
-import { inboxConversationsQueryKey, isNarrowClinicShell, useInbox } from "@/features/inbox/inbox-context";
+import { isNarrowClinicShell, useInbox, useInboxConversations } from "@/features/inbox/inbox-context";
 import { unreadDialogLabel } from "@/features/inbox/plural";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { retryUnlessClientError } from "@/shared/api/query";
@@ -106,11 +106,7 @@ function ConversationRow({ row }: { row: InboxConversation }) {
 export function ConversationList() {
   const [search, setSearch] = React.useState("");
   const [filter, setFilter] = React.useState<InboxListFilter>("all");
-  const conversations = useQuery({
-    queryKey: inboxConversationsQueryKey,
-    queryFn: () => inboxApi.listConversations(),
-    retry: retryUnlessClientError,
-  });
+  const conversations = useInboxConversations();
   const unread = useQuery({
     queryKey: inboxUnreadCountQueryKey,
     queryFn: () => inboxApi.unreadCount(),

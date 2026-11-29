@@ -161,6 +161,14 @@ export function useInbox(): InboxState {
   return value;
 }
 
+export function useInboxConversations() {
+  return useQuery({
+    queryKey: inboxConversationsQueryKey,
+    queryFn: () => inboxApi.listConversations(),
+    retry: retryUnlessClientError,
+  });
+}
+
 export function useInboxContact() {
   const { contactId } = useInbox();
   return useQuery({

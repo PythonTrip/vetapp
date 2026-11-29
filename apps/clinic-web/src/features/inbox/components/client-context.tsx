@@ -384,24 +384,28 @@ function PatientList({ clientUuid, canWrite }: { clientUuid: string | null; canW
           ».
         </p>
       ) : null}
-      {patients.map((patient) => (
-        <div key={patient.uuid} className="space-y-2 rounded-xl bg-muted/60 p-2.5">
-          <p className="flex items-center gap-2 text-sm font-medium text-foreground wrap-anywhere">
-            <PawPrint aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0">{patient.name}</span>
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            <Button asChild variant="outline" size="sm" className="flex-1 shadow-none">
-              <Link href={`/patients/${patient.uuid}`}>Карточка</Link>
-            </Button>
-            {canWrite ? (
-              <Button asChild variant="secondary" size="sm" className="flex-1">
-                <Link href={`/schedule?patient=${patient.uuid}`}><Plus aria-hidden="true" />Запись</Link>
-              </Button>
-            ) : null}
-          </div>
-        </div>
-      ))}
+      {patients.length > 0 ? (
+        <ul className="space-y-1.5">
+          {patients.map((patient) => (
+            <li key={patient.uuid} className="flex items-center justify-between gap-2 rounded-xl bg-muted/60 p-2.5">
+              <Link
+                href={`/patients/${patient.uuid}`}
+                className="flex min-h-8 min-w-0 items-center gap-2 rounded-sm text-sm font-medium text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              >
+                <PawPrint aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 wrap-anywhere">{patient.name}</span>
+              </Link>
+              {canWrite ? (
+                <Button asChild variant="secondary" size="sm" className="shrink-0">
+                  <Link href={`/schedule?patient=${patient.uuid}`} aria-label={`Запись для пациента ${patient.name}`}>
+                    <Plus aria-hidden="true" />Запись
+                  </Link>
+                </Button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }
