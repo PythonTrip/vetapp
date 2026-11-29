@@ -40,8 +40,10 @@ function tagLabel(message: ConversationMessage, patients: PatientRecord[]): stri
 function MessageAttachment({ message }: { message: ConversationMessage }) {
   const [url, setUrl] = React.useState<string | null>(null);
   const [failed, setFailed] = React.useState(false);
-  const image = message.attachment_content_type?.startsWith("image/") ?? false;
-  const pdf = message.attachment_content_type === "application/pdf";
+  const contentType = message.attachment_content_type;
+  const kind = message.attachment_kind ?? (
+    contentType?.startsWith("image/") ? "image" : contentType === "application/pdf" ? "pdf" : null
+  );
 
   React.useEffect(() => {
     const state = { cancelled: false, url: null as string | null };
@@ -63,15 +65,34 @@ function MessageAttachment({ message }: { message: ConversationMessage }) {
 
   if (failed) return <p className="text-sm text-foreground">Вложение недоступно</p>;
   if (!url) return <p role="status" className="text-sm text-muted-foreground">Загрузка вложения…</p>;
+  const videoSticker = kind === "sticker" && contentType === "video/webm";
+  const fileName = message.attachment_file_name ?? (kind === "animated_sticker" ? "sticker.tgs" : undefined);
   return (
     <div className="space-y-2">
-      {image ? <img src={url} alt="Изображение" className="max-h-80 max-w-full rounded-md" /> : null}
+      {kind === "image" && <img src={url} alt="Изображение" className="max-h-80 max-w-full rounded-md" />}
+      {(kind === "voice" || kind === "audio") && (
+        <audio src={url} controls preload="metadata" aria-label={kind === "voice" ? "Голосовое" : "Аудио"}
+          className="w-72 max-w-full" />
+      )}
+      {kind === "video" && (
+        <video src={url} controls playsInline preload="metadata" aria-label="Видео"
+          className="max-h-80 w-96 max-w-full rounded-md" />
+      )}
+      {kind === "video_note" && (
+        <video src={url} controls playsInline preload="metadata" aria-label="Кружок"
+          className="aspect-square w-56 max-w-full rounded-full bg-black object-cover" />
+      )}
+      {kind === "sticker" && (videoSticker ? (
+        <video src={url} controls muted loop playsInline preload="metadata" aria-label="Видеостикер"
+          className="w-40 max-w-full" />
+      ) : <img src={url} alt="Стикер" className="max-h-40 max-w-full" />)}
+      {kind === "document" && <p>{fileName || "Документ"}</p>}
       <a
         href={url}
-        download
+        download={fileName ?? true}
         className="inline-flex min-h-8 items-center text-sm font-medium text-foreground underline underline-offset-2"
       >
-        {pdf ? "Скачать PDF" : "Скачать"}
+        {kind === "pdf" ? "Скачать PDF" : kind === "animated_sticker" ? "Скачать стикер" : "Скачать"}
       </a>
     </div>
   );
@@ -82,7 +103,7 @@ function MessageFile({ message }: { message: ConversationMessage }) {
     return <p className="text-sm text-foreground">Пришёл файл, он не сохранён</p>;
   }
   if (!message.has_attachment) return null;
-  return <MessageAttachment message={message} />;
+  return <MessageAttachment key={message.source_update_id} message={message} />;
 }
 
 export const MessageBubble = React.memo(function MessageBubble({

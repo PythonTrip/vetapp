@@ -11,7 +11,8 @@ from vetdietderm_api.attachments import storage
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
-from vetdietderm_api.messaging.content import validate_staff_composition
+from vetdietderm_api.messaging.attachment_kind import AttachmentKind
+from vetdietderm_api.messaging.content import store_message_file, validate_staff_composition
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ClinicReplyTemplate, ConversationMessage
 from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_conversation_count, unread_message_exists
 from vetdietderm_api.messaging.repository import clinic_contacts, clinic_messages
@@ -289,11 +290,7 @@ def send_contact_message(
     committing_message_id = None
     try:
         if attachment is not None:
-            content_type, payload = attachment
-            storage_key = storage.write_bytes(content_type, payload)
-            message.attachment_storage_key = storage_key
-            message.attachment_content_type = content_type
-            message.attachment_byte_size = len(payload)
+            storage_key = store_message_file(message, attachment)
         db.add(message)
         db.flush()
         advance_read_cursor(db, clinic_id, user_id, conversation_uuid, message)
@@ -463,22 +460,41 @@ def get_contact_link_events(contact_id: UUID, request: Request, db: DatabaseSess
     return [ContactLinkEventRead.model_validate(event) for event in list_link_events(db, clinic_id, contact_id)]
 
 
+_ATTACHMENT_PREVIEWS = {
+    "image": "Изображение",
+    "pdf": "PDF",
+    "voice": "Голосовое",
+    "audio": "Аудио",
+    "video": "Видео",
+    "video_note": "Кружок",
+    "sticker": "Стикер",
+    "animated_sticker": "Стикер",
+}
+
+
 def conversation_preview(
     body: str | None,
     *,
     has_attachment: bool,
     content_type: str | None,
     unsupported_attachment: bool,
+    attachment_kind: AttachmentKind | None = None,
+    attachment_file_name: str | None = None,
 ) -> str:
     collapsed = (body or "").replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")
     if collapsed.strip():
         return collapsed
-    media_type = (content_type or "").split(";", 1)[0].strip().lower()
-    if has_attachment and media_type.startswith("image/"):
-        return "Изображение"
-    if has_attachment and media_type == "application/pdf":
-        return "PDF"
-    if not has_attachment and unsupported_attachment:
+    if has_attachment:
+        if attachment_kind == "document":
+            return attachment_file_name or "Документ"
+        if attachment_kind is not None:
+            return _ATTACHMENT_PREVIEWS[attachment_kind]
+        media_type = (content_type or "").split(";", 1)[0].strip().lower()
+        if media_type.startswith("image/"):
+            return "Изображение"
+        if media_type == "application/pdf":
+            return "PDF"
+    elif unsupported_attachment:
         return "Файл не сохранён"
     return "Сообщение без текста"
 
@@ -492,6 +508,8 @@ def _latest_message_rows(clinic_id: UUID):
             ConversationMessage.body.label("body"),
             ConversationMessage.attachment_storage_key.label("attachment_storage_key"),
             ConversationMessage.attachment_content_type.label("attachment_content_type"),
+            ConversationMessage.attachment_kind.label("attachment_kind"),
+            ConversationMessage.attachment_file_name.label("attachment_file_name"),
             ConversationMessage.unsupported_attachment.label("unsupported_attachment"),
             func.row_number().over(
                 partition_by=ConversationMessage.conversation_uuid,
@@ -509,6 +527,8 @@ def _latest_message_rows(clinic_id: UUID):
             ranked.c.body,
             ranked.c.attachment_storage_key,
             ranked.c.attachment_content_type,
+            ranked.c.attachment_kind,
+            ranked.c.attachment_file_name,
             ranked.c.unsupported_attachment,
         )
         .where(ranked.c.rank == 1)
@@ -544,6 +564,8 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
             latest.c.body,
             latest.c.attachment_storage_key,
             latest.c.attachment_content_type,
+            latest.c.attachment_kind,
+            latest.c.attachment_file_name,
             latest.c.unsupported_attachment,
         )
         .join(
@@ -562,7 +584,7 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
     ).all()
     names = _patient_names(db, clinic_id, {contact.client_uuid for _, contact, *_ in rows if contact.client_uuid})
     listed: list[InboxConversationRead] = []
-    for conversation, contact, client_name, occurred_at, body, storage_key, content_type, unsupported in rows:
+    for conversation, contact, client_name, occurred_at, body, storage_key, content_type, kind, file_name, unsupported in rows:
         listed.append(InboxConversationRead(
             contact_uuid=contact.uuid,
             conversation_uuid=conversation.uuid,
@@ -577,6 +599,8 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
                 body,
                 has_attachment=storage_key is not None,
                 content_type=content_type,
+                attachment_kind=kind,
+                attachment_file_name=file_name,
                 unsupported_attachment=bool(unsupported),
             ),
             unread=unread_message_exists(db, clinic_id, user_id, conversation.uuid),

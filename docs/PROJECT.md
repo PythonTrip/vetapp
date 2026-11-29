@@ -75,7 +75,7 @@ Browser calls go to same-origin `/api/*`. A Next.js Route Handler proxies to Fas
 - The webhook stores private Telegram updates once in PostgreSQL. The API worker records transport completion, and cycle #13 can select those updates even after the clinic disconnects the bot.
 - A transport-complete private Telegram update becomes one inbound conversation message. Repeat deliveries do not insert a second row, and only a newer edit changes the stored message.
 - Owners and admins configure replies for /start, /help, and up to ten extra commands in «Настройки». An exact private text command queues one reply from «Бот клиники». The PostgreSQL delivery worker sends staff and bot replies to Telegram. Connecting the bot or saving its commands publishes the Telegram menu. `sent` means Telegram accepted the message. The worker skips `unconfirmed` messages on subsequent passes.
-- A conversation file uses the existing 8 MiB on-disk attachment store and has no patient gallery lesion record.
+- A conversation message can store one file up to 20 MiB on the existing attachment disk. Staff can send JPEG, PNG, WebP, GIF, PDF, Ogg/Opus voice, MP3 and M4A audio, Word and Excel documents, TXT, CSV, and MP4 or WebM video. The conversation also keeps incoming video notes and static, video, and animated stickers. Gallery and visit-request uploads have an 8 MiB limit.
 - Owners and admins manage clinic-wide reply templates with a title and body in «Настройки». Staff who can write insert a template into the editable conversation draft in «Сообщения» and send from the usual composer.
 - A conversation message has at most one Patient tag. A new tag must belong to the contact's current Client in the same clinic. A retained tag survives relinking and remains visible as a historical tag.
 - `GET /join-codes/current` returns the clinic's stored code and organization metadata. It returns no owner join link because no owner host exists
@@ -85,7 +85,7 @@ Browser calls go to same-origin `/api/*`. A Next.js Route Handler proxies to Fas
 - Stored visit requests remain. Staff confirm a real start, duration, and one of the four bookable visit types (`primary`, `secondary`, `consultation`, `supervision`); confirming also accepts a pending registration in one transaction. Existing legacy types (`recheck`, `procedure`, `telemedicine`) remain readable
 - The pending area on `/patients` has «Регистрации» and «Запросы визитов», outside patient search, refreshing every 30 seconds. Observers can read both groups and download files. Editors confirm or reject
 
-Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, English UI, S3, dose/fluids calculators, signed encounters, backup/restore, online acquiring, owner email notices, in-Telegram booking, clinic-link rotation, and conversation files other than images and PDF.
+Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, English UI, S3, dose/fluids calculators, signed encounters, backup/restore, online acquiring, owner email notices, in-Telegram booking, and clinic-link rotation.
 
 ## Product Cycle Roadmap
 
@@ -119,7 +119,7 @@ Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, 
 - **Access:** external module-auth (`MODULE_AUTH_URL`) behind a FastAPI BFF. The browser holds an opaque HttpOnly staff cookie; tokens stay in `browser_sessions`. There is no owner authentication: the API has no owner routes, and `vetapp_owner_session` is not accepted. `require_clinical_access` sets `tenant_id` from the doctor's active organization. Organization viewers are read-only except unsaved assessments. Food catalog writes require global `super_admin`.
 - **Core entities:** Client, Patient, Encounter, EncounterTemplate, ClinicalCatalogItem, Appointment, Attachment, Food, Nutrient, Diet Plan, Owner account, Clinic link, Clinic bot, Visit request, Visit questionnaire, Clinic contact, Conversation. FEDIAF edition identity is provider-owned. `guideline_standards` / `guideline_editions` remain in `public` as leftover metadata. Retained `chat_threads` are archive, not the live inbox.
 - **Nutrition analysis model:** Animal Context lets the server independently resolve an Energy Formula and a Nutrient Profile. Compatibility is species + physiological context + required fields. Adult verdicts use imported MER95/110 and MER75/100 concentration profiles. Growth and reproduction keep their published life-stage profiles. Table VII-11 stays reference data and is not auto-selected for adults.
-- **Later:** Clinic Inbox workspace (#14, in progress); additional conversation files (#15, in progress); signed encounters and specialty calculators (#16); S3. The manual post-visit charge is not a payment provider. Staff accounts live in module-auth. Client stays the owner and Patient stays the animal.
+- **Later:** Clinic Inbox workspace (#14, in progress); signed encounters and specialty calculators (#16); S3. The manual post-visit charge is not a payment provider. Staff accounts live in module-auth. Client stays the owner and Patient stays the animal.
 
 ## Data
 

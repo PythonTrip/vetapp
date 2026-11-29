@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from vetdietderm_api.appointments.schemas import AppointmentRead
 from vetdietderm_api.attachments.schemas import AttachmentRead
+from vetdietderm_api.attachments.storage import MAX_ATTACHMENT_BYTES
 from vetdietderm_api.encounters.schemas import EncounterRead
 from vetdietderm_api.patients.schemas import ClientRead, PatientRead
 
@@ -187,6 +188,12 @@ def test_clinical_records_persist_across_requests_and_attachment_storage(
     )
     assert mismatched.status_code == 400
     assert mismatched.json() == {"detail": "Приём принадлежит другому пациенту"}
+    oversized = api_client.post(
+        f"/patients/{patient.uuid}/attachments",
+        files={"file": ("lesion.png", PNG_BYTES.ljust(MAX_ATTACHMENT_BYTES + 1), "image/png")},
+    )
+    assert oversized.status_code == 413
+    assert oversized.json() == {"detail": "Файл больше 8 МБ"}
     assert not attachment_dir.exists() or list(attachment_dir.iterdir()) == []
 
     attachment = AttachmentRead.model_validate(

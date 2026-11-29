@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, with_config
 
+from vetdietderm_api.messaging.attachment_kind import AttachmentKind
+
 
 def validate_template_text(value: str) -> str:
     if not value.strip() or "\0" in value:
@@ -108,6 +110,8 @@ class ConversationMessageRead(BaseModel):
     body: str | None
     unsupported_attachment: bool
     attachment_content_type: str | None
+    attachment_kind: AttachmentKind | None
+    attachment_file_name: str | None
     has_attachment: bool
     author_user_id: UUID | None
     author_label: str | None

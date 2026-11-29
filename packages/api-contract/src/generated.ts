@@ -3146,6 +3146,10 @@ export interface components {
         ConversationMessageRead: {
             /** Attachment Content Type */
             attachment_content_type: string | null;
+            /** Attachment File Name */
+            attachment_file_name: string | null;
+            /** Attachment Kind */
+            attachment_kind: ("image" | "pdf" | "voice" | "audio" | "document" | "video" | "video_note" | "sticker" | "animated_sticker") | null;
             /** Author Label */
             author_label: string | null;
             /** Author User Id */

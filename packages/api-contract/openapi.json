@@ -2339,6 +2339,39 @@
             ],
             "title": "Attachment Content Type"
           },
+          "attachment_file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment File Name"
+          },
+          "attachment_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "image",
+                  "pdf",
+                  "voice",
+                  "audio",
+                  "document",
+                  "video",
+                  "video_note",
+                  "sticker",
+                  "animated_sticker"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Kind"
+          },
           "author_label": {
             "anyOf": [
               {
@@ -2572,6 +2605,8 @@
           "body",
           "unsupported_attachment",
           "attachment_content_type",
+          "attachment_kind",
+          "attachment_file_name",
           "has_attachment",
           "author_user_id",
           "author_label",

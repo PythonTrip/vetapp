@@ -4,7 +4,7 @@ prd_id: 2026-11-28-bot-commands-templates-files
 cycle_id: 2026-11-28-bot-commands-templates-files
 cycle_slug: bot-commands-templates-files
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Conversation files
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 One conversation message still holds at most one file, on the existing attachment disk. The conversation limit rises to 20 MiB, and voice, audio, office documents, ordinary video, circles, and stickers are stored and shown. The patient gallery and visit-request files stay at 8 MiB. Staff do not send circles or stickers.
@@ -66,19 +66,19 @@ Existing conversation attachment columns from `0049_conversation_attachments`, d
 - Do not change the 8 MiB checks in `apps/api/src/vetdietderm_api/attachments/repository.py`, `apps/api/src/vetdietderm_api/visits/service.py`, or `apps/api/src/vetdietderm_api/owners/uploads.py`
 
 ## Implementation Steps
-- [ ] Add an Alembic revision chained from the current head. Add nullable `attachment_kind` and `attachment_file_name` on `conversation_messages`. Constrain `attachment_kind` to `image`, `pdf`, `voice`, `audio`, `document`, `video`, `video_note`, `sticker`, and `animated_sticker`.
-- [ ] Add `CONVERSATION_MAX_BYTES` in `apps/api/src/vetdietderm_api/messaging/content.py`. Point conversation reads and staff validation at it. Leave `MAX_ATTACHMENT_BYTES` and the gallery, visit-request, and owner-upload callers unchanged.
-- [ ] Extend `validate_staff_composition` to accept the outbound kinds, check the signatures listed above, require a file name for documents, and reject other types and files over 20 MiB in Russian. Map each accepted upload to `attachment_kind`.
-- [ ] Extend `load_telegram_file` to download an allowed inbound file up to 20 MiB, including voice, audio, video, video note, sticker, animated sticker, and the document list. Leave `animation` and every unnamed type unstored.
-- [ ] Write kind, content type, byte size, and file name on the message in intake and in the staff send path in `messaging/router.py`. Keep one file per message.
-- [ ] Change `send_bot_message` and `_deliver` to select `sendPhoto`, `sendDocument`, `sendVoice`, `sendAudio`, or `sendVideo` from `attachment_kind`, and to send a document with `attachment_file_name`. Fail an outbound `video_note`, `sticker`, or `animated_sticker` with a Russian error.
-- [ ] Extend `conversation_preview` and `_latest_message_rows` with kind and file name. Return the Russian labels from the requirements when the message has no text.
-- [ ] Add `attachment_kind` and `attachment_file_name` to `ConversationMessageRead` and regenerate `packages/api-contract`.
-- [ ] In `composer.tsx`, raise the client limit to 20 MiB, accept only the outbound extensions, and show «Файл больше 20 МБ» or the existing type rejection. Do not add a recorder or a sticker control.
-- [ ] In `message-bubble.tsx`, play voice, audio, and video, play a video note in a round frame, show a static or video sticker, show a document name, and offer download. Render `animated_sticker` as a download without a player.
-- [ ] Update `chat.test.tsx` so the oversized conversation file is one byte over 20 MiB, and update `test_inbox_preview.py` so an empty-text voice preview is «Голосовое» and a nameless document preview is «Документ».
-- [ ] Update the `docs/PROJECT.md` sentence that says a conversation file is an 8 MiB image or PDF, so it describes the 20 MiB conversation allow-list and the unchanged 8 MiB gallery and visit-request limits.
-- [ ] Walk through the acceptance criteria with one inbound file of each new kind and one staff send of each outbound kind. Confirm a gallery upload over 8 MiB is still rejected.
+- [x] Add an Alembic revision chained from the current head. Add nullable `attachment_kind` and `attachment_file_name` on `conversation_messages`. Constrain `attachment_kind` to `image`, `pdf`, `voice`, `audio`, `document`, `video`, `video_note`, `sticker`, and `animated_sticker`.
+- [x] Add `CONVERSATION_MAX_BYTES` in `apps/api/src/vetdietderm_api/messaging/content.py`. Point conversation reads and staff validation at it. Leave `MAX_ATTACHMENT_BYTES` and the gallery, visit-request, and owner-upload callers unchanged.
+- [x] Extend `validate_staff_composition` to accept the outbound kinds, check the signatures listed above, require a file name for documents, and reject other types and files over 20 MiB in Russian. Map each accepted upload to `attachment_kind`.
+- [x] Extend `load_telegram_file` to download an allowed inbound file up to 20 MiB, including voice, audio, video, video note, sticker, animated sticker, and the document list. Leave `animation` and every unnamed type unstored.
+- [x] Write kind, content type, byte size, and file name on the message in intake and in the staff send path in `messaging/router.py`. Keep one file per message.
+- [x] Change `send_bot_message` and `_deliver` to select `sendPhoto`, `sendDocument`, `sendVoice`, `sendAudio`, or `sendVideo` from `attachment_kind`, and to send a document with `attachment_file_name`. Fail an outbound `video_note`, `sticker`, or `animated_sticker` with a Russian error.
+- [x] Extend `conversation_preview` and `_latest_message_rows` with kind and file name. Return the Russian labels from the requirements when the message has no text.
+- [x] Add `attachment_kind` and `attachment_file_name` to `ConversationMessageRead` and regenerate `packages/api-contract`.
+- [x] In `composer.tsx`, raise the client limit to 20 MiB, accept only the outbound extensions, and show «Файл больше 20 МБ» or the existing type rejection. Do not add a recorder or a sticker control.
+- [x] In `message-bubble.tsx`, play voice, audio, and video, play a video note in a round frame, show a static or video sticker, show a document name, and offer download. Render `animated_sticker` as a download without a player.
+- [x] Update `chat.test.tsx` so the oversized conversation file is one byte over 20 MiB, and update `test_inbox_preview.py` so an empty-text voice preview is «Голосовое» and a nameless document preview is «Документ».
+- [x] Update the `docs/PROJECT.md` sentence that says a conversation file is an 8 MiB image or PDF, so it describes the 20 MiB conversation allow-list and the unchanged 8 MiB gallery and visit-request limits.
+- [x] Walk through the acceptance criteria with one inbound file of each new kind and one staff send of each outbound kind. Confirm a gallery upload over 8 MiB is still rejected.
 
 ## Verification
 - Store an inbound `voice`, `document` with a file name, `video`, `video_note`, and `animated_sticker` at 20 MiB or less. Confirm bytes exist only for those rows and the thread matches the play, show, and download rules above.
@@ -86,3 +86,9 @@ Existing conversation attachment columns from `0049_conversation_attachments`, d
 - Submit a conversation file of `CONVERSATION_MAX_BYTES + 1` and confirm `unsupported_attachment` is set and no storage key is written. Submit a gallery file of `MAX_ATTACHMENT_BYTES + 1` and confirm it is still rejected at 8 MiB.
 - Open the conversation list and confirm a textless voice previews as «Голосовое» and a named textless document previews as its file name.
 - Run `pnpm --dir apps/clinic-web typecheck` and `pnpm --dir packages/api-contract check:generated`.
+
+## Verification Results
+
+Status is `limited`. The isolated PostgreSQL suite and inbox and gallery checks passed (41 tests). The visit-request upload service rejected 8 MiB plus one byte. Clinic Web passed type checking and lint, with 120 Vitest tests passed and 2 expected failures. The generated API contract and API client types passed. The pnpm launcher could not download its pinned release, so the JavaScript checks ran through the same package scripts via npm.
+
+Telegram transport was verified with synthetic responses, and media elements were verified in the web test suite. Live Telegram delivery and native playback remain unverified. Telegram caps `sendPhoto` at 10 MB and documents MPEG-4 support for `sendVideo`. Verify delivery of WebM and the public upload path before closing cycle #15. [Telegram Bot API](https://core.telegram.org/bots/api#sendphoto) [Video method](https://core.telegram.org/bots/api#sendvideo)

@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { clearPendingSendKeys } from "@/features/inbox/components/composer";
@@ -69,6 +69,8 @@ function message(partial: Record<string, unknown>): Record<string, unknown> {
     body: null,
     unsupported_attachment: false,
     attachment_content_type: null,
+    attachment_kind: null,
+    attachment_file_name: null,
     has_attachment: false,
     author_label: null,
     patient_uuid: null,
@@ -388,6 +390,40 @@ it("shows a stored image or PDF and the two missing-file sentences", async () =>
   }
 });
 
+it("renders conversation media and preserves download names", async () => {
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:message");
+  const revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  binaryApi.apiBlob.mockResolvedValue(new Blob(["file"]));
+  state.messages = [
+    message({ uuid: "voice", has_attachment: true, attachment_kind: "voice" }),
+    message({ uuid: "audio", has_attachment: true, attachment_kind: "audio" }),
+    message({ uuid: "video", has_attachment: true, attachment_kind: "video", body: "Видео осмотра" }),
+    message({ uuid: "circle", has_attachment: true, attachment_kind: "video_note" }),
+    message({ uuid: "sticker", has_attachment: true, attachment_kind: "sticker", attachment_content_type: "image/webp" }),
+    message({ uuid: "video-sticker", has_attachment: true, attachment_kind: "sticker", attachment_content_type: "video/webm" }),
+    message({ uuid: "animated", has_attachment: true, attachment_kind: "animated_sticker" }),
+    message({ uuid: "document", has_attachment: true, attachment_kind: "document", attachment_file_name: "Отчёт.docx" }),
+  ];
+  try {
+    await openChat();
+    expect(await screen.findByLabelText("Голосовое", { selector: "audio" })).toHaveAttribute("controls");
+    expect(screen.getByLabelText("Аудио", { selector: "audio" })).toHaveAttribute("controls");
+    expect(screen.getByLabelText("Видео", { selector: "video" })).toHaveAttribute("controls");
+    expect(screen.getByText("Видео осмотра")).toBeInTheDocument();
+    expect(screen.getByLabelText("Кружок", { selector: "video" })).toHaveClass("rounded-full");
+    expect(screen.getByRole("img", { name: "Стикер" })).toHaveAttribute("src", "blob:message");
+    expect(screen.getByLabelText("Видеостикер", { selector: "video" })).toHaveAttribute("controls");
+    const animated = screen.getByRole("link", { name: "Скачать стикер" });
+    expect(animated).toHaveAttribute("download", "sticker.tgs");
+    expect(animated.closest("article")?.querySelector("audio, video, img")).toBeNull();
+    const document = screen.getByText("Отчёт.docx").closest("article")!;
+    expect(within(document).getByRole("link", { name: "Скачать" })).toHaveAttribute("download", "Отчёт.docx");
+  } finally {
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+  }
+});
+
 it("tags a current patient, keeps a historical tag, and shows a rejected tag", async () => {
   state.patients = [{ uuid: PATIENT, name: "Бруно" }, { uuid: HISTORICAL, name: "Бонни" }];
   state.messages = [message({
@@ -493,10 +529,11 @@ it("keeps the draft, refuses a second or invalid file, and reuses the idempotenc
   expect(send).toBeEnabled();
 
   const input = screen.getByLabelText("Файл");
-  fireEvent.change(input, { target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] } });
-  expect(await screen.findByRole("alert")).toHaveTextContent("Допустимы JPEG, PNG, WebP, GIF и PDF");
-  fireEvent.change(input, { target: { files: [new File([new Uint8Array(8 * 1024 * 1024 + 1)], "big.png", { type: "image/png" })] } });
-  expect(await screen.findByRole("alert")).toHaveTextContent("Файл больше 8 МБ");
+  expect(input).toHaveAttribute("accept", ".jpg,.jpeg,.png,.webp,.gif,.pdf,.ogg,.opus,.mp3,.m4a,.doc,.docx,.xls,.xlsx,.txt,.csv,.mp4,.webm");
+  fireEvent.change(input, { target: { files: [new File(["sticker"], "sticker.tgs", { type: "application/gzip" })] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Допустимы изображения");
+  fireEvent.change(input, { target: { files: [new File([new Uint8Array(20 * 1024 * 1024 + 1)], "big.png", { type: "image/png" })] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Файл больше 20 МБ");
 
   const picture = new File(["png"], "skin.png", { type: "image/png" });
   fireEvent.change(input, { target: { files: [picture] } });

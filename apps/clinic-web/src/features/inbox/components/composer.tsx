@@ -15,15 +15,11 @@ import { Label } from "@/shared/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 import { Textarea } from "@/shared/ui/textarea";
 
-const MAX_FILE_BYTES = 8 * 1024 * 1024;
-const ALLOWED_FILE_TYPES = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/gif",
-  "application/pdf",
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const ALLOWED_FILE_EXTENSIONS = new Set([
+  ".jpg", ".jpeg", ".png", ".webp", ".gif", ".pdf", ".ogg", ".opus", ".mp3",
+  ".m4a", ".doc", ".docx", ".xls", ".xlsx", ".txt", ".csv", ".mp4", ".webm",
 ]);
-const ALLOWED_FILE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "pdf"]);
 const EMPTY_DRAFT: InboxDraft = { text: "", file: null };
 
 const pendingSendKeys = new Map<string, { fingerprint: string; key: string }>();
@@ -56,11 +52,11 @@ function dropChangedIdempotencyKey(contactId: string, draft: InboxDraft) {
 }
 
 function fileRejection(file: File): string | null {
-  const type = file.type.toLowerCase();
-  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-  const allowed = type ? ALLOWED_FILE_TYPES.has(type) : ALLOWED_FILE_EXTENSIONS.has(extension);
-  if (!allowed) return "Допустимы JPEG, PNG, WebP, GIF и PDF";
-  if (file.size > MAX_FILE_BYTES) return "Файл больше 8 МБ";
+  if (file.size > MAX_FILE_BYTES) return "Файл больше 20 МБ";
+  const dot = file.name.lastIndexOf(".");
+  if (dot <= 0 || !ALLOWED_FILE_EXTENSIONS.has(file.name.slice(dot).toLowerCase())) {
+    return "Допустимы изображения, PDF, OGG, OPUS, MP3, M4A, документы Word и Excel, TXT, CSV, MP4 и WebM";
+  }
   return null;
 }
 
@@ -219,7 +215,7 @@ export function Composer({
             ref={fileInput}
             aria-label="Файл"
             type="file"
-            accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.jpg,.jpeg,.png,.webp,.gif,.pdf"
+            accept={[...ALLOWED_FILE_EXTENSIONS].join(",")}
             className="sr-only"
             tabIndex={-1}
             disabled={!canCompose || sending || draft.file !== null}
