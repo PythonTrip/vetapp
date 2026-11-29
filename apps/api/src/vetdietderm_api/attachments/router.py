@@ -7,7 +7,13 @@ from loguru import logger
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.attachments import repository
-from vetdietderm_api.attachments.schemas import AttachmentKind, AttachmentRead, AttachmentsFromMessages, AttachmentUpdate
+from vetdietderm_api.attachments.schemas import (
+    AttachmentKind,
+    AttachmentRead,
+    AttachmentsFromMessages,
+    AttachmentUpdate,
+    BodyRegion,
+)
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.db import get_session
 
@@ -46,7 +52,7 @@ def upload_patient_attachment(
     file: Annotated[UploadFile, File()],
     kind: Annotated[AttachmentKind, Form()] = AttachmentKind.lesion_photo,
     caption: Annotated[str | None, Form()] = None,
-    body_region: Annotated[str | None, Form()] = None,
+    body_region: Annotated[BodyRegion | None, Form()] = None,
     vas_score: Annotated[int | None, Form()] = None,
     encounter_uuid: Annotated[UUID | None, Form()] = None,
 ) -> AttachmentRead:

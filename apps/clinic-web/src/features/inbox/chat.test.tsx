@@ -762,13 +762,45 @@ it("sends each prepared gallery file on confirmation, with the draft text only o
   expect(reply).toHaveValue("Только этот текст");
   expect(screen.getByText("Осмотр")).toBeInTheDocument();
 
-  binaryApi.apiUpload.mockResolvedValue({ uuid: "sent" });
+  fireEvent.change(reply, { target: { value: "Другой текст" } });
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent-2" });
   fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
-  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(4));
-  expect((binaryApi.apiUpload.mock.calls[2]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(firstKey);
-  expect((binaryApi.apiUpload.mock.calls[3]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(secondKey);
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(3));
+  const retried = binaryApi.apiUpload.mock.calls[2];
+  expect([...(retried?.[1] as FormData).entries()]).toEqual([["gallery_attachment_id", pdf]]);
+  expect((retried?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(secondKey);
+  expect(binaryApi.apiUpload.mock.calls.filter((call) => (call[1] as FormData).get("gallery_attachment_id") === photo)).toHaveLength(1);
+  expect((binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(firstKey);
   await waitFor(() => expect(reply).toHaveValue(""));
   expect(screen.queryByText("Осмотр")).not.toBeInTheDocument();
+});
+
+it("does not queue a sent gallery file again after the rejected file is removed", async () => {
+  await openChat();
+  const photo = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const pdf = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+  setInboxDraft(CONTACT, {
+    text: "Только этот текст",
+    file: null,
+    preparedFiles: [
+      { name: "Осмотр", contentType: "image/jpeg", source: "gallery", id: photo },
+      { name: "document.pdf", contentType: "application/pdf", source: "gallery", id: pdf },
+    ],
+  });
+  binaryApi.apiUpload
+    .mockResolvedValueOnce({ uuid: "sent-1" })
+    .mockRejectedValueOnce(new ApiError("Файл больше 20 МБ", 413));
+  fireEvent.click(await screen.findByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2));
+  const queuedKey = (binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"];
+
+  fireEvent.click(screen.getByRole("button", { name: "Убрать document.pdf" }));
+  expect(screen.queryByText("document.pdf")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(screen.queryByText("Осмотр")).not.toBeInTheDocument());
+  expect(binaryApi.apiUpload).toHaveBeenCalledTimes(2);
+  expect((binaryApi.apiUpload.mock.calls[0]?.[4] as { "Idempotency-Key": string })["Idempotency-Key"]).toBe(queuedKey);
+  expect(screen.getByLabelText("Ответ в Telegram")).toHaveValue("");
 });
 
 it("confirms the prepared visit summary and its gallery selection in one request", async () => {

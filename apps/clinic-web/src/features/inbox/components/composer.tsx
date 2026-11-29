@@ -24,8 +24,22 @@ const EMPTY_DRAFT: InboxDraft = { text: "", file: null, preparedFiles: [] };
 
 const pendingSendKeys = new Map<string, { fingerprint: string; keys: string[] }>();
 
+type PreparedAttempt = {
+  key: string;
+  queued: boolean;
+  carriedText: string;
+};
+
+type PreparedBatch = {
+  textQueued: boolean;
+  items: Map<string, PreparedAttempt>;
+};
+
+const preparedBatches = new Map<string, PreparedBatch>();
+
 export function clearPendingSendKeys() {
   pendingSendKeys.clear();
+  preparedBatches.clear();
 }
 
 function draftFingerprint(draft: InboxDraft): string {
@@ -54,6 +68,36 @@ function forgetIdempotencyKey(contactId: string) {
 function dropChangedIdempotencyKey(contactId: string, draft: InboxDraft) {
   const pending = pendingSendKeys.get(contactId);
   if (pending && pending.fingerprint !== draftFingerprint(draft)) pendingSendKeys.delete(contactId);
+}
+
+function preparedBatch(contactId: string): PreparedBatch {
+  let batch = preparedBatches.get(contactId);
+  if (!batch) {
+    batch = { textQueued: false, items: new Map() };
+    preparedBatches.set(contactId, batch);
+  }
+  return batch;
+}
+
+function retainPreparedAttempts(contactId: string, draft: InboxDraft) {
+  const batch = preparedBatches.get(contactId);
+  if (!batch) return;
+  if (draft.preparedFiles.length === 0) {
+    preparedBatches.delete(contactId);
+    return;
+  }
+  const ids = new Set(draft.preparedFiles.map((item) => item.id));
+  for (const id of batch.items.keys()) {
+    if (!ids.has(id)) batch.items.delete(id);
+  }
+}
+
+function attemptFor(batch: PreparedBatch, id: string, itemText: string): PreparedAttempt {
+  const existing = batch.items.get(id);
+  if (existing && (existing.queued || existing.carriedText === itemText)) return existing;
+  const created = { key: globalThis.crypto.randomUUID(), queued: false, carriedText: itemText };
+  batch.items.set(id, created);
+  return created;
 }
 
 function fileRejection(file: File): string | null {
@@ -124,7 +168,7 @@ export function Composer({
   contactId: string;
   canWrite: boolean;
   bot: ReturnType<typeof useInboxBot>;
-  onSent?: () => void;
+  onSent?: (messageIds: readonly string[]) => void;
 }) {
   const { drafts, setDraft } = useInbox();
   const queryClient = useQueryClient();
@@ -153,6 +197,7 @@ export function Composer({
 
   function updateDraft(next: InboxDraft) {
     dropChangedIdempotencyKey(contactId, next);
+    retainPreparedAttempts(contactId, next);
     setDraft(contactId, next);
   }
 
@@ -175,35 +220,45 @@ export function Composer({
     if (!canCompose || sending || (!text && !draft.file && prepared.length === 0)) return;
     setSending(true);
     setSendError(null);
+    const sentIds: string[] = [];
     try {
       if (summary) {
         const body = new FormData();
         if (text) body.append("text", text);
         body.append("visit_summary_artifact_id", summary.id);
         // The server queues the entire immutable selection in one transaction.
-        await inboxApi.sendMessage(contactId, body, idempotencyKeyFor(contactId, draft));
+        const sent = await inboxApi.sendMessage(contactId, body, idempotencyKeyFor(contactId, draft));
+        sentIds.push(sent.uuid);
       } else if (prepared.length === 0) {
         const body = new FormData();
         if (text) body.append("text", text);
         if (draft.file) body.append("file", draft.file);
-        await inboxApi.sendMessage(contactId, body, idempotencyKeyFor(contactId, draft));
+        const sent = await inboxApi.sendMessage(contactId, body, idempotencyKeyFor(contactId, draft));
+        sentIds.push(sent.uuid);
       } else {
-        const keys = idempotencyKeysFor(contactId, draft, prepared.length);
-        for (const [index, item] of prepared.entries()) {
-          const key = keys[index];
-          if (key === undefined) throw new Error("Missing idempotency key");
+        const batch = preparedBatch(contactId);
+        let offerText = !batch.textQueued;
+        for (const item of prepared) {
+          if (batch.items.get(item.id)?.queued) continue;
+          const itemText = offerText ? text : "";
+          offerText = false;
+          const attempt = attemptFor(batch, item.id, itemText);
           const body = new FormData();
-          if (index === 0 && text) body.append("text", text);
+          if (itemText) body.append("text", itemText);
           body.append("gallery_attachment_id", item.id);
-          await inboxApi.sendMessage(contactId, body, key);
+          const sent = await inboxApi.sendMessage(contactId, body, attempt.key);
+          sentIds.push(sent.uuid);
+          attempt.queued = true;
+          if (itemText) batch.textQueued = true;
         }
       }
       forgetIdempotencyKey(contactId);
       updateDraft({ text: "", file: null, preparedFiles: [] });
       setFileError(null);
-      onSent?.();
+      onSent?.(sentIds);
       await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) }).catch(() => undefined);
     } catch (error) {
+      if (sentIds.length > 0) onSent?.(sentIds);
       if (prepared.length > 0) {
         await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) }).catch(() => undefined);
       }

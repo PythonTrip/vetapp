@@ -643,6 +643,47 @@ def test_gallery_files_queue_without_clinical_metadata(delivery_app, staff_clien
         assert after == before
 
 
+def test_gallery_send_rejects_a_contact_rebound_to_another_client(delivery_app, staff_client):
+    jpeg = b"\xff\xd8\xffrebind-jpeg"
+    with staff_client(delivery_app, "editor@example.test") as staff:
+        owner = staff.post("/clients", json={"name": "Владелец"}).json()
+        other = staff.post("/clients", json={"name": "Другой владелец"}).json()
+        patient = staff.post("/patients", json={
+            "client_uuid": owner["uuid"], "name": "Рекс", "species": "dog",
+        }).json()
+        photo = staff.post(
+            f"/patients/{patient['uuid']}/attachments",
+            data={"kind": "lesion_photo", "caption": "Спина"},
+            files={"file": ("lesion.jpg", jpeg, "image/jpeg")},
+        )
+        assert photo.status_code == 201, photo.text
+        photo_id = photo.json()["uuid"]
+        current = _owner_contact(9301, UUID(owner["uuid"]), "Анна")
+        rebound = _owner_contact(9302, UUID(owner["uuid"]), "Борис")
+        kept = _send(
+            staff, f"/contacts/{current}/messages", "kept",
+            data={"gallery_attachment_id": photo_id},
+        )
+        assert kept.status_code == 201, kept.text
+        moved = staff.put(f"/contacts/{rebound}/client", json={"client_uuid": other["uuid"]})
+        assert moved.status_code == 200, moved.text
+        rejected = _send(
+            staff, f"/contacts/{rebound}/messages", "rebound",
+            data={"text": "Черновик", "gallery_attachment_id": photo_id},
+        )
+        assert rejected.status_code == 404
+        assert rejected.json()["detail"] == "Файл не найден"
+        with get_session_factory()() as db:
+            queued = db.scalar(select(ConversationMessage.uuid).where(
+                ConversationMessage.telegram_chat_id == 9302,
+                ConversationMessage.direction == "outbound",
+            ))
+            stored = db.get(Attachment, UUID(photo_id))
+        assert queued is None
+        assert stored.caption == "Спина"
+        assert stored.owner_visible is False
+
+
 def test_visit_summary_queues_an_immutable_preview_and_gallery_files(delivery_app, staff_client, monkeypatch):
     jpeg = b"\xff\xd8\xffgallery-jpeg"
     with staff_client(delivery_app, "editor@example.test") as staff:

@@ -1288,6 +1288,7 @@
           "body_region": {
             "anyOf": [
               {
+                "maxLength": 128,
                 "type": "string"
               },
               {
@@ -1320,14 +1321,8 @@
             "title": "Encounter Uuid"
           },
           "kind": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/AttachmentKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/AttachmentKind",
+            "title": "Kind"
           },
           "owner_visible": {
             "anyOf": [
@@ -1529,6 +1524,7 @@
           "body_region": {
             "anyOf": [
               {
+                "maxLength": 128,
                 "type": "string"
               },
               {
@@ -1592,6 +1588,7 @@
           "body_region": {
             "anyOf": [
               {
+                "maxLength": 128,
                 "type": "string"
               },
               {
@@ -1732,6 +1729,7 @@
           "email": {
             "anyOf": [
               {
+                "maxLength": 255,
                 "type": "string"
               },
               {
@@ -1741,6 +1739,7 @@
             "title": "Email"
           },
           "name": {
+            "maxLength": 255,
             "minLength": 1,
             "title": "Name",
             "type": "string"
@@ -1748,6 +1747,7 @@
           "phone": {
             "anyOf": [
               {
+                "maxLength": 64,
                 "type": "string"
               },
               {
@@ -1823,6 +1823,7 @@
           "email": {
             "anyOf": [
               {
+                "maxLength": 255,
                 "type": "string"
               },
               {
@@ -1832,20 +1833,15 @@
             "title": "Email"
           },
           "name": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
           },
           "phone": {
             "anyOf": [
               {
+                "maxLength": 64,
                 "type": "string"
               },
               {

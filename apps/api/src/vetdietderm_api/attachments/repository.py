@@ -170,7 +170,7 @@ def create_attachment(
     if content_type not in ALLOWED_CONTENT_TYPES:
         raise _bad_request("Допустимы JPEG, PNG, WebP, GIF и PDF")
 
-    payload = upload.file.read()
+    payload = upload.file.read(MAX_ATTACHMENT_BYTES + 1)
     if not payload:
         raise _bad_request("Файл пустой")
     if len(payload) > MAX_ATTACHMENT_BYTES:

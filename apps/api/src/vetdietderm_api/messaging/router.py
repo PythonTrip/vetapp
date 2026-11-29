@@ -274,6 +274,20 @@ def _visit_summary_for_send(
     return artifact, encounter
 
 
+def _gallery_for_send(
+    db: Session, clinic_id: UUID, contact: ClinicContact, attachment_id: UUID,
+) -> Attachment:
+    gallery = db.scalar(select(Attachment).join(Patient, Patient.uuid == Attachment.patient_uuid).where(
+        Attachment.uuid == attachment_id,
+        Attachment.tenant_id == clinic_id,
+        Patient.tenant_id == clinic_id,
+        Patient.client_uuid == contact.client_uuid,
+    ).with_for_update(read=True, of=(Attachment, Patient)))
+    if gallery is None:
+        raise HTTPException(404, "Файл не найден")
+    return gallery
+
+
 def _visit_summary_file(storage_key: str, name: str) -> MessageFile:
     try:
         return message_file_from_storage(storage_key, file_name=name)
@@ -331,9 +345,7 @@ def send_contact_message(
             text, _visit_summary_file(artifact.storage_key, visit_summary.PDF_NAME),
         )
     elif gallery_attachment_id is not None:
-        gallery = db.get(Attachment, gallery_attachment_id)
-        if gallery is None:
-            raise HTTPException(404, "Файл не найден")
+        gallery = _gallery_for_send(db, clinic_id, contact, gallery_attachment_id)
         body, attachment = compose_staff_message(text, message_file_from_storage(gallery.storage_key))
     else:
         body, attachment = validate_staff_composition(text, upload)

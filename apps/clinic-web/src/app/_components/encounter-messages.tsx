@@ -134,8 +134,7 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
   const [selectedMessageIds, setSelectedMessageIds] = React.useState<string[]>([]);
   const [galleryMessageIds, setGalleryMessageIds] = React.useState<string[] | null>(null);
   const [encounterLink, setEncounterLink] = React.useState<{ messageIds: string[]; patientId: string } | null>(null);
-  const [sentBaseline, setSentBaseline] = React.useState<ReadonlySet<string> | null>(null);
-  const loadedIds = React.useRef<Set<string>>(new Set());
+  const [sentMessageIds, setSentMessageIds] = React.useState<ReadonlySet<string>>(() => new Set());
   const contactIds = React.useRef<string[]>([]);
   useEncounterFeedRefresh(encounterId, patientId);
 
@@ -167,18 +166,16 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
     })),
   });
   const ordered = messageQueries.flatMap((query) => query.data ?? []).slice().sort(compareMessages);
-  loadedIds.current = new Set(ordered.map((message) => message.uuid));
   const activeContactId = conversations.some((link) => link.contact_uuid === chosenContactId)
     ? chosenContactId
     : conversations.find((link) => link.has_current_patient_tag)?.contact_uuid ?? conversations[0]?.contact_uuid ?? null;
   const visible = ordered.filter((message) => {
     if (scope === "client") return true;
     if (message.patient_uuid === patientId) return true;
-    // Replies leave the server untagged. Keep only those sent from this open panel in the patient feed.
-    return sentBaseline !== null
-      && message.direction === "outbound"
+    // Replies leave the server untagged. Show only UUIDs this panel received back from send.
+    return message.direction === "outbound"
       && !message.patient_uuid
-      && !sentBaseline.has(message.uuid);
+      && sentMessageIds.has(message.uuid);
   });
   const patients = patientsQuery.data ?? EMPTY_PATIENTS;
   const selectedMessages = visible.filter((message) => selectedMessageIds.includes(message.uuid));
@@ -198,8 +195,13 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
   const feedError = conversationsQuery.error ?? messageQueries.find((query) => query.error)?.error;
   const feedReady = conversationsQuery.isSuccess && messageQueries.every((query) => !query.isPending);
 
-  const revealSent = React.useCallback(() => {
-    setSentBaseline((current) => current ?? new Set(loadedIds.current));
+  const rememberSent = React.useCallback((messageIds: readonly string[]) => {
+    if (messageIds.length === 0) return;
+    setSentMessageIds((current) => {
+      const next = new Set(current);
+      for (const id of messageIds) next.add(id);
+      return next;
+    });
   }, []);
 
   const retry = React.useCallback(async (messageId: string) => {
@@ -378,7 +380,7 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
         ))}
       </div>
       {canWrite && activeContactId ? (
-        <Composer contactId={activeContactId} canWrite={canWrite} bot={bot} onSent={revealSent} />
+        <Composer contactId={activeContactId} canWrite={canWrite} bot={bot} onSent={rememberSent} />
       ) : null}
       {canWrite && galleryMessageIds ? (
         <GallerySaveDialog

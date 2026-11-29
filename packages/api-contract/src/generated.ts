@@ -3037,7 +3037,8 @@ export interface components {
             caption?: string | null;
             /** Encounter Uuid */
             encounter_uuid?: string | null;
-            kind?: components["schemas"]["AttachmentKind"] | null;
+            /** Kind */
+            kind?: components["schemas"]["AttachmentKind"];
             /** Owner Visible */
             owner_visible?: boolean | null;
             /** Vas Score */
@@ -3159,7 +3160,7 @@ export interface components {
             /** Email */
             email?: string | null;
             /** Name */
-            name?: string | null;
+            name?: string;
             /** Phone */
             phone?: string | null;
         };

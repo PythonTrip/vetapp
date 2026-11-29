@@ -252,19 +252,17 @@ it("saves to the gallery and links the current encounter without writing the cli
 });
 
 it("queues a reply and then blocks send when the bot is disconnected", async () => {
+  const queued = message({
+    uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4",
+    direction: "outbound",
+    origin: "telegram",
+    body: "ответ владельцу",
+    delivery_status: "queued",
+    occurred_at: new Date().toISOString(),
+  });
   binaryApi.apiUpload.mockImplementation(async () => {
-    state.messages = [
-      ...state.messages,
-      message({
-        uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4",
-        direction: "outbound",
-        origin: "telegram",
-        body: "ответ владельцу",
-        delivery_status: "queued",
-        occurred_at: new Date().toISOString(),
-      }),
-    ];
-    return { uuid: "sent" };
+    state.messages = [...state.messages, queued];
+    return queued;
   });
   await openPanel();
   await screen.findByText("зуд у Рекса");
@@ -286,6 +284,23 @@ it("queues a reply and then blocks send when the bot is disconnected", async () 
   expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
   expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
+});
+
+it("keeps a concurrent untagged reply outside the patient feed after sending", async () => {
+  const ownReply = message({ uuid: "own-reply", direction: "outbound", body: "Ответ из приёма" });
+  const otherReply = message({ uuid: "other-reply", direction: "outbound", body: "Ответ из другого окна" });
+  binaryApi.apiUpload.mockImplementation(async () => {
+    state.messages = [...state.messages, ownReply, otherReply];
+    return ownReply;
+  });
+  await openPanel();
+  await screen.findByText("зуд у Рекса");
+  fireEvent.change(screen.getByLabelText("Ответ в Telegram"), { target: { value: ownReply.body } });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  expect(await screen.findByText("Ответ из приёма")).toBeInTheDocument();
+  expect(screen.queryByText("Ответ из другого окна")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Вся переписка клиента" }));
+  expect(await screen.findByText("Ответ из другого окна")).toBeInTheDocument();
 });
 
 it("shows the feed and linked messages to a viewer without write controls", async () => {

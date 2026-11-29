@@ -1,8 +1,13 @@
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
+
+
+BodyRegion = Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)]
 
 
 class AttachmentKind(StrEnum):
@@ -10,27 +15,20 @@ class AttachmentKind(StrEnum):
     document = "document"
 
 
-def _blank_to_none(value: str | None) -> str | None:
-    if value is None:
-        return None
-    stripped = value.strip()
-    return stripped or None
-
-
 class AttachmentUpdate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     encounter_uuid: UUID | None = None
-    kind: AttachmentKind | None = None
+    kind: AttachmentKind | MISSING = MISSING
     caption: str | None = None
-    body_region: str | None = None
+    body_region: BodyRegion | None = None
     vas_score: int | None = Field(default=None, ge=1, le=10)
     owner_visible: bool | None = None
 
-    @field_validator("caption", "body_region", mode="before")
+    @field_validator("caption", "body_region")
     @classmethod
     def empty_optional_to_none(cls, value: str | None) -> str | None:
-        return _blank_to_none(value)
+        return value or None
 
 
 class AttachmentsFromMessages(BaseModel):
@@ -38,7 +36,7 @@ class AttachmentsFromMessages(BaseModel):
 
     message_ids: list[UUID] = Field(min_length=1)
     caption: str | None = None
-    body_region: str | None = Field(default=None, max_length=128)
+    body_region: BodyRegion | None = None
     encounter_uuid: UUID | None = None
 
 
