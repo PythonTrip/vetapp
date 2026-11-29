@@ -11,9 +11,10 @@ import { formatDateTime } from "@/shared/lib/date-time";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/shared/ui/dialog";
 
-export function EncounterLinkDialog({ messageIds, patientId, onClose, onSaved }: {
+export function EncounterLinkDialog({ messageIds, patientId, preselectedEncounterId, onClose, onSaved }: {
   messageIds: string[];
   patientId: string;
+  preselectedEncounterId?: string;
   onClose: () => void;
   onSaved: (messageIds: string[], count: number) => Promise<void>;
 }) {
@@ -24,7 +25,9 @@ export function EncounterLinkDialog({ messageIds, patientId, onClose, onSaved }:
     retry: retryUnlessClientError,
     refetchOnMount: "always",
   });
-  const [choices, setChoices] = React.useState<Record<string, boolean>>({});
+  const [choices, setChoices] = React.useState<Record<string, boolean>>(() =>
+    preselectedEncounterId ? { [preselectedEncounterId]: true } : {},
+  );
   const rows = (encounters.data ?? []).map((encounter) => {
     const count = messageIds.filter((id) => links.data?.[id]?.includes(encounter.uuid)).length;
     return {

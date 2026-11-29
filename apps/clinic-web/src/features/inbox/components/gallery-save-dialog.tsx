@@ -22,6 +22,7 @@ export function GallerySaveDialog({
   patientsPending,
   patientsError,
   blocked,
+  initialEncounterId,
   onClose,
   onSaved,
 }: {
@@ -30,6 +31,7 @@ export function GallerySaveDialog({
   patientsPending: boolean;
   patientsError: unknown;
   blocked?: string;
+  initialEncounterId?: string;
   onClose: () => void;
   onSaved: (rows: AttachmentRecord[]) => Promise<void>;
 }) {
@@ -37,7 +39,7 @@ export function GallerySaveDialog({
   const [patientId, setPatientId] = React.useState(
     taggedPatient && messages.every((message) => message.patient_uuid === taggedPatient) ? taggedPatient : "",
   );
-  const [encounterId, setEncounterId] = React.useState("");
+  const [encounterId, setEncounterId] = React.useState(initialEncounterId ?? "");
   const [caption, setCaption] = React.useState("");
   const [region, setRegion] = React.useState("");
   const choices = patients.filter((patient) => !taggedPatient || patient.uuid === taggedPatient);

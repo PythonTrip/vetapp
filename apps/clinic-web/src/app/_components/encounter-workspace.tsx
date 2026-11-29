@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/shared/ui/button";
+import { EncounterMessages } from "@/app/_components/encounter-messages";
 import { PlanEditor } from "@/features/encounters/components/plan-editor";
 import { ClinicalFormBuilder } from "@/features/clinical-builder/components/clinical-form-builder";
 import { Input } from "@/shared/ui/input";
@@ -457,6 +458,9 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
 
       {contextReady && selectedPatient ? (
         <>
+          {editingEncounterId ? (
+            <EncounterMessages key={editingEncounterId} encounterId={editingEncounterId} patientId={selectedPatient.uuid} />
+          ) : null}
           <section className="grid min-w-0 grid-cols-1 gap-4 rounded-2xl border bg-card p-4 [&>div]:min-w-0 sm:p-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
             <div className="space-y-2">
               <Label htmlFor="chief-complaint">Жалоба</Label>

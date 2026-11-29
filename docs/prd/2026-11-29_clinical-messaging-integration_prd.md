@@ -58,19 +58,11 @@ One message may be linked to many encounters, and one encounter may be linked to
 
 Inbox patient context also gains «Создать приём» and «Запланировать визит» with the patient preselected. Selected messages may prepare a draft complaint input, but only as a separate explicit action, not as part of linking.
 
-### Add owner text into clinical fields
-
-Selected message text can be moved into editable encounter fields: complaint, anamnesis, or plan. This is separate from linking and requires a clinician-confirmed action such as «Добавить в жалобы», «Добавить в анамнез», or «Добавить в план».
-
-When multiple messages are chosen, the system assembles one editable draft from the owner's original wording in chronological order. It does not paraphrase, summarize, or reinterpret the owner's words. Source metadata is preserved separately from the clinical text and does not clutter the complaint field with dates, timestamps, or technical references.
-
-Adding owner text never overwrites existing clinician-written content. The clinician confirms the insertion target and can edit the resulting text before saving. Objective findings, exam content, and diagnoses are never auto-populated from message content.
-
 ### Encounter-side message workspace
 
 Each encounter shows linked messages and linked message attachments with navigation back to the original conversation. The encounter workspace also gains a collapsible messaging panel.
 
-By default, that panel shows messages tagged with the current patient. The clinician can switch to the full client conversation when needed. From that panel, an authorized staff member can read, reply, save attachments to the gallery, associate messages with the encounter, and transfer selected text into complaint, anamnesis, or plan using the explicit clinician-confirmed actions above.
+By default, that panel shows messages tagged with the current patient. The clinician can switch to the full client conversation when needed. From that panel, an authorized staff member can read, reply, save attachments to the gallery, and associate messages with the encounter. The clinician writes complaint, anamnesis, and plan in the encounter form.
 
 Real-time updates, delivery states, retry behavior, bot-disconnection handling, and role-based permissions continue to follow the existing inbox and messaging contracts.
 
@@ -82,7 +74,7 @@ The document sent to the owner must be preserved as the exact version that was p
 
 ## Changed Existing Functionality
 
-The inbox thread gains gallery-save, encounter-link, and clinical-transfer actions on compatible messages and on selected groups. The patient gallery gains explicit send-to-owner actions and source provenance display. The encounter workspace gains linked-message display, a collapsible messaging panel, and an encounter-side send flow for completed visits.
+The inbox thread gains gallery-save and encounter-link actions on compatible messages and on selected groups. The patient gallery gains explicit send-to-owner actions and source provenance display. The encounter workspace gains linked-message display, a collapsible messaging panel, and an encounter-side send flow for completed visits.
 
 The contact-based conversation model, one-Patient-tag-per-message rule, delivery statuses, retry rules, bot-disconnection behavior, staff role boundaries, and real-time update expectations remain intact. Contact relinking must preserve historical source references and clinical associations.
 
@@ -99,8 +91,7 @@ The encounter-side message panel reuses the existing messaging and delivery mech
 - Gallery-save is only available for message attachments whose type and size are compatible with gallery rules. Conversation storage rules remain broader than gallery rules.
 - Saving a message attachment to the gallery must not silently expose internal metadata back to the owner later.
 - Duplicate prevention is by source attachment and patient context; the product should not let the same inbound file create repeated gallery records for the same patient by accident.
-- “Связать с приёмом” and “Добавить в жалобы/анамнез/план” are separate actions with separate confirmations and separate effects.
-- The automatically assembled owner-text draft preserves the original wording and order of selected messages, but stores dates, message ids, and other technical provenance outside the clinician-facing field text.
+- “Связать с приёмом” only creates or removes a source link. It does not write complaint, anamnesis, exam, plan, or diagnoses.
 - A message linked to encounters remains in its one contact-based conversation. This cycle does not create a second thread per patient or per encounter.
 - The encounter-side panel defaults to patient-tagged messages so the workspace stays clinically narrow, but the clinician can widen it to the full client conversation when needed.
 - Sending anything externally always requires explicit confirmation. A prepared message or prepared visit summary is not sent automatically.
@@ -121,6 +112,7 @@ The cycle reuses existing messaging, attachment, encounter, authorization, deliv
 - Separate patient chats, encounter chats, or any replacement of the contact-based conversation model
 - A new communication channel beyond the existing clinic bot conversation flow
 - Auto-populating objective findings, exam, or diagnoses from owner messages
+- Copying owner message text into complaint, anamnesis, or plan. The clinician writes those fields. The existing separate «Подготовить жалобу» action stays as it is.
 - Implicit text transfer as a side effect of linking a message to an encounter
 - Sending clinical metadata such as internal comments, anatomical region, VAS, or source references automatically to the owner
 - Unrelated encounter-template redesign, specialty-form expansion, or broader Specialty Depth work
@@ -128,4 +120,4 @@ The cycle reuses existing messaging, attachment, encounter, authorization, deliv
 
 ## Open Questions
 
-None. Cycle placement, owner-text insertion behavior, many-to-many encounter links, source/provenance handling, recipient selection, and immutable sent-document preservation are decided above.
+None. Cycle placement, many-to-many encounter links, source/provenance handling, recipient selection, and immutable sent-document preservation are decided above. Copying owner text into complaint, anamnesis, or plan is out of this cycle.

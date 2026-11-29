@@ -119,10 +119,12 @@ export function Composer({
   contactId,
   canWrite,
   bot,
+  onSent,
 }: {
   contactId: string;
   canWrite: boolean;
   bot: ReturnType<typeof useInboxBot>;
+  onSent?: () => void;
 }) {
   const { drafts, setDraft } = useInbox();
   const queryClient = useQueryClient();
@@ -192,6 +194,7 @@ export function Composer({
       forgetIdempotencyKey(contactId);
       updateDraft({ text: "", file: null, preparedFiles: [] });
       setFileError(null);
+      onSent?.();
       await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) }).catch(() => undefined);
     } catch (error) {
       if (prepared.length > 0) {
