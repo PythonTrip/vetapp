@@ -72,6 +72,22 @@ def install_error_handlers(app: FastAPI, allowed_origins: list[str]) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
+        path = request.url.path.removeprefix("/v1/staff")
+        if path == "/reply-templates" or path.startswith("/reply-templates/"):
+            messages = {
+                ("body", "title"): "Введите название шаблона от 1 до 120 символов.",
+                ("body", "body"): "Введите текст шаблона от 1 до 4096 символов.",
+                ("path", "template_id"): "Некорректный идентификатор шаблона.",
+            }
+            message = messages.get(tuple(exc.errors()[0]["loc"]), "Укажите корректное название и текст шаблона.")
+            if is_v1(request):
+                return error_response(422, message)
+            return JSONResponse(status_code=422, content={"detail": message})
+        if path == "/clinic-bot/commands":
+            message = "Укажите список команд. Для каждой команды нужны имя, название в меню и текст ответа."
+            if is_v1(request):
+                return error_response(422, message)
+            return JSONResponse(status_code=422, content={"detail": message}, headers={"Cache-Control": "no-store"})
         if hides_credentials(request.url.path):
             # Extra field names can be arbitrary strings supplied by the caller.
             details = [{"loc": [part for part in err["loc"] if part in {"body", "path", "header", "token"}],

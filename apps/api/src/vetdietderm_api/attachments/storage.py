@@ -41,8 +41,8 @@ def extension_for(content_type: str) -> str:
     return ALLOWED_CONTENT_TYPES[content_type]
 
 
-def write_bytes(content_type: str, payload: bytes) -> str:
-    key = f"{uuid6()}{extension_for(content_type)}"
+def write_bytes(content_type: str, payload: bytes, *, extension: str | None = None) -> str:
+    key = f"{uuid6()}{extension if extension is not None else extension_for(content_type)}"
     path = attachment_root() / key
     # A failed write must not leave a partial file in the store.
     output = path.open("xb")

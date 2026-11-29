@@ -1,12 +1,25 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Text, UniqueConstraint, false, text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false, text
 from sqlalchemy.orm import Mapped, mapped_column, query_expression
 
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import Base
 from vetdietderm_api.ids import uuid6
+from vetdietderm_api.messaging.attachment_kind import AttachmentKind
+
+
+class ClinicReplyTemplate(Base):
+    __tablename__ = "clinic_reply_templates"
+    __table_args__ = (Index("ix_clinic_reply_templates_order", "clinic_id", "created_at", "uuid"),)
+
+    uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID]
+    title: Mapped[str] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(String(4096))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
 
 class ClinicContact(Base):
@@ -52,6 +65,11 @@ class ConversationMessage(Base):
         CheckConstraint("direction IN ('inbound', 'outbound')", name="ck_conversation_messages_direction"),
         CheckConstraint("channel = 'telegram'", name="ck_conversation_messages_channel"),
         CheckConstraint("origin IN ('telegram', 'owner_cabinet')", name="ck_conversation_messages_origin"),
+        CheckConstraint(
+            "attachment_kind IN ('image', 'pdf', 'voice', 'audio', 'document', 'video', 'video_note', "
+            "'sticker', 'animated_sticker')",
+            name="ck_conversation_messages_attachment_kind",
+        ),
         Index(
             "uq_conversation_messages_external", *EXTERNAL_MESSAGE_IDENTITY,
             unique=True, postgresql_where=EXTERNAL_MESSAGE_PREDICATE,
@@ -90,6 +108,8 @@ class ConversationMessage(Base):
     attachment_storage_key: Mapped[str | None] = mapped_column(Text)
     attachment_content_type: Mapped[str | None] = mapped_column(Text)
     attachment_byte_size: Mapped[int | None] = mapped_column(BigInteger)
+    attachment_kind: Mapped[AttachmentKind | None] = mapped_column(Text)
+    attachment_file_name: Mapped[str | None] = mapped_column(Text)
     unsupported_attachment: Mapped[bool] = mapped_column(server_default=false())
     author_user_id: Mapped[UUID | None]
     author_label: Mapped[str | None] = mapped_column(Text)

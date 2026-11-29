@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.clock import utc_now
+from vetdietderm_api.owners.bot_commands import BOT_AUTHOR
 from vetdietderm_api.messaging.models import ConversationMessage, ConversationReadState
 
 
@@ -31,7 +32,12 @@ def _unread_conversations(clinic_id: UUID, user_id: UUID):
             cursor.conversation_uuid == message.conversation_uuid,
             cursor.user_id == user_id,
         ))
-        .where(message.clinic_id == clinic_id, _after_cursor(message.occurred_at, message.uuid))
+        .where(
+            message.clinic_id == clinic_id,
+            or_(message.direction != "outbound", message.author_user_id.is_not(None),
+                message.author_label.is_distinct_from(BOT_AUTHOR)),
+            _after_cursor(message.occurred_at, message.uuid),
+        )
     )
 
 

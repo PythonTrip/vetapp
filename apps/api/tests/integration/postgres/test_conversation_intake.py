@@ -18,11 +18,12 @@ from starlette.datastructures import Headers
 from tests.postgres_auth_stub import CLINIC_ID
 from vetdietderm_api import auth, main
 from vetdietderm_api.attachments.models import Attachment
-from vetdietderm_api.attachments.storage import MAX_ATTACHMENT_BYTES, attachment_root
+from vetdietderm_api.attachments.storage import attachment_root
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging import intake
-from vetdietderm_api.messaging.content import validate_staff_composition
+from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES, validate_staff_composition
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
+from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.patients.models import Client, Patient
@@ -34,12 +35,12 @@ API_ROOT = Path(__file__).resolve().parents[3]
 SENT_AT = 1_790_000_000
 
 
-def queue_update(update_id, message_id, body, *, edited=False, edit_date=None, sender_id=42, **fields):
+def queue_update(update_id, message_id, body, *, edited=False, edit_date=None, sender_id=42, chat_id=42, **fields):
     kind = "edited_message" if edited else "message"
     message = {
         "message_id": message_id,
         "date": SENT_AT,
-        "chat": {"id": 42, "type": "private"},
+        "chat": {"id": chat_id, "type": "private"},
         "from": {
             "id": sender_id,
             "first_name": "Анна" if update_id == 1 else "Anna",
@@ -379,7 +380,7 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
         ))
 
     requested = []
-    files = {"best": jpeg, "pdf": pdf, "bad": jpeg, "oversized-download": pdf.ljust(MAX_ATTACHMENT_BYTES + 1)}
+    files = {"best": jpeg, "pdf": pdf, "bad": jpeg, "oversized-download": pdf.ljust(CONVERSATION_MAX_BYTES + 1)}
 
     def telegram_request(_transport, request):
         assert request.url.host == "api.telegram.org"
@@ -394,7 +395,7 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", telegram_request)
     photos = [
-        {"file_id": "too-large", "file_size": MAX_ATTACHMENT_BYTES + 1},
+        {"file_id": "too-large", "file_size": CONVERSATION_MAX_BYTES + 1},
         {"file_id": "unknown"},
         {"file_id": "small", "file_size": len(jpeg) - 1},
         {"file_id": "best", "file_size": len(jpeg)},
@@ -442,12 +443,12 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
     assert [path.name for path in attachment_root().iterdir()] == [first_key]
     intake.process_next_business_update()
     queue_update(3, 100, None, photo=photos)
-    queue_update(4, 101, None, sticker={"file_id": "sticker"})
+    queue_update(4, 101, None, animation={"file_id": "animation"}, document=document("pdf"))
     queue_update(5, 102, "/start")
-    queue_update(6, 103, None, document=document("too-large", MAX_ATTACHMENT_BYTES + 1))
+    queue_update(6, 103, None, document=document("too-large", CONVERSATION_MAX_BYTES + 1))
     queue_update(7, 104, None, document=document("bad"))
     queue_update(8, 105, None, document=document("failed"))
-    queue_update(9, 106, None, video={"file_id": "video"})
+    queue_update(9, 106, None, location={"latitude": 47.5, "longitude": 19.0})
     queue_update(10, 107, None, document=document("oversized-download"))
     for _ in range(8):
         assert intake.process_next_business_update() is not None
@@ -455,11 +456,14 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
     assert requested == ["best", "best", "pdf", "pdf", "bad", "failed", "oversized-download"]
     with factory() as db:
         messages = db.scalars(select(ConversationMessage).order_by(ConversationMessage.telegram_message_id)).all()
-        replacement, sticker, start, oversized, invalid, unavailable, video, oversized_download = messages
+        replacement, animation, start, oversized, invalid, unavailable, location, oversized_download, reply = messages
+        assert (reply.author_label, reply.delivery_status, reply.idempotency_key) == (
+            "Бот клиники", "queued", str(start.uuid),
+        )
         assert (replacement.uuid, replacement.body, replacement.attachment_content_type) == (first.uuid, "PDF", "application/pdf")
         assert replacement.attachment_storage_key != first_key
         assert [path.name for path in attachment_root().iterdir()] == [replacement.attachment_storage_key]
-        for message in (sticker, oversized, invalid, unavailable, video, oversized_download):
+        for message in (animation, oversized, invalid, unavailable, location, oversized_download):
             assert message.unsupported_attachment and message.attachment_storage_key is None
         assert not start.unsupported_attachment
         assert count(db, Attachment) == 0
@@ -472,7 +476,7 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
         item = next(item for item in response.json() if item["uuid"] == str(replacement.uuid))
         assert item["has_attachment"] and item["attachment_content_type"] == "application/pdf"
         assert "attachment_storage_key" not in item
-        assert staff.get(f"/messages/{sticker.uuid}/file").status_code == 404
+        assert staff.get(f"/messages/{animation.uuid}/file").status_code == 404
         clinic_id = str(uuid4())
         assert staff.get(file_url).status_code == 404
 
@@ -481,11 +485,185 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
     assert set(paths["/messages/{message_id}"]) == {"patch"}
 
 
+def test_new_inbound_files_are_stored_once_and_previewed(api_app, staff_client, monkeypatch):
+    key = Fernet.generate_key().decode("ascii")
+    token = "4321:synthetic-token"
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    factory = get_session_factory()
+    with factory.begin() as db:
+        db.add(ClinicBot(
+            clinic_id=UUID(CLINIC_ID), bot_id=4321, status="connected", token=encrypt_secret(token, key),
+        ))
+
+    files = [
+        ("voice", "voice", b"OggS".ljust(CONVERSATION_MAX_BYTES), {}, None, "Голосовое"),
+        ("audio", "audio", b"ID3example", {"file_name": "sound.mp3"}, None, "Аудио"),
+        ("document", "document", b"PK\x03\x04example", {"file_name": "Отчёт.docx"}, None, "Отчёт.docx"),
+        ("video", "video", b"\0\0\0\x18ftypmp42", {}, "Видео осмотра", "Видео осмотра"),
+        ("video_note", "video_note", b"\0\0\0\x18ftypmp42", {}, None, "Кружок"),
+        ("sticker", "sticker", b"RIFF1234WEBPexample", {}, None, "Стикер"),
+        ("sticker", "sticker", b"\x1a\x45\xdf\xa3example", {"is_video": True}, None, "Стикер"),
+        ("sticker", "animated_sticker", b"\x1f\x8bexample", {"is_animated": True}, None, "Стикер"),
+    ]
+    downloaded = []
+
+    def download(bot_token, file_id, *, max_bytes):
+        assert (bot_token, max_bytes) == (token, CONVERSATION_MAX_BYTES)
+        downloaded.append(file_id)
+        return files[int(file_id)][2]
+
+    monkeypatch.setattr("vetdietderm_api.messaging.content.download_bot_file", download)
+    for index, (field, _, payload, metadata, caption, _) in enumerate(files):
+        queue_update(
+            index, 100 + index, None, sender_id=1000 + index, chat_id=1000 + index, caption=caption,
+            **{field: {"file_id": str(index), "file_size": len(payload), **metadata}},
+        )
+        assert intake.process_next_business_update() is not None
+    queue_update(100, 100, None, sender_id=1000, chat_id=1000, document={"file_id": "2", "file_name": "Другой.docx"})
+    assert intake.process_next_business_update() is not None
+    assert downloaded == [str(index) for index in range(len(files))]
+
+    with factory() as db:
+        rows = db.execute(
+            select(ConversationMessage, ClinicContact.uuid)
+            .join(ClinicConversation, ClinicConversation.uuid == ConversationMessage.conversation_uuid)
+            .join(ClinicContact, ClinicContact.uuid == ClinicConversation.contact_uuid)
+            .order_by(ConversationMessage.telegram_message_id)
+        ).all()
+        assert count(db, Attachment) == 0
+    assert len(rows) == len(list(attachment_root().iterdir())) == len(files)
+    with staff_client(api_app, "editor@example.test") as staff:
+        previews = {item["contact_uuid"]: item["preview"] for item in staff.get("/inbox/conversations").json()}
+        for (row, contact), (_, kind, payload, metadata, caption, preview) in zip(rows, files, strict=True):
+            assert (row.attachment_kind, row.attachment_byte_size, row.body) == (kind, len(payload), caption)
+            message = staff.get(f"/contacts/{contact}/messages").json()[0]
+            assert (message["attachment_kind"], message["attachment_file_name"]) == (kind, metadata.get("file_name"))
+            response = staff.get(f"/messages/{row.uuid}/file")
+            assert response.status_code == 200
+            assert response.content == payload
+            assert previews[str(contact)] == preview
+
+
+def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monkeypatch):
+    from vetdietderm_api.messaging.delivery import process_next_delivery
+    from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists
+
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("TELEGRAM_PUBLIC_BASE_URL", "https://example.test")
+    get_settings.cache_clear()
+    token = "4321:synthetic-token"
+    menu_calls = []
+    menu_ok = True
+
+    def publish(value, method, body):
+        assert (value, method) == (token, "setMyCommands")
+        menu_calls.append(body["commands"])
+        return {"ok": True, "result": True} if menu_ok else {"ok": False, "description": token}
+
+    monkeypatch.setattr(telegram, "_call_bot_api", publish)
+    monkeypatch.setattr(telegram, "fetch_bot_identity", lambda _: (4321, "ThisBot"))
+    monkeypatch.setattr(telegram, "set_webhook", lambda *_: True)
+    monkeypatch.setattr(telegram, "get_webhook_info", lambda _: None)
+    monkeypatch.setattr(telegram, "delete_webhook", lambda _: True)
+    path = "/clinic-bot/commands"
+    clinic, user = UUID(CLINIC_ID), uuid4()
+    factory = get_session_factory()
+
+    def receive(update, message, body, **fields):
+        queue_update(update, message, body, **fields)
+        assert intake.process_next_business_update() is not None
+        assert intake.process_next_business_update() is None
+
+    with staff_client(api_app) as staff:
+        assert staff.put("/clinic-bot", json={"token": token}).status_code == 200
+        assert menu_calls == [[{"command": "start", "description": "Начать разговор"},
+                               {"command": "help", "description": "Как написать в клинику"}]]
+        commands = staff.get(path).json()["commands"]
+        receive(1, 101, "/Start")
+        receive(2, 102, "/HELP@tHiSbOt")
+        commands[0]["reply_text"] = "Текст клиники"
+        commands.append(dict(name="Hours", menu_label="Часы работы", reply_text="С девяти"))
+        menu_ok = False
+        saved = staff.put(path, json={"commands": commands})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["command_menu_error"] == "Меню Telegram не обновлено"
+        assert saved.json()["commands"][-1]["name"] == "hours"
+        assert token not in saved.text
+        for invalid in (
+            commands[:1], commands + [commands[0]], commands + [dict(commands[-1], name=str(i)) for i in range(10)],
+            *[[dict(commands[0], **change), *commands[1:]] for change in (
+                {"name": "x" * 33}, {"name": "ё"}, {"menu_label": ""}, {"menu_label": "я" * 257},
+                {"reply_text": " "}, {"reply_text": "я" * 4097},
+            )],
+        ):
+            assert staff.put(path, json={"commands": invalid}).status_code == 422
+        assert staff.get(path).json() == saved.json()
+        receive(3, 103, "/start")
+        receive(4, 104, "/HOURS")
+        receive(5, 104, "/hours")
+        receive(6, 105, "/start extra")
+        receive(7, 106, "/unknown")
+        receive(8, 107, None, caption="/start", sticker={"file_id": "sticker"})
+        receive(9, 105, "/start", edited=True)
+        receive(10, 108, "/help@OtherBot")
+        with factory.begin() as db:
+            convo = db.scalars(select(ClinicConversation)).one()
+            assert count(db, ClinicContact) == 1
+            assert unread_message_exists(db, clinic, user, convo.uuid)
+            inbound = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "inbound")
+                                 .order_by(ConversationMessage.uuid.desc())).first()
+            advance_read_cursor(db, clinic, user, convo.uuid, inbound)
+            assert not unread_message_exists(db, clinic, user, convo.uuid)
+            replies = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")
+                                 .order_by(ConversationMessage.uuid)).all()
+            assert [r.body for r in replies] == [
+                "Здравствуйте. Напишите, что случилось с питомцем, и клиника ответит в этом чате.",
+                "Напишите сообщение в этот чат. Клиника увидит его и ответит здесь.", "Текст клиники", "С девяти",
+            ]
+            for r in replies:
+                assert (r.author_user_id, r.author_label, r.target_bot_id, r.delivery_status) == (
+                    None, "Бот клиники", 4321, "queued",
+                )
+                assert db.get(ConversationMessage, UUID(r.idempotency_key)).conversation_uuid == convo.uuid
+        monkeypatch.setattr(telegram, "send_bot_message", lambda *_: telegram.BotSendResult("failed", error="Ошибка"))
+        assert process_next_delivery(factory)
+        assert staff.post(f"/messages/{replies[0].uuid}/retry").json()["delivery_status"] == "queued"
+        monkeypatch.setattr(telegram, "send_bot_message", lambda *_: telegram.BotSendResult("sent", message_id=300))
+        assert process_next_delivery(factory)
+        with factory() as db:
+            assert db.get(ConversationMessage, replies[0].uuid).delivery_status == "sent"
+
+        menu_ok = True
+        assert staff.put(path, json={"commands": commands}).json()["command_menu_status"] == "synced"
+        assert staff.post("/clinic-bot/disconnect").status_code == 200
+        receive(11, 109, "/help")
+        assert staff.put(path, json={"commands": commands}).json()["command_menu_status"] == "unsent"
+        assert len(menu_calls) == 3
+        assert staff.put("/clinic-bot", json={"token": token}).status_code == 200
+        assert len(menu_calls) == 4 and menu_calls[-1][-1]["command"] == "hours"
+        full = commands + [dict(commands[-1], name=f"extra_{i}") for i in range(9)]
+        assert len(staff.put(path, json={"commands": full}).json()["commands"]) == 12
+        with factory() as db:
+            assert db.scalar(select(func.count()).select_from(ConversationMessage)
+                             .where(ConversationMessage.direction == "outbound")) == 4
+
+    with staff_client(api_app, "editor@example.test") as staff:
+        assert staff.put(path, json={"commands": commands}).status_code == 403
+
+
 def test_staff_composition_requires_text_or_a_supported_file():
     with pytest.raises(HTTPException) as empty:
         validate_staff_composition(None, None)
     assert empty.value.status_code == 422
     assert validate_staff_composition("Ок", None) == ("Ок", None)
     jpeg = b"\xff\xd8\xffphoto"
-    file = UploadFile(BytesIO(jpeg), headers=Headers({"content-type": "image/jpeg"}))
-    assert validate_staff_composition(None, file) == (None, ("image/jpeg", jpeg))
+    file = UploadFile(BytesIO(jpeg), filename="photo.jpg", headers=Headers({"content-type": "image/jpeg"}))
+    text, attachment = validate_staff_composition(None, file)
+    assert text is None and attachment is not None
+    assert (attachment.kind, attachment.content_type, attachment.payload) == ("image", "image/jpeg", jpeg)

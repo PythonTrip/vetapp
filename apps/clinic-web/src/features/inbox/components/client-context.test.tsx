@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ClientContext } from "@/features/inbox/components/client-context";
 import { InboxProvider, useInbox } from "@/features/inbox/inbox-context";
@@ -134,32 +134,35 @@ beforeEach(() => {
 it("shows an unlinked contact and keeps profile fields read-only", async () => {
   renderContext();
   expect(await screen.findByText("Клиент не привязан")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Привязать клиента" })).toHaveClass("min-h-11");
+  expect(screen.getByRole("button", { name: "Привязать клиента" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Создать клиента" })).toBeInTheDocument();
   expect(screen.queryByText("Клиент привязан")).not.toBeInTheDocument();
-  expect(screen.getByLabelText("Локальное имя")).toHaveValue("Анна");
-  expect(screen.getByText("Анна Тг")).toBeInTheDocument();
-  expect(screen.getByText("anna_pet")).toBeInTheDocument();
-  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  expect(screen.getByRole("heading", { name: "Анна" })).toBeInTheDocument();
+  expect(screen.getByText(/Анна Тг/)).toBeInTheDocument();
+  expect(screen.getByText("@anna_pet")).toBeInTheDocument();
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
 });
 
 it("keeps a renamed local name after the contact is loaded again", async () => {
   renderContext();
-  fireEvent.change(await screen.findByLabelText("Локальное имя"), { target: { value: "  Новое имя  " } });
+  fireEvent.click(await screen.findByRole("button", { name: "Изменить локальное имя" }));
+  fireEvent.change(screen.getByLabelText("Локальное имя"), { target: { value: "  Новое имя  " } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(clientApi.patch).toHaveBeenCalledWith(
     `/contacts/${CONTACT}`,
     { local_name: "Новое имя" },
     "Не удалось сохранить имя",
   ));
-  await waitFor(() => expect(screen.getByLabelText("Локальное имя")).toHaveValue("Новое имя"));
-  expect(screen.getByText("Анна Тг")).toBeInTheDocument();
-  expect(screen.getByText("anna_pet")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Новое имя" })).toBeInTheDocument();
+  expect(screen.queryByLabelText("Локальное имя")).not.toBeInTheDocument();
+  expect(screen.getByText(/Анна Тг/)).toBeInTheDocument();
+  expect(screen.getByText("@anna_pet")).toBeInTheDocument();
 });
 
 it("does not save a blank local name", async () => {
   renderContext();
-  fireEvent.change(await screen.findByLabelText("Локальное имя"), { target: { value: "   " } });
+  fireEvent.click(await screen.findByRole("button", { name: "Изменить локальное имя" }));
+  fireEvent.change(screen.getByLabelText("Локальное имя"), { target: { value: "   " } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Введите имя");
   expect(clientApi.patch).not.toHaveBeenCalled();
@@ -182,6 +185,7 @@ it("links, clears, and replaces a client from search", async () => {
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
   expect(screen.getByText("Другой клиент")).toBeInTheDocument();
 
+  fireEvent.click(screen.getByRole("button", { name: "Действия с клиентом" }));
   fireEvent.click(screen.getByRole("button", { name: "Снять связь" }));
   await waitFor(() => expect(clientApi.put).toHaveBeenCalledWith(
     `/contacts/${CONTACT}/client`,
@@ -199,6 +203,15 @@ it("links, clears, and replaces a client from search", async () => {
     "Не удалось изменить связь с клиентом",
   ));
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Действия с клиентом" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сменить клиента" }));
+  fireEvent.change(screen.getByLabelText("Поиск клиента"), { target: { value: "Другой" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Другой клиент" }));
+  await waitFor(() => expect(clientApi.put).toHaveBeenLastCalledWith(
+    `/contacts/${CONTACT}/client`,
+    { client_uuid: OTHER },
+    "Не удалось изменить связь с клиентом",
+  ));
 });
 
 it("creates a client from the local name without creating a patient", async () => {
@@ -213,8 +226,7 @@ it("creates a client from the local name without creating a patient", async () =
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
   expect(screen.getByText("Клиент Анны")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Пациенты" })).toHaveAttribute("href", "/patients");
-  expect(screen.queryByRole("link", { name: "Карточка" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Запись" })).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Пациенты" })).getAllByRole("link")).toHaveLength(1);
 });
 
 it("shows the API text when linking fails", async () => {
@@ -231,7 +243,7 @@ it("shows the API text when linking fails", async () => {
   expect(await screen.findByText("Имя уже занято")).toBeInTheDocument();
 });
 
-it("shows link history, patient actions, and hides them from a viewer", async () => {
+it("shows link history and the patient card link to a viewer without the appointment action", async () => {
   state.clientUuid = CLIENT;
   state.patients = [{ uuid: PATIENT, name: "Бонни" }];
   state.events = [
@@ -243,8 +255,8 @@ it("shows link history, patient actions, and hides them from a viewer", async ()
   renderContext();
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
   expect(await screen.findByText("Клиент Анны")).toBeInTheDocument();
-  expect(screen.getByText("Локальное имя")).toBeInTheDocument();
   expect(screen.getByText("Анна")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Изменить локальное имя" })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Локальное имя")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Привязать клиента" })).not.toBeInTheDocument();
@@ -254,25 +266,43 @@ it("shows link history, patient actions, and hides them from a viewer", async ()
   const linked = new Intl.DateTimeFormat("ru-RU", {
     day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
   }).format(new Date(LINKED_AT));
+  const history = screen.getByText("История привязок").closest("details");
+  expect(history).not.toHaveAttribute("open");
+  fireEvent.click(screen.getByText("История привязок"));
   expect(await screen.findByText("Привязан клиент Клиент Анны")).toBeInTheDocument();
   expect(screen.getByText("Связь снята")).toBeInTheDocument();
   expect(screen.getByText("Клиент изменён Другой клиент")).toBeInTheDocument();
   expect(screen.getByText(linked)).toBeInTheDocument();
-  expect(screen.getByText("Олег")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Карточка" })).toHaveAttribute("href", `/patients/${PATIENT}`);
-  expect(screen.queryByRole("link", { name: "Запись" })).not.toBeInTheDocument();
+  expect(screen.getByText(/Олег/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Бонни" })).toHaveAttribute("href", `/patients/${PATIENT}`);
+  expect(screen.queryByRole("link", { name: /^Запись/ })).not.toBeInTheDocument();
   expect(screen.getByText("Только просмотр")).toBeInTheDocument();
   expect(screen.getByText("В вашей роли отправка сообщений недоступна")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Перейти в настройки" })).not.toBeInTheDocument();
 });
 
-it("opens the card and the existing appointment flow for a write role", async () => {
+it("gives the middle patient of nine two focusable links with the same patient ID for a write role", async () => {
   state.clientUuid = CLIENT;
-  state.patients = [{ uuid: PATIENT, name: "Бонни" }];
+  state.patients = Array.from({ length: 9 }, (_, index) => ({
+    uuid: index === 4 ? PATIENT : `66666666-6666-4666-8666-66666666666${index}`,
+    name: index === 4 ? "Бонни" : `Пациент ${index + 1}`,
+  }));
   renderContext();
-  expect(await screen.findByRole("link", { name: "Карточка" })).toHaveAttribute("href", `/patients/${PATIENT}`);
-  expect(screen.getByRole("link", { name: "Запись" })).toHaveAttribute("href", `/schedule?patient=${PATIENT}`);
-  expect(screen.getByText("Бонни")).toBeInTheDocument();
+  const patients = within(await screen.findByRole("region", { name: "Пациенты" }));
+  const rows = await patients.findAllByRole("listitem");
+  expect(rows).toHaveLength(9);
+  const middle = within(rows[4]!);
+  const card = middle.getByRole("link", { name: "Бонни" });
+  const appointment = middle.getByRole("link", { name: "Запись для пациента Бонни" });
+  expect(middle.getAllByRole("link")).toEqual([card, appointment]);
+  expect(card).toHaveAttribute("href", `/patients/${PATIENT}`);
+  expect(appointment).toHaveAttribute("href", `/schedule?patient=${PATIENT}`);
+  expect(card.tabIndex).toBe(0);
+  expect(appointment.tabIndex).toBe(0);
+  card.focus();
+  expect(card).toHaveFocus();
+  appointment.focus();
+  expect(appointment).toHaveFocus();
 });
 
 it.each([
@@ -285,7 +315,7 @@ it.each([
   state.botStatus = status;
   state.botExtra = { token: "123456:bot-token", last_error: "secret-error", bot_id: 99, webhook_secret: "whsec-hidden" };
   renderContext();
-  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(await screen.findByText(status === "error" ? "Ошибка подключения бота" : "Бот отключён")).toBeInTheDocument();
   expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("123456:bot-token");
   expect(document.body.textContent).not.toContain("secret-error");
@@ -300,20 +330,20 @@ it.each([
   }
 });
 
-it("treats a failed bot request as disconnected and keeps a connected bot quiet", async () => {
+it("shows a failed check and updates the channel when a retry succeeds", async () => {
+  auth.role = "owner";
   state.botError = new ApiError("Не удалось проверить бота", 400);
   state.botExtra = { token: "123456:bot-token" };
   renderContext();
-  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(await screen.findByText("Не удалось проверить подключение")).toBeInTheDocument();
+  expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
   expect(screen.queryByText("Не удалось проверить бота")).not.toBeInTheDocument();
   expect(document.body.textContent).not.toContain("123456:bot-token");
-  cleanup();
 
   state.botError = null;
   state.botStatus = "connected";
   state.botExtra = {};
-  auth.role = "owner";
-  renderContext();
+  fireEvent.click(screen.getByRole("button", { name: "Проверить снова" }));
   expect(await screen.findByText("Бот подключён")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Перейти в настройки" })).toHaveAttribute("href", "/settings");
 });

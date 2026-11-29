@@ -3,13 +3,14 @@
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { inboxApi, inboxUnreadCountQueryKey, type InboxConversation } from "@/features/inbox/api";
-import { inboxConversationsQueryKey, isNarrowClinicShell, useInbox } from "@/features/inbox/inbox-context";
+import { isNarrowClinicShell, useInbox, useInboxConversations } from "@/features/inbox/inbox-context";
 import { unreadDialogLabel } from "@/features/inbox/plural";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { retryUnlessClientError } from "@/shared/api/query";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SEARCH_LABEL = "Имя, клиент или Telegram";
@@ -75,23 +76,25 @@ function ConversationRow({ row }: { row: InboxConversation }) {
       aria-current={selected ? "true" : undefined}
       onClick={openConversation}
       className={cn(
-        "flex w-full flex-col gap-1 border-b border-border px-3 py-3 text-left",
-        selected && "bg-muted",
+        "flex w-full flex-col gap-0.5 rounded-xl border border-transparent px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        selected ? "border-primary/20 bg-primary/10 text-foreground" : "hover:bg-muted/70",
       )}
     >
       <span className="flex items-baseline justify-between gap-3">
-        <span className={cn("min-w-0 truncate text-sm", row.unread ? "font-semibold" : "font-medium")}>
-          {row.local_name}
+        <span className={cn("flex min-w-0 items-center gap-2 text-sm", row.unread ? "font-semibold" : "font-medium")}>
+          {row.unread ? <span className="size-1.5 shrink-0 rounded-full bg-primary"><span className="sr-only">Непрочитано</span></span> : null}
+          <span className="truncate">
+            {row.local_name}
+          </span>
         </span>
         {time ? <time className="shrink-0 text-xs text-muted-foreground" dateTime={row.latest_at ?? undefined}>{time}</time> : null}
       </span>
       {row.preview ? <span className="truncate text-sm text-muted-foreground">{row.preview}</span> : null}
-      {row.unread ? <span className="text-xs font-medium text-foreground">Непрочитано</span> : null}
       <span className="truncate text-xs text-muted-foreground">
         {row.client_uuid === null ? "Не привязан" : (
           <>
             {row.patient_names.length > 0 ? <span>{row.patient_names.join(", ")}</span> : null}
-            {row.patient_names.length > 0 ? " " : null}
+            {row.patient_names.length > 0 ? " · " : null}
             <span>Связан</span>
           </>
         )}
@@ -103,11 +106,7 @@ function ConversationRow({ row }: { row: InboxConversation }) {
 export function ConversationList() {
   const [search, setSearch] = React.useState("");
   const [filter, setFilter] = React.useState<InboxListFilter>("all");
-  const conversations = useQuery({
-    queryKey: inboxConversationsQueryKey,
-    queryFn: () => inboxApi.listConversations(),
-    retry: retryUnlessClientError,
-  });
+  const conversations = useInboxConversations();
   const unread = useQuery({
     queryKey: inboxUnreadCountQueryKey,
     queryFn: () => inboxApi.unreadCount(),
@@ -144,18 +143,21 @@ export function ConversationList() {
     body = <p className="p-4 text-sm text-foreground">Диалоги не найдены</p>;
   } else {
     body = (
-      <div>
+      <div className="space-y-1 p-2">
         {visible.map((row) => <ConversationRow key={row.conversation_uuid} row={row} />)}
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 space-y-3 border-b border-border p-3">
-        {typeof count === "number" ? (
-          <h2 className="text-sm font-semibold text-foreground">{unreadDialogLabel(count)}</h2>
-        ) : null}
+    <Tabs value={filter} onValueChange={(value) => setFilter(value as InboxListFilter)} className="min-h-0 flex-1 gap-0">
+      <div className="shrink-0 space-y-2 border-b border-border px-3 pt-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+          <h1 className="text-lg font-semibold text-foreground">Сообщения</h1>
+          {typeof count === "number" ? (
+            <p className="text-xs text-muted-foreground">{unreadDialogLabel(count)}</p>
+          ) : null}
+        </div>
         {unread.isError && !listFailed ? (
           <div className="space-y-2">
             <p role="alert" className="text-sm text-destructive">{apiErrorMessage(unread.error)}</p>
@@ -168,24 +170,30 @@ export function ConversationList() {
           onChange={(event) => setSearch(event.target.value)}
           placeholder={SEARCH_LABEL}
           aria-label={SEARCH_LABEL}
-          className="h-11 min-h-11"
+          className="h-11 min-h-11 shadow-none"
         />
-        <div role="group" aria-label="Фильтр диалогов" className="flex flex-wrap gap-2">
+        <TabsList aria-label="Фильтр диалогов" className="h-auto w-full justify-start gap-0.5 rounded-none bg-transparent p-0">
           {FILTERS.map((item) => (
-            <Button
+            <TabsTrigger
               key={item.id}
-              type="button"
-              variant={filter === item.id ? "default" : "outline"}
-              aria-pressed={filter === item.id}
-              className="h-11 min-h-11"
-              onClick={() => setFilter(item.id)}
+              value={item.id}
+              className="h-10 flex-none rounded-none border-0 border-b-2 px-1.5 text-xs text-muted-foreground hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-[state=active]:bg-transparent"
             >
               {item.label}
-            </Button>
+            </TabsTrigger>
           ))}
-        </div>
+        </TabsList>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">{body}</div>
-    </div>
+      {FILTERS.map((item) => (
+        <TabsContent
+          key={item.id}
+          value={item.id}
+          data-inbox-scroll={filter === item.id ? "list" : undefined}
+          className="min-h-0 animate-none! overflow-y-auto overscroll-y-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring scrollbar-thin"
+        >
+          {filter === item.id ? body : null}
+        </TabsContent>
+      ))}
+    </Tabs>
   );
 }

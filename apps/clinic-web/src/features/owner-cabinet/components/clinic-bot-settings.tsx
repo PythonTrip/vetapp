@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { components } from "@vetdietderm/api-contract";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { apiRequest } from "@/shared/api/client";
@@ -26,6 +27,7 @@ const webhookLabels = {
 
 export function ClinicBotSettings() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const role = user?.organization?.org_role;
   const canManage = role === "owner" || role === "admin";
   const [bot, setBot] = React.useState<ClinicBot | null>(null);
@@ -56,6 +58,7 @@ export function ClinicBotSettings() {
     setFormError("");
     try {
       setBot(await action());
+      await queryClient.invalidateQueries({ queryKey: ["clinic-bot-commands"] });
     } catch (cause) {
       setFormError(apiErrorMessage(cause));
     } finally {

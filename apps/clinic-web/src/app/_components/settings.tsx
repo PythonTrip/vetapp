@@ -5,7 +5,9 @@ import { useTheme } from "next-themes";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Button } from "@/shared/ui/button";
 import { OrganizationSettings } from "@/features/authentication/organization-settings";
+import { ReplyTemplatesSettings } from "@/features/inbox/components/reply-templates-settings";
 import { ClinicBotSettings } from "@/features/owner-cabinet/components/clinic-bot-settings";
+import { BotCommandsSettings } from "@/features/owner-cabinet/components/bot-commands-settings";
 import { VisitQuestionnaireEditor } from "@/features/owner-cabinet/components/visit-questionnaire-editor";
 import { cn } from "@/shared/lib/utils";
 
@@ -27,6 +29,8 @@ export function SettingsModule() {
 
       <OrganizationSettings />
       <ClinicBotSettings />
+      <BotCommandsSettings />
+      <ReplyTemplatesSettings />
       <VisitQuestionnaireEditor />
 
       <Card>

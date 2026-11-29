@@ -169,6 +169,10 @@ def require_clinical_access(request: Request, user: Annotated[dict, Depends(requ
             require_bot_admin(user)
         if path.startswith("/visit-questionnaires/") and org.get("org_role") not in {"owner", "admin"}:
             raise HTTPException(403, "Анкету клиники изменяют владелец и администратор")
+        if (path == "/reply-templates" or path.startswith("/reply-templates/")) and org.get("org_role") not in {
+            "owner", "admin",
+        }:
+            raise HTTPException(403, "Шаблоны клиники изменяют владелец и администратор")
         calculation = path.startswith("/assessments/")
         viewer_read_mark = (
             org.get("org_role") == "viewer"

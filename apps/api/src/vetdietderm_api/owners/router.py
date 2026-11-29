@@ -8,7 +8,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request
 
 from vetdietderm_api.auth import csrf, require_clinical_access, require_user
-from vetdietderm_api.owners import clinic_bots
+from vetdietderm_api.owners import bot_commands, clinic_bots
+from vetdietderm_api.owners.schemas import BotCommandsRead, BotCommandsWrite
 from vetdietderm_api.owners import registrations as registration_service
 from vetdietderm_api.owners import repository as repo
 from vetdietderm_api.owners.schemas import AnimalRead, ClinicBotRead, ClinicBotWrite, CurrentJoinCode
@@ -30,6 +31,16 @@ def read_clinic_bot(request: Request, db: DB) -> ClinicBotRead:
 @router.put("/clinic-bot", response_model=ClinicBotRead, dependencies=[Depends(require_clinical_access)])
 def save_clinic_bot(body: ClinicBotWrite, request: Request, db: DB) -> ClinicBotRead:
     return clinic_bots.save_clinic_bot(body, request.state.user, request.state.tenant_id, db)
+
+
+@router.get("/clinic-bot/commands", dependencies=[Depends(require_clinical_access)])
+def read_bot_commands(request: Request, db: DB) -> BotCommandsRead:
+    return bot_commands.read_commands(db, clinic_uuid(request))
+
+
+@router.put("/clinic-bot/commands", dependencies=[Depends(require_clinical_access)])
+def save_bot_commands(body: BotCommandsWrite, request: Request, db: DB) -> BotCommandsRead:
+    return clinic_bots.save_commands(body, request.state.user, clinic_uuid(request), db)
 
 
 @router.post("/clinic-bot/verify", response_model=ClinicBotRead, dependencies=[Depends(require_clinical_access)])

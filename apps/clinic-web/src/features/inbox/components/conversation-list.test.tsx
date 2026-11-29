@@ -223,13 +223,13 @@ it("shows order, previews, times, unread words, and link labels", async () => {
 it("searches names but not patient names or message text, and keeps the heading", async () => {
   seedRows();
   renderList();
-  expect(await screen.findByRole("heading", { name: unreadDialogLabel(5) })).toBeInTheDocument();
+  expect(await screen.findByText(unreadDialogLabel(5))).toBeInTheDocument();
   const search = screen.getByRole("searchbox", { name: "Имя, клиент или Telegram" });
 
   fireEvent.change(search, { target: { value: "Барсик" } });
   expect(screen.getByText("Диалоги не найдены")).toBeInTheDocument();
   expect(screen.queryByText("Пока нет сообщений")).not.toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: unreadDialogLabel(5) })).toBeInTheDocument();
+  expect(screen.getByText(unreadDialogLabel(5))).toBeInTheDocument();
 
   fireEvent.change(search, { target: { value: "привет из чата" } });
   expect(screen.getByText("Диалоги не найдены")).toBeInTheDocument();
@@ -250,22 +250,22 @@ it("filters unread and unlinked rows without changing the clinic unread heading"
   seedRows();
   renderList();
   await screen.findByRole("button", { name: /Анна/ });
-  fireEvent.click(screen.getByRole("button", { name: "Непрочитанные" }));
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Непрочитанные" }), { button: 0 });
   expect(screen.getByRole("button", { name: /Анна/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Вера/ })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Борис/ })).not.toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: unreadDialogLabel(5) })).toBeInTheDocument();
+  expect(screen.getByText(unreadDialogLabel(5))).toBeInTheDocument();
 
   fireEvent.change(screen.getByRole("searchbox", { name: "Имя, клиент или Telegram" }), { target: { value: "Борис" } });
   expect(screen.getByText("Диалоги не найдены")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: unreadDialogLabel(5) })).toBeInTheDocument();
+  expect(screen.getByText(unreadDialogLabel(5))).toBeInTheDocument();
 
   fireEvent.change(screen.getByRole("searchbox", { name: "Имя, клиент или Telegram" }), { target: { value: "" } });
-  fireEvent.click(screen.getByRole("button", { name: "Не привязаны" }));
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Не привязаны" }), { button: 0 });
   expect(screen.queryByRole("button", { name: /Анна/ })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Борис/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /Ева/ })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: unreadDialogLabel(5) })).toBeInTheDocument();
+  expect(screen.getByText(unreadDialogLabel(5))).toBeInTheDocument();
 });
 
 it("uses the empty-clinic sentence only when the clinic has no conversations", async () => {
@@ -344,7 +344,8 @@ it("shares the unread count between the heading and both navigation badges", asy
   seedRows();
   state.count = 0;
   const hidden = renderList({ shell: true });
-  expect(await screen.findByRole("heading", { name: unreadDialogLabel(0) })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Сообщения" })).toBeInTheDocument();
+  expect(await screen.findByText(unreadDialogLabel(0))).toBeInTheDocument();
   expect(screen.queryByLabelText(unreadDialogLabel(1))).not.toBeInTheDocument();
   expect(screen.queryAllByLabelText(unreadDialogLabel(0))).toHaveLength(0);
   hidden.unmount();
@@ -352,7 +353,7 @@ it("shares the unread count between the heading and both navigation badges", asy
   for (const count of [1, 2, 5]) {
     state.count = count;
     const view = renderList({ shell: true });
-    expect(await screen.findByRole("heading", { name: unreadDialogLabel(count) })).toBeInTheDocument();
+    expect(await screen.findByText(unreadDialogLabel(count))).toBeInTheDocument();
     const badges = screen.getAllByLabelText(unreadDialogLabel(count));
     expect(badges).toHaveLength(2);
     for (const badge of badges) {

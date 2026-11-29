@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import timedelta
+from pathlib import PurePath
 
 from loguru import logger
 from sqlalchemy import or_, select
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
 from vetdietderm_api.messaging.models import ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
@@ -99,6 +101,9 @@ def process_next_delivery(factory: sessionmaker[Session]) -> bool:
 
 
 def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
+    if message.attachment_kind in INBOUND_ONLY_KINDS:
+        _fail(message, INBOUND_ONLY_ERROR)
+        return
     key = get_settings().CLINIC_BOT_ENCRYPTION_KEY
     token = decrypt_credential(bot.token, key)
     secret = decrypt_credential(bot.webhook_secret_ciphertext, key)
@@ -107,19 +112,22 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
         _fail(message, "Недоступны данные для отправки через Telegram")
         return
     attachment = None
+    file_name = message.attachment_file_name
     if message.attachment_storage_key and message.attachment_content_type:
         try:
             attachment = (message.attachment_content_type, resolve_file(message.attachment_storage_key).read_bytes())
         except OSError:
             _fail(message, "Файл сообщения недоступен")
             return
+        if message.attachment_kind is not None and not file_name:
+            file_name = f"attachment{PurePath(message.attachment_storage_key).suffix}"
 
     message.delivery_status = "unconfirmed"
     message.delivery_attempt_count += 1
     message.next_attempt_at = None
     message.delivery_error = None
     db.commit()
-    result = telegram.send_bot_message(token, secret, chat_id, message.body, attachment)
+    result = telegram.send_bot_message(token, secret, chat_id, message.body, attachment, message.attachment_kind, file_name)
     _finish_attempt(db, message, result)
 
 

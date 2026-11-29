@@ -14,13 +14,15 @@ from sqlalchemy.orm import Session
 from vetdietderm_api.attachments import storage
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
-from vetdietderm_api.messaging.content import has_telegram_file, load_telegram_file
+from vetdietderm_api.messaging.content import has_telegram_file, load_telegram_file, store_message_file
 from vetdietderm_api.messaging.models import (
     EXTERNAL_MESSAGE_IDENTITY,
     EXTERNAL_MESSAGE_PREDICATE,
     ConversationMessage,
 )
 from vetdietderm_api.messaging.repository import open_contact
+from vetdietderm_api.owners.bot_commands import BOT_AUTHOR, EXACT_COMMAND, active_commands
+from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.telegram.worker import pending_business_updates
 
@@ -63,6 +65,8 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         username if isinstance(username, str) else None,
     )
     body = message.get("text")
+    has_file = has_telegram_file(message)
+    caption = message.get("caption") if has_file else None
     table = ConversationMessage.__table__
     statement = insert(table).values(
         clinic_id=update.clinic_id,
@@ -76,7 +80,7 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         telegram_message_id=message_id,
         source_update_id=update.update_id,
         edited_at=datetime.fromtimestamp(edit_date, UTC) if edit_date is not None else None,
-        body=body if isinstance(body, str) else None,
+        body=body if isinstance(body, str) else caption if isinstance(caption, str) else None,
     )
     identity = {"index_elements": EXTERNAL_MESSAGE_IDENTITY, "index_where": EXTERNAL_MESSAGE_PREDICATE}
     if is_edit:
@@ -108,8 +112,33 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         statement = statement.on_conflict_do_nothing(**identity)
     accepted_id = session.scalar(statement.returning(table.c.uuid))
     if accepted_id is not None:
-        _apply_attachment(session, update, session.get_one(ConversationMessage, accepted_id), message)
+        stored = session.get_one(ConversationMessage, accepted_id)
+        _apply_attachment(session, update, stored, message)
+        if not is_edit and isinstance(body, str) and not has_file:
+            _queue_command_reply(session, update, stored, body)
     update.business_consumed_at = utc_now()
+
+
+def _queue_command_reply(session: Session, update: TelegramUpdate, inbound: ConversationMessage, body: str) -> None:
+    match = EXACT_COMMAND.fullmatch(body)
+    if match is None:
+        return
+    bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
+    if bot is None or bot.status != "connected" or bot.bot_id != update.bot_id:
+        return
+    name, username = match.groups()
+    if username and username.lower() != (bot.username or "").lower():
+        return
+    for command in active_commands(session, update.clinic_id):
+        if command.name == name.lower():
+            session.add(ConversationMessage(
+                clinic_id=update.clinic_id, conversation_uuid=inbound.conversation_uuid,
+                direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
+                telegram_chat_id=inbound.telegram_chat_id, target_bot_id=update.bot_id,
+                body=command.reply_text, author_label=BOT_AUTHOR, delivery_status="queued",
+                idempotency_key=str(inbound.uuid),
+            ))
+            return
 
 
 def _apply_attachment(
@@ -121,15 +150,11 @@ def _apply_attachment(
     stored.attachment_storage_key = None
     stored.attachment_content_type = None
     stored.attachment_byte_size = None
+    stored.attachment_kind = None
+    stored.attachment_file_name = None
     stored.unsupported_attachment = has_file and attachment is None
     if attachment is not None:
-        content_type, payload = attachment
-        stored.attachment_storage_key = storage.write_bytes(content_type, payload)
-        stored.attachment_content_type = content_type
-        stored.attachment_byte_size = len(payload)
-        caption = message.get("caption")
-        if isinstance(caption, str):
-            stored.body = caption
+        store_message_file(stored, attachment)
     if previous_key != stored.attachment_storage_key:
         session.info["message_attachment_change"] = (previous_key, stored.attachment_storage_key)
 

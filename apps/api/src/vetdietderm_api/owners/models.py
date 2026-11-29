@@ -112,6 +112,7 @@ class ClinicBot(Base):
         CheckConstraint("status IN ('connected', 'error', 'disconnected')", name="ck_clinic_bots_status"),
         CheckConstraint("webhook_status IN ('not_configured', 'active', 'error')",
                         name="ck_clinic_bots_webhook_status"),
+        CheckConstraint("command_menu_status IN ('unsent', 'synced', 'failed')", name="ck_clinic_bots_menu_status"),
         UniqueConstraint("bot_id", name="uq_clinic_bots_bot_id"),
         UniqueConstraint("integration_id", name="uq_clinic_bots_integration_id"),
     )
@@ -124,10 +125,25 @@ class ClinicBot(Base):
     status: Mapped[str] = mapped_column(String(16))
     webhook_status: Mapped[str] = mapped_column(String(16), default="not_configured", server_default="not_configured")
     last_error: Mapped[str | None] = mapped_column(String(500))
+    command_menu_status: Mapped[str] = mapped_column(String(8), server_default="unsent")
+    command_menu_error: Mapped[str | None] = mapped_column(String(500))
 
     def __repr__(self) -> str:
         return (f"ClinicBot(clinic_id={self.clinic_id!r}, bot_id={self.bot_id!r}, "
                 f"username={self.username!r}, status={self.status!r})")
+
+
+class ClinicBotCommand(Base):
+    __tablename__ = "clinic_bot_commands"
+    __table_args__ = (UniqueConstraint("clinic_id", "name", name="uq_clinic_bot_command_name"),)
+
+    uuid: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(String(32))
+    menu_label: Mapped[str] = mapped_column(String(256))
+    reply_text: Mapped[str] = mapped_column(Text)
+    sort_order: Mapped[int]
+    is_builtin: Mapped[bool]
 
 
 class OwnerUpload(Base):

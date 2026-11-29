@@ -157,6 +157,21 @@ class OwnerCredentials(BaseModel):
     _email = field_validator("email")(OwnerProfileWrite.normalize_email.__func__)
 
 
+class BotCommand(BaseModel):
+    name: str
+    menu_label: str
+    reply_text: str
+
+
+class BotCommandsWrite(BaseModel):
+    commands: list[BotCommand]
+
+
+class BotCommandsRead(BotCommandsWrite):
+    command_menu_status: Literal["unsent", "synced", "failed"]
+    command_menu_error: str | None
+
+
 class ClinicBotStatus(StrEnum):
     connected = "connected"
     error = "error"

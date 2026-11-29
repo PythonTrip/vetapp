@@ -13,8 +13,9 @@ from vetdietderm_api import auth
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging import router
+from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES
 from vetdietderm_api.messaging.delivery import process_next_delivery
-from vetdietderm_api.messaging.models import ConversationMessage, ConversationReadState
+from vetdietderm_api.messaging.models import ClinicReplyTemplate, ConversationMessage, ConversationReadState
 from vetdietderm_api.messaging.read_state import unread_conversation_count, unread_message_exists
 from vetdietderm_api.messaging.repository import open_contact
 from vetdietderm_api.owners import telegram
@@ -231,6 +232,132 @@ def test_staff_composition_and_send_gate(delivery_app, staff_client, monkeypatch
         stored = _stored(message["uuid"])
         assert (stored.delivery_status, stored.bot_id, stored.telegram_message_id) == ("sent", BOT_ID, 777)
         assert staff.post(f"/messages/{message['uuid']}/retry").status_code == 409
+
+
+def test_staff_files_use_the_telegram_method_and_original_name(delivery_app, staff_client, monkeypatch):
+    path = _contact(42)
+    files = [
+        ("photo.png", b"\x89PNG\r\n\x1a\n", "image/png", "image", "sendPhoto", "photo"),
+        ("report.pdf", b"%PDF-example", "application/pdf", "pdf", "sendDocument", "document"),
+        ("voice.opus", b"OggSexample", "audio/ogg", "voice", "sendVoice", "voice"),
+        ("sound.mp3", b"ID3example", "audio/mpeg", "audio", "sendAudio", "audio"),
+        ("Отчёт.docx", b"PK\x03\x04example", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+         "document", "sendDocument", "document"),
+        ("exam.mp4", b"\0\0\0\x18ftypmp42", "video/mp4", "video", "sendVideo", "video"),
+        ("exam.webm", b"\x1a\x45\xdf\xa3example", "video/webm", "video", "sendVideo", "video"),
+    ]
+    calls = []
+
+    def telegram_post(url, **kwargs):
+        calls.append((url.rsplit("/", 1)[-1], kwargs["files"], kwargs["data"]))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 100 + len(calls)}})
+
+    monkeypatch.setattr(telegram.httpx, "post", telegram_post)
+    with staff_client(delivery_app, "editor@example.test") as staff:
+        oversized = _send(staff, path, "large", files={
+            "file": ("large.txt", b"x" * (CONVERSATION_MAX_BYTES + 1), "text/plain"),
+        })
+        assert (oversized.status_code, oversized.json()["detail"]) == (413, "Файл больше 20 МБ")
+        for index, (name, payload, mime, kind, method, field) in enumerate(files, start=1):
+            response = _send(staff, path, str(index), data={"text": "Осмотр"}, files={
+                "file": (name, payload, "application/octet-stream"),
+            })
+            assert response.status_code == 201, response.text
+            row = response.json()
+            assert (row["attachment_kind"], row["attachment_file_name"], row["attachment_content_type"]) == (
+                kind, name, mime,
+            )
+            assert process_next_delivery(get_session_factory())
+            assert calls[-1] == (method, {field: (name, payload, mime)}, {"chat_id": "42", "caption": "Осмотр"})
+            assert _stored(row["uuid"]).delivery_status == "sent"
+
+        for kind in ("video_note", "sticker", "animated_sticker"):
+            response = _send(staff, path, kind, data={"text": "Сообщение"})
+            assert response.status_code == 201
+            message_id = response.json()["uuid"]
+            with get_session_factory().begin() as db:
+                db.get(ConversationMessage, UUID(message_id)).attachment_kind = kind
+            assert process_next_delivery(get_session_factory())
+            stored = _stored(message_id)
+            assert stored.delivery_status == "failed"
+            assert stored.delivery_error == "Кружки и стикеры принимаются только от владельца"
+        assert len(calls) == len(files)
+
+
+def test_clinic_reply_templates_and_sent_message(delivery_app, staff_client, monkeypatch):
+    path = "/reply-templates"
+    foreign = uuid4()
+    with get_session_factory().begin() as db:
+        db.add(ClinicReplyTemplate(uuid=foreign, clinic_id=uuid4(), title="Другая клиника", body="Текст"))
+
+    upstream = auth.upstream
+    editor_role = "admin"
+
+    def role_upstream(*args, **kwargs):
+        response = upstream(*args, **kwargs)
+        if args[1] == "/me":
+            payload = response.json()
+            if payload["email"] == "editor@example.test":
+                payload["organization"]["org_role"] = editor_role
+                return httpx.Response(200, json=payload)
+        return response
+
+    monkeypatch.setattr(auth, "upstream", role_upstream)
+    with staff_client(delivery_app) as owner, staff_client(delivery_app, "editor@example.test") as editor:
+        assert owner.get(path).json() == []
+        first = owner.post(path, json={"title": "Первый", "body": "Привет!\nКак питомец?"})
+        assert first.status_code == 201, first.text
+        first = first.json()
+        item = f"{path}/{first['uuid']}"
+        second = editor.post(path, json={"title": "Второй", "body": "Текст"})
+        assert second.status_code == 201, second.text
+        second = second.json()
+        for invalid in (
+            {"title": "", "body": "Текст"}, {"title": "Название", "body": ""},
+            {"title": "а" * 121, "body": "Текст"}, {"title": "Название", "body": "а" * 4097},
+        ):
+            rejected = owner.post(path, json=invalid)
+            assert rejected.status_code == 422
+            assert rejected.json()["detail"].startswith("Введите")
+        assert owner.get(path).json() == [first, second]
+        text = "  Здравствуйте!\nКак чувствует себя питомец?  "
+        response = editor.patch(f"/v1/staff{item}", json={"title": "Уточнение", "body": text})
+        assert response.status_code == 200, response.text
+        edited = response.json()
+        assert (edited["title"], edited["body"]) == ("Уточнение", text)
+        assert owner.patch(f"{path}/{foreign}", json={"body": "Чужой"}).status_code == 404
+        assert owner.delete(f"{path}/{foreign}").status_code == 404
+
+        editor_role = "member"
+        assert editor.get(path).json() == [edited, second]
+        for prefix in ("", "/v1/staff"):
+            assert editor.post(f"{prefix}{path}", json={"title": "Запрет", "body": "Текст"}).status_code == 403
+            assert editor.patch(f"{prefix}{item}", json={"title": "Запрет"}).status_code == 403
+            assert editor.delete(f"{prefix}{item}").status_code == 403
+
+        message_path = _contact(42)
+        sent_text = f"Добрый день!\n{text.strip()}"
+        outbound = _send(editor, message_path, "template-reply", data={"text": sent_text})
+        assert outbound.status_code == 201, outbound.text
+
+        def telegram_post(url, **kwargs):
+            assert url.endswith("/sendMessage")
+            assert kwargs["json"]["text"] == sent_text
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 778}})
+
+        monkeypatch.setattr(telegram.httpx, "post", telegram_post)
+        assert process_next_delivery(get_session_factory())
+        assert owner.delete(item).status_code == 204
+        assert editor.get(path).json() == [second]
+        outbound_rows = [row for row in editor.get(message_path).json() if row["direction"] == "outbound"]
+        assert [(row["body"], row["delivery_status"]) for row in outbound_rows] == [(sent_text, "sent")]
+
+        editor_role = "viewer"
+        for prefix in ("", "/v1/staff"):
+            assert editor.get(f"{prefix}{path}").status_code == 403
+            assert editor.post(f"{prefix}{path}", json={"title": "Запрет", "body": "Текст"}).status_code == 403
+            assert editor.patch(f"{prefix}{item}", json={"title": "Запрет"}).status_code == 403
+            assert editor.delete(f"{prefix}{item}").status_code == 403
 
 
 def test_definite_retries_wait_and_stop(delivery_app, staff_client, monkeypatch):

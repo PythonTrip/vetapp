@@ -12,10 +12,11 @@ from sqlalchemy.orm import Session
 
 from vetdietderm_api.messaging.delivery import BOT_CHANGED
 from vetdietderm_api.messaging.models import ConversationMessage
-from vetdietderm_api.owners import telegram
+from vetdietderm_api.owners import bot_commands, telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential, encrypt_secret, scrub_secrets
 from vetdietderm_api.owners.models import ClinicBot, JoinCode
 from vetdietderm_api.owners.schemas import ClinicBotRead, ClinicBotStatus, ClinicBotWebhookStatus, ClinicBotWrite
+from vetdietderm_api.owners.schemas import BotCommandsRead, BotCommandsWrite
 from vetdietderm_api.settings import get_settings
 
 DUPLICATE_BOT = "Этот бот уже подключён к другой клинике"
@@ -84,6 +85,12 @@ def save_clinic_bot(body: ClinicBotWrite, user: dict, tenant_id: str, db: Sessio
         return _save_clinic_bot(body, clinic, db)
 
 
+def save_commands(body: BotCommandsWrite, user: dict, clinic: UUID, db: Session) -> BotCommandsRead:
+    require_bot_admin(user)
+    with _lifecycle_lock(clinic):
+        return bot_commands.replace_commands(db, clinic, body.commands)
+
+
 def _save_clinic_bot(body: ClinicBotWrite, clinic: UUID, db: Session) -> ClinicBotRead:
     settings = get_settings()
     key = settings.CLINIC_BOT_ENCRYPTION_KEY
@@ -149,7 +156,10 @@ def _save_clinic_bot(body: ClinicBotWrite, clinic: UUID, db: Session) -> ClinicB
             .where(ConversationMessage.clinic_id == clinic, ConversationMessage.delivery_status == "queued")
             .values(delivery_status="failed", next_attempt_at=None, delivery_error=BOT_CHANGED)
         )
+    row.command_menu_status = "unsent"
+    row.command_menu_error = None
     db.commit()
+    bot_commands.publish_menu(db, row, body.token, bot_commands.active_commands(db, clinic))
     return clinic_bot_read(row)
 
 
@@ -218,6 +228,8 @@ def _disconnect_clinic_bot(clinic: UUID, db: Session) -> ClinicBotRead:
     row.token = None
     row.webhook_secret_ciphertext = None
     row.status = ClinicBotStatus.disconnected
+    row.command_menu_status = "unsent"
+    row.command_menu_error = None
     row.webhook_status = ClinicBotWebhookStatus.not_configured
     row.last_error = None
     disconnected = clinic_bot_read(row)

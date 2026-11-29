@@ -7,11 +7,20 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from vetdietderm_api.attachments.storage import extension_for
+from vetdietderm_api.attachments.storage import ALLOWED_CONTENT_TYPES
+from vetdietderm_api.messaging.attachment_kind import AttachmentKind, INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
 from vetdietderm_api.owners.bot_crypto import scrub_secrets
 
 _TELEGRAM_HOST = "api.telegram.org"
 _UNCONFIRMED = "Telegram не подтвердил токен"
+_ATTACHMENT_METHODS = {
+    "image": ("sendPhoto", "photo"),
+    "pdf": ("sendDocument", "document"),
+    "document": ("sendDocument", "document"),
+    "voice": ("sendVoice", "voice"),
+    "audio": ("sendAudio", "audio"),
+    "video": ("sendVideo", "video"),
+}
 
 
 class _HideBotRequestURLs(logging.Filter):
@@ -55,6 +64,10 @@ def set_webhook(token: str, url: str, secret: str) -> bool:
     }))
 
 
+def set_my_commands(token: str, commands: list[dict[str, str]]) -> bool:
+    return _webhook_changed(_call_bot_api(token, "setMyCommands", {"commands": commands}))
+
+
 def delete_webhook(token: str) -> bool:
     return _webhook_changed(_call_bot_api(token, "deleteWebhook", {}))
 
@@ -73,20 +86,25 @@ def send_bot_message(
     chat_id: int,
     body: str | None,
     attachment: tuple[str, bytes] | None,
+    attachment_kind: AttachmentKind | None = None,
+    attachment_file_name: str | None = None,
 ) -> BotSendResult:
+    if attachment_kind in INBOUND_ONLY_KINDS:
+        return BotSendResult("failed", error=INBOUND_ONLY_ERROR)
     data = {"chat_id": str(chat_id)}
     if attachment is None:
         method = "sendMessage"
         request_body = {"json": {"chat_id": chat_id, "text": body}}
     else:
         content_type, payload = attachment
-        field = "document" if content_type == "application/pdf" else "photo"
-        method = "sendDocument" if field == "document" else "sendPhoto"
+        kind = attachment_kind or ("pdf" if content_type == "application/pdf" else "image")
+        method, field = _ATTACHMENT_METHODS[kind]
+        file_name = attachment_file_name or f"attachment{ALLOWED_CONTENT_TYPES.get(content_type, '')}"
         if body is not None:
             data["caption"] = body
         request_body = {
             "data": data,
-            "files": {field: (f"attachment{extension_for(content_type)}", payload, content_type)},
+            "files": {field: (file_name, payload, content_type)},
         }
     url = _bot_api_url(token, method)
     if url is None:

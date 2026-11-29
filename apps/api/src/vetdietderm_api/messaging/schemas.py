@@ -1,8 +1,44 @@
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypedDict
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints, with_config
+
+from vetdietderm_api.messaging.attachment_kind import AttachmentKind
+
+
+def validate_template_text(value: str) -> str:
+    if not value.strip() or "\0" in value:
+        raise ValueError("Введите текст без недопустимых символов")
+    return value
+
+
+TemplateTitle = Annotated[str, StringConstraints(min_length=1, max_length=120), AfterValidator(validate_template_text)]
+TemplateBody = Annotated[str, StringConstraints(min_length=1, max_length=4096), AfterValidator(validate_template_text)]
+
+
+class ReplyTemplateCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: TemplateTitle
+    body: TemplateBody
+
+
+@with_config(ConfigDict(extra="forbid"))
+class ReplyTemplatePatch(TypedDict, total=False):
+    title: TemplateTitle
+    body: TemplateBody
+
+
+class ReplyTemplateRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    uuid: UUID
+    clinic_id: UUID
+    title: str
+    body: str
+    created_at: datetime
+    updated_at: datetime
 
 
 class ContactUpdate(BaseModel):
@@ -74,6 +110,8 @@ class ConversationMessageRead(BaseModel):
     body: str | None
     unsupported_attachment: bool
     attachment_content_type: str | None
+    attachment_kind: AttachmentKind | None
+    attachment_file_name: str | None
     has_attachment: bool
     author_user_id: UUID | None
     author_label: str | None

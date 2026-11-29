@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AppShell } from "@/app/_components/app-shell";
+import type { InboxConversation } from "@/features/inbox/api";
 import { ApiError, api } from "@/shared/api/client";
 import {
   INBOX_REFRESH_MS,
@@ -13,6 +14,19 @@ import { InboxWorkspace, InboxWorkspaceLayout } from "@/features/inbox/workspace
 
 const CONTACT = "11111111-1111-4111-8111-111111111111";
 const FOREIGN = "22222222-2222-4222-8222-222222222222";
+const CONVERSATION = {
+  contact_uuid: CONTACT,
+  conversation_uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  local_name: "Контакт",
+  profile_name: null,
+  username: null,
+  client_uuid: null,
+  client_name: null,
+  patient_names: [],
+  latest_at: null,
+  preview: null,
+  unread: false,
+} satisfies InboxConversation;
 
 const navigation = vi.hoisted(() => ({ params: new URLSearchParams(), pathname: "/messages" }));
 const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
@@ -55,14 +69,18 @@ vi.mock("@/shared/api/client", () => {
   };
 });
 
-function installInboxGets() {
+function installInboxGets(conversations: InboxConversation[] = [], contactError?: ApiError) {
   clientApi.get.mockImplementation((url: string) => {
+    if (url === "/inbox/conversations") return Promise.resolve(conversations);
     if (url.includes("/messages/page")) return Promise.resolve({ messages: [], has_earlier: false });
     if (url.startsWith("/clinic-bot")) return Promise.resolve({ status: "connected" });
     if (url.startsWith("/patients")) return Promise.resolve([]);
     if (url.includes("/link-events")) return Promise.resolve([]);
     const contact = /^\/contacts\/([^/]+)$/.exec(url);
-    if (contact?.[1]) return Promise.resolve({ uuid: contact[1], client_uuid: null, local_name: "Контакт" });
+    if (contact?.[1]) {
+      if (contactError) return Promise.reject(contactError);
+      return Promise.resolve({ uuid: contact[1], client_uuid: null, local_name: "Контакт" });
+    }
     return Promise.resolve(null);
   });
 }
@@ -131,7 +149,6 @@ it("renders the workspace inside the current shell", async () => {
   expect(workspace?.className).toContain("@container/inbox");
   const main = workspace?.closest("main");
   expect(main?.className).toContain("has-[[data-inbox-workspace]]:overflow-hidden");
-  expect(screen.getByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
   expect(slot("list")).toBeInTheDocument();
   expect(slot("chat")).toBeInTheDocument();
   expect(slot("context")).toBeInTheDocument();
@@ -139,22 +156,38 @@ it("renders the workspace inside the current shell", async () => {
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Переключить тему" }).length).toBeGreaterThan(0));
 });
 
+it("explains how an empty Inbox gets its first conversation without asking for a selection", async () => {
+  renderWorkspace();
+  expect(screen.queryByRole("heading", { name: "Выберите переписку" })).not.toBeInTheDocument();
+  expect(await screen.findByText("Переписка появится после первого сообщения боту клиники.")).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Выберите переписку" })).not.toBeInTheDocument();
+});
+
+it("prompts for a selection when conversations exist, even when the search has no matches", async () => {
+  installInboxGets([CONVERSATION]);
+  renderWorkspace();
+  expect(await screen.findByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "нет совпадений" } });
+  expect(screen.getByText("Диалоги не найдены")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
+});
+
 it("leaves an unknown or foreign contact unselected and does not create one", async () => {
+  installInboxGets([CONVERSATION]);
   navigation.params = new URLSearchParams("contact=not-a-contact");
   const first = renderWorkspace();
-  await act(async () => { await Promise.resolve(); });
+  expect(await screen.findByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
   expect(api.get.mock.calls.some((call) => String(call[0]).startsWith("/contacts/"))).toBe(false);
   expect(api.post).not.toHaveBeenCalled();
-  expect(screen.getByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
   first.unmount();
 
   navigation.params = new URLSearchParams(`contact=${FOREIGN}`);
-  api.get.mockRejectedValue(new ApiError("Запись не найдена", 404));
+  installInboxGets([CONVERSATION], new ApiError("Запись не найдена", 404));
   renderWorkspace();
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(`/contacts/${FOREIGN}`, "Запись не найдена"));
   expect(api.post).not.toHaveBeenCalled();
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-contact-id", "");
-  expect(screen.getByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Выберите переписку" })).toBeInTheDocument();
 });
 
 it("selects a clinic contact and opens the chat panel below the shell breakpoint", async () => {
@@ -166,14 +199,17 @@ it("selects a clinic contact and opens the chat panel below the shell breakpoint
   expect(screen.queryByRole("heading", { name: "Выберите переписку" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 
+  const contextButton = within(slot("chat")).getByRole("button", { name: "Показать или скрыть контекст клиента" });
+  fireEvent.click(contextButton);
+  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "context");
+  const closeButton = within(slot("context")).getByRole("button", { name: "Закрыть" });
+  expect(closeButton).toHaveFocus();
+  fireEvent.click(closeButton);
+  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "chat");
+  expect(contextButton).toHaveFocus();
   fireEvent.click(within(slot("chat")).getByRole("button", { name: "К списку" }));
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "list");
   expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-contact-id", CONTACT);
-
-  fireEvent.click(within(slot("list")).getByRole("button", { name: "Контекст" }));
-  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "context");
-  fireEvent.click(within(slot("context")).getByRole("button", { name: "К списку" }));
-  expect(document.querySelector("[data-inbox-workspace]")).toHaveAttribute("data-inbox-panel", "list");
 });
 
 it("starts the context closed when the measured workspace is under 960px", () => {

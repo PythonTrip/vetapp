@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { clearPendingSendKeys } from "@/features/inbox/components/composer";
@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   patients: [] as { uuid: string; name: string }[],
   lastError: null as string | null,
   botError: null as Error | null,
+  templates: [] as { uuid: string; title: string; body: string }[],
   earlierPage: null as { messages: Record<string, unknown>[]; has_earlier: boolean } | null,
 }));
 const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
@@ -68,6 +69,8 @@ function message(partial: Record<string, unknown>): Record<string, unknown> {
     body: null,
     unsupported_attachment: false,
     attachment_content_type: null,
+    attachment_kind: null,
+    attachment_file_name: null,
     has_attachment: false,
     author_label: null,
     patient_uuid: null,
@@ -93,7 +96,7 @@ function renderChat(withWorkspace = false) {
       </>
     );
   }
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <InboxProvider>
         {withWorkspace ? <InboxWorkspaceLayout /> : <div className="flex h-96 min-h-0 flex-col">
@@ -103,12 +106,14 @@ function renderChat(withWorkspace = false) {
       </InboxProvider>
     </QueryClientProvider>,
   );
+  return client;
 }
 
 async function openChat(withWorkspace = false) {
-  renderChat(withWorkspace);
+  const client = renderChat(withWorkspace);
   fireEvent.click(screen.getByRole("button", { name: "Открыть" }));
   await waitFor(() => expect(screen.getByTestId("contact")).toHaveTextContent(CONTACT));
+  return client;
 }
 
 beforeEach(() => {
@@ -121,6 +126,7 @@ beforeEach(() => {
   state.patients = [];
   state.lastError = null;
   state.botError = null;
+  state.templates = [];
   state.earlierPage = null;
   clearPendingSendKeys();
   clientApi.get.mockReset();
@@ -135,6 +141,7 @@ beforeEach(() => {
     releasePointerCapture: () => undefined,
   });
   clientApi.get.mockImplementation((url: string) => {
+    if (url === "/reply-templates") return Promise.resolve(state.templates);
     if (url.includes("/messages/page")) {
       if (url.includes("before=") && state.earlierPage) return Promise.resolve(state.earlierPage);
       return Promise.resolve({ messages: state.messages, has_earlier: state.hasEarlier });
@@ -227,11 +234,13 @@ it("renders direction, line breaks, edits, owner history, and delivery without t
     }),
   ];
   await openChat();
-  expect(await screen.findByText("Входящее")).toBeInTheDocument();
+  expect(await screen.findByText("строка ещё")).toBeInTheDocument();
+  expect(document.querySelectorAll('[data-direction="inbound"]')).toHaveLength(1);
   const broken = document.querySelector(".whitespace-pre-wrap");
   expect(broken?.textContent).toBe("строка\nещё");
   expect(screen.getByText("изменено")).toBeInTheDocument();
-  expect(screen.getAllByText("Исходящее").length).toBeGreaterThan(1);
+  expect(document.querySelectorAll('[data-direction="outbound"]').length).toBeGreaterThan(1);
+  expect(screen.queryByText("Входящее")).not.toBeInTheDocument();
   expect(screen.getByText("Доктор")).toBeInTheDocument();
   expect(screen.getByText("из кабинета")).toBeInTheDocument();
   const cabinet = document.querySelector("[data-message-id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02']");
@@ -242,6 +251,10 @@ it("renders direction, line breaks, edits, owner history, and delivery without t
   expect(screen.getByText("Ожидает отправки")).toBeInTheDocument();
   expect(screen.getByText("Отправлено")).toBeInTheDocument();
   expect(screen.getByText("Получатель заблокировал бота")).toBeInTheDocument();
+  const retryHint = screen.getByText("Повторите после того, как получатель разблокирует бота");
+  expect(retryHint.closest("article")).toBe(screen.getByText("блок").closest("article"));
+  expect(retryHint.closest("article")).toHaveTextContent("Повторить отправку");
+  expect(screen.getByText("отказ").closest("article")).toHaveTextContent("Повторить отправку");
   expect(screen.getByText("Сообщение не принято")).toBeInTheDocument();
   expect(screen.getAllByText("Не удалось отправить")).toHaveLength(2);
   expect(screen.getByText("Отправка не подтверждена")).toBeInTheDocument();
@@ -253,8 +266,8 @@ it("renders direction, line breaks, edits, owner history, and delivery without t
   expect(screen.getAllByRole("button", { name: "Повторить отправку" })).toHaveLength(2);
   const unconfirmed = document.querySelector("[data-message-id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07']");
   expect(unconfirmed?.textContent).not.toContain("Повторить отправку");
-  expect(document.querySelector("[data-direction='inbound'] > div")?.className).toContain("me-auto");
-  expect(document.querySelector("[data-direction='outbound'] > div")?.className).toContain("ms-auto");
+  expect(document.querySelector("[data-direction='inbound']")).toHaveClass("items-start");
+  expect(document.querySelector("[data-direction='outbound']")).toHaveClass("items-end");
   expect(await screen.findByTestId("newest")).toHaveTextContent("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07");
   expect(screen.getByRole("heading", {
     name: new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" }).format(new Date(inboundAt)),
@@ -377,6 +390,40 @@ it("shows a stored image or PDF and the two missing-file sentences", async () =>
   }
 });
 
+it("renders conversation media and preserves download names", async () => {
+  const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:message");
+  const revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  binaryApi.apiBlob.mockResolvedValue(new Blob(["file"]));
+  state.messages = [
+    message({ uuid: "voice", has_attachment: true, attachment_kind: "voice" }),
+    message({ uuid: "audio", has_attachment: true, attachment_kind: "audio" }),
+    message({ uuid: "video", has_attachment: true, attachment_kind: "video", body: "Видео осмотра" }),
+    message({ uuid: "circle", has_attachment: true, attachment_kind: "video_note" }),
+    message({ uuid: "sticker", has_attachment: true, attachment_kind: "sticker", attachment_content_type: "image/webp" }),
+    message({ uuid: "video-sticker", has_attachment: true, attachment_kind: "sticker", attachment_content_type: "video/webm" }),
+    message({ uuid: "animated", has_attachment: true, attachment_kind: "animated_sticker" }),
+    message({ uuid: "document", has_attachment: true, attachment_kind: "document", attachment_file_name: "Отчёт.docx" }),
+  ];
+  try {
+    await openChat();
+    expect(await screen.findByLabelText("Голосовое", { selector: "audio" })).toHaveAttribute("controls");
+    expect(screen.getByLabelText("Аудио", { selector: "audio" })).toHaveAttribute("controls");
+    expect(screen.getByLabelText("Видео", { selector: "video" })).toHaveAttribute("controls");
+    expect(screen.getByText("Видео осмотра")).toBeInTheDocument();
+    expect(screen.getByLabelText("Кружок", { selector: "video" })).toHaveClass("rounded-full");
+    expect(screen.getByRole("img", { name: "Стикер" })).toHaveAttribute("src", "blob:message");
+    expect(screen.getByLabelText("Видеостикер", { selector: "video" })).toHaveAttribute("controls");
+    const animated = screen.getByRole("link", { name: "Скачать стикер" });
+    expect(animated).toHaveAttribute("download", "sticker.tgs");
+    expect(animated.closest("article")?.querySelector("audio, video, img")).toBeNull();
+    const document = screen.getByText("Отчёт.docx").closest("article")!;
+    expect(within(document).getByRole("link", { name: "Скачать" })).toHaveAttribute("download", "Отчёт.docx");
+  } finally {
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+  }
+});
+
 it("tags a current patient, keeps a historical tag, and shows a rejected tag", async () => {
   state.patients = [{ uuid: PATIENT, name: "Бруно" }, { uuid: HISTORICAL, name: "Бонни" }];
   state.messages = [message({
@@ -393,8 +440,8 @@ it("tags a current patient, keeps a historical tag, and shows a rejected tag", a
     return current;
   });
   await openChat();
-  expect(await screen.findByRole("button", { name: "историческая метка" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "историческая метка" }));
+  expect(await screen.findByText("историческая метка")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Метка пациента" }));
   expect(await screen.findByRole("button", { name: "Бруно" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Бонни" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Бруно" }));
@@ -403,6 +450,8 @@ it("tags a current patient, keeps a historical tag, and shows a rejected tag", a
     { patient_uuid: PATIENT },
     "Не удалось обновить метку",
   ));
+  expect(await screen.findByText("Бруно")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Метка пациента" }));
   fireEvent.click(await screen.findByRole("button", { name: "Снять метку" }));
   await waitFor(() => expect(clientApi.patch).toHaveBeenCalledWith(
     "/messages/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa20",
@@ -436,6 +485,39 @@ it("retries only a failed telegram send and shows the conflict detail", async ()
   expect(await screen.findByRole("alert")).toHaveTextContent("Повторить можно только неудачную отправку");
 });
 
+it("inserts clinic templates into the draft and sends only after the member chooses to send", async () => {
+  const template = { uuid: "template", title: "Уточнение", body: "Как питомец?\nНапишите нам." };
+  state.templates = [template];
+  await openChat();
+  const reply = await screen.findByLabelText("Ответ в Telegram");
+  const picker = screen.getByRole("button", { name: "Вставить шаблон" });
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("button", { name: template.title }));
+  expect(reply).toHaveValue(template.body);
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+
+  fireEvent.change(reply, { target: { value: "Добрый день!" } });
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("button", { name: template.title }));
+  expect(reply).toHaveValue(`Добрый день!\n${template.body}`);
+
+  state.templates = [];
+  fireEvent.click(picker);
+  expect(await screen.findByText("Шаблонов пока нет")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: template.title })).not.toBeInTheDocument();
+  expect(reply).toHaveValue(`Добрый день!\n${template.body}`);
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "Шаблоны ответов" }), { key: "Escape" });
+
+  const edited = "Добрый день!\nКак чувствует себя питомец?";
+  fireEvent.change(reply, { target: { value: edited } });
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: "sent" });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await waitFor(() => expect(binaryApi.apiUpload).toHaveBeenCalledTimes(1));
+  const payload = binaryApi.apiUpload.mock.calls[0]?.[1] as FormData;
+  expect([...payload.entries()]).toEqual([["text", edited]]);
+  await waitFor(() => expect(reply).toHaveValue(""));
+});
+
 it("keeps the draft, refuses a second or invalid file, and reuses the idempotency key", async () => {
   await openChat();
   const reply = await screen.findByLabelText("Ответ в Telegram");
@@ -447,10 +529,11 @@ it("keeps the draft, refuses a second or invalid file, and reuses the idempotenc
   expect(send).toBeEnabled();
 
   const input = screen.getByLabelText("Файл");
-  fireEvent.change(input, { target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] } });
-  expect(await screen.findByRole("alert")).toHaveTextContent("Допустимы JPEG, PNG, WebP, GIF и PDF");
-  fireEvent.change(input, { target: { files: [new File([new Uint8Array(8 * 1024 * 1024 + 1)], "big.png", { type: "image/png" })] } });
-  expect(await screen.findByRole("alert")).toHaveTextContent("Файл больше 8 МБ");
+  expect(input).toHaveAttribute("accept", ".jpg,.jpeg,.png,.webp,.gif,.pdf,.ogg,.opus,.mp3,.m4a,.doc,.docx,.xls,.xlsx,.txt,.csv,.mp4,.webm");
+  fireEvent.change(input, { target: { files: [new File(["sticker"], "sticker.tgs", { type: "application/gzip" })] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Допустимы изображения");
+  fireEvent.change(input, { target: { files: [new File([new Uint8Array(20 * 1024 * 1024 + 1)], "big.png", { type: "image/png" })] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Файл больше 20 МБ");
 
   const picture = new File(["png"], "skin.png", { type: "image/png" });
   fireEvent.change(input, { target: { files: [picture] } });
@@ -548,7 +631,8 @@ it("shows the bot warning when loading the clinic bot fails", async () => {
     delivery_error: "telegram 400",
   })];
   await openChat();
-  expect(await screen.findByText("Бот отключён")).toBeInTheDocument();
+  expect(await screen.findByText("Не удалось проверить подключение")).toBeInTheDocument();
+  expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
   expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
   expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Прикрепить файл" })).toBeDisabled();
@@ -556,6 +640,27 @@ it("shows the bot warning when loading the clinic bot fails", async () => {
   expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
   expect(document.body.textContent).not.toContain("telegram 400");
   expect(document.body.textContent).not.toContain("Не удалось проверить бота");
+});
+
+it("blocks sending a draft after a failed refresh until the connection is verified again", async () => {
+  const client = await openChat();
+  const reply = screen.getByLabelText("Ответ в Telegram");
+  const send = screen.getByRole("button", { name: "Отправить" });
+  await waitFor(() => expect(reply).toBeEnabled());
+  fireEvent.change(reply, { target: { value: "Ответ" } });
+  expect(send).toBeEnabled();
+  state.botError = new ApiError("Не удалось проверить бота", 400);
+  await act(() => client.invalidateQueries({ queryKey: ["inbox", "clinic-bot"] }));
+  expect(await screen.findByText("Не удалось проверить подключение")).toBeInTheDocument();
+  expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
+  expect(screen.getByText("Отправка сообщений недоступна")).toBeInTheDocument();
+  expect(send).toBeDisabled();
+
+  state.botError = null;
+  fireEvent.click(screen.getByRole("button", { name: "Проверить снова" }));
+  await waitFor(() => expect(send).toBeEnabled());
+  expect(reply).toHaveValue("Ответ");
+  expect(screen.queryByText("Отправка сообщений недоступна")).not.toBeInTheDocument();
 });
 
 it("lets a viewer read a tag without sending, attaching, tagging, or retrying", async () => {
@@ -572,6 +677,7 @@ it("lets a viewer read a tag without sending, attaching, tagging, or retrying", 
   expect(screen.queryByRole("button", { name: "историческая метка" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Метка пациента" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Вставить шаблон" })).not.toBeInTheDocument();
   expect(screen.getByLabelText("Ответ в Telegram")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Прикрепить файл" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
@@ -636,7 +742,7 @@ it("marks pinned messages and preserves the draft and cursor while scrolled up d
     })];
     await act(async () => { onInterval?.(); });
     expect(await screen.findByText("ещё одно")).toBeInTheDocument();
-    expect(clientApi.post).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(clientApi.post).toHaveBeenCalledTimes(3));
     expect(clientApi.post.mock.calls.at(-1)?.slice(0, 2)).toEqual([
       `/contacts/${CONTACT}/read`, { through_message_uuid: later },
     ]);
