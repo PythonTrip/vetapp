@@ -122,6 +122,7 @@ class ConversationMessageRead(BaseModel):
     has_attachment: bool
     gallery_eligible: bool = False
     gallery_source: MessageGalleryLink | None = None
+    linked_encounter_count: int = 0
     author_user_id: UUID | None
     author_label: str | None
     source_chat_message_uuid: UUID | None

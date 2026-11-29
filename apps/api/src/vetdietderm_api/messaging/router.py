@@ -386,14 +386,18 @@ def update_message_patient(
         raise HTTPException(404, "Запись не найдена")
     if body.patient_uuid is not None:
         require_contact_patient(db, clinic_id, contact.client_uuid, body.patient_uuid)
-    message = db.scalars(
-        update(ConversationMessage)
+    message = db.scalar(
+        select(ConversationMessage)
         .where(ConversationMessage.uuid == message_id, ConversationMessage.clinic_id == clinic_id)
-        .values(patient_uuid=body.patient_uuid)
-        .returning(ConversationMessage)
-    ).one_or_none()
+        .with_for_update(of=ConversationMessage)
+    )
     if message is None:
         raise HTTPException(404, "Запись не найдена")
+    # Read the count after locking in case a concurrent transaction just linked the message.
+    db.refresh(message, ["linked_encounter_count"])
+    if message.patient_uuid != body.patient_uuid and message.linked_encounter_count:
+        raise HTTPException(422, "Сначала удалите связи сообщения с приёмами")
+    message.patient_uuid = body.patient_uuid
     message.patient_current = body.patient_uuid is not None
     db.commit()
     return ConversationMessageRead.model_validate(message)

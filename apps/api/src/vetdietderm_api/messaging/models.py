@@ -1,13 +1,16 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false, text
-from sqlalchemy.orm import Mapped, foreign, mapped_column, query_expression, relationship
+from sqlalchemy import (
+    BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false, func, select, text,
+)
+from sqlalchemy.orm import Mapped, column_property, foreign, mapped_column, query_expression, relationship
 
 from vetdietderm_api.attachments.models import GalleryMessageSource
 from vetdietderm_api.attachments.storage import ALLOWED_CONTENT_TYPES, MAX_ATTACHMENT_BYTES
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import Base
+from vetdietderm_api.encounters.models import EncounterMessageLink
 from vetdietderm_api.ids import uuid6
 from vetdietderm_api.messaging.attachment_kind import AttachmentKind
 
@@ -95,7 +98,7 @@ class ConversationMessage(Base):
     )
 
     uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
-    clinic_id: Mapped[UUID]
+    clinic_id: Mapped[UUID] = mapped_column()
     conversation_uuid: Mapped[UUID] = mapped_column(ForeignKey("clinic_conversations.uuid", ondelete="CASCADE"))
     direction: Mapped[str] = mapped_column(Text)
     channel: Mapped[str] = mapped_column(Text)
@@ -120,6 +123,12 @@ class ConversationMessage(Base):
         ForeignKey("patients.uuid", name="fk_conversation_messages_patient", ondelete="RESTRICT"),
     )
     patient_current: Mapped[bool] = query_expression()
+    linked_encounter_count: Mapped[int] = column_property(
+        select(func.count())
+        .where(EncounterMessageLink.message_uuid == uuid, EncounterMessageLink.clinic_id == clinic_id)
+        .correlate_except(EncounterMessageLink)
+        .scalar_subquery(),
+    )
     gallery_sources: Mapped[list[GalleryMessageSource]] = relationship(
         primaryjoin=lambda: (
             (ConversationMessage.uuid == foreign(GalleryMessageSource.message_uuid))

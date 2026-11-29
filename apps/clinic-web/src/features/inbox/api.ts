@@ -1,3 +1,4 @@
+import type { operations } from "@vetdietderm/api-contract";
 import type { Schemas } from "@/shared/api/schema";
 import { api, apiBlob, apiRequest, apiUpload } from "@/shared/api/client";
 
@@ -10,6 +11,7 @@ export type InboxConversation = Schemas["InboxConversationRead"];
 export type InboxUnreadCount = Schemas["InboxUnreadCount"];
 export type MessagingRecipient = Schemas["MessagingRecipient"];
 export type MessagingRecipients = Schemas["MessagingRecipientsRead"];
+type MessageEncounterLinks = operations["read_message_encounter_links_encounter_message_links_get"]["responses"][200]["content"]["application/json"];
 
 export const inboxUnreadCountQueryKey = ["inbox", "conversations", "unread-count"] as const;
 
@@ -49,6 +51,13 @@ export const inboxApi = {
     apiBlob(`/messages/${messageId}/file`, "Вложение недоступно"),
   listMessages: (contactId: string, signal: AbortSignal) =>
     apiRequest<ConversationMessage[]>(`/contacts/${contactId}/messages`, { signal }, "Не удалось загрузить переписку"),
+  messageEncounterLinks: (messageIds: string[]) => {
+    const params = new URLSearchParams();
+    for (const id of messageIds) params.append("message_ids", id);
+    return api.get<MessageEncounterLinks>(`/encounter-message-links?${params}`, "Не удалось загрузить связи с приёмами");
+  },
+  saveEncounterLinks: (body: Schemas["EncounterMessageLinksWrite"]) =>
+    api.put<void>("/encounter-message-links", body, "Не удалось сохранить связи с приёмами"),
   sendMessage: (contactId: string, body: FormData, idempotencyKey: string) =>
     apiUpload<ConversationMessage>(
       `/contacts/${contactId}/messages`,

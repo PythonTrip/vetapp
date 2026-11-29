@@ -13,7 +13,7 @@ const CLIENT = "33333333-3333-4333-8333-333333333333";
 const PATIENT = "44444444-4444-4444-8444-444444444444";
 const HISTORICAL = "55555555-5555-4555-8555-555555555555";
 
-const navigation = vi.hoisted(() => ({ params: new URLSearchParams() }));
+const navigation = vi.hoisted(() => ({ params: new URLSearchParams(), push: vi.fn() }));
 const auth = vi.hoisted(() => ({ role: "member" }));
 const state = vi.hoisted(() => ({
   messages: [] as Record<string, unknown>[],
@@ -21,17 +21,20 @@ const state = vi.hoisted(() => ({
   botStatus: "connected" as string | null,
   clientUuid: "33333333-3333-4333-8333-333333333333" as string | null,
   patients: [] as { uuid: string; name: string }[],
+  encounters: [] as { uuid: string; occurred_at: string; specialty: string }[],
+  encounterLinks: {} as Record<string, string[]>,
   lastError: null as string | null,
   botError: null as Error | null,
   templates: [] as { uuid: string; title: string; body: string }[],
   earlierPage: null as { messages: Record<string, unknown>[]; has_earlier: boolean } | null,
 }));
-const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
+const clientApi = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn() }));
 const binaryApi = vi.hoisted(() => ({ apiUpload: vi.fn(), apiBlob: vi.fn(), apiRequest: vi.fn() }));
 
 vi.mock("next/navigation", () => ({
   useSearchParams: () => navigation.params,
   usePathname: () => "/messages",
+  useRouter: () => ({ push: navigation.push }),
 }));
 vi.mock("@/features/authentication/auth-provider", () => ({
   useAuth: () => ({ user: { organization: { org_role: auth.role } } }),
@@ -119,12 +122,15 @@ async function openChat(withWorkspace = false) {
 beforeEach(() => {
   clearInboxDrafts();
   navigation.params = new URLSearchParams();
+  navigation.push.mockReset();
   auth.role = "member";
   state.messages = [];
   state.hasEarlier = false;
   state.botStatus = "connected";
   state.clientUuid = CLIENT;
   state.patients = [];
+  state.encounters = [];
+  state.encounterLinks = {};
   state.lastError = null;
   state.botError = null;
   state.templates = [];
@@ -133,6 +139,7 @@ beforeEach(() => {
   clientApi.get.mockReset();
   clientApi.post.mockReset();
   clientApi.patch.mockReset();
+  clientApi.put.mockReset();
   binaryApi.apiUpload.mockReset();
   binaryApi.apiBlob.mockReset();
   binaryApi.apiRequest.mockReset();
@@ -151,6 +158,8 @@ beforeEach(() => {
       if (state.botError) return Promise.reject(state.botError);
       return Promise.resolve({ status: state.botStatus, last_error: state.lastError, webhook_secret: "whsec-hidden" });
     }
+    if (url.startsWith("/encounter-message-links?")) return Promise.resolve(state.encounterLinks);
+    if (url.endsWith("/encounters")) return Promise.resolve(state.encounters);
     if (url.startsWith("/patients")) return Promise.resolve(state.patients);
     if (url.includes("/link-events")) return Promise.resolve([]);
     if (url.startsWith("/clients/")) return Promise.resolve({ uuid: CLIENT, name: "Клиент Анны" });
@@ -167,6 +176,80 @@ it("shows an empty thread until messages arrive", async () => {
   expect(screen.getByText("Ответ в Telegram")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
   expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
+});
+
+it("replaces the links for a historically tagged message and opens them from the count", async () => {
+  const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const first = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01";
+  const second = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02";
+  state.messages = [message({ uuid: id, body: "Сообщение", patient_uuid: HISTORICAL })];
+  state.encounters = [
+    { uuid: first, occurred_at: "2026-11-20T09:00:00Z", specialty: "general" },
+    { uuid: second, occurred_at: "2026-11-21T09:00:00Z", specialty: "general" },
+  ];
+  clientApi.put.mockImplementation(async (_, body: { encounter_ids: string[] }) => {
+    state.encounterLinks[id] = body.encounter_ids;
+    state.messages[0] = { ...state.messages[0], linked_encounter_count: body.encounter_ids.length };
+  });
+  await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Связать с приёмом" }));
+  let dialog = within(await screen.findByRole("dialog"));
+  const checks = await dialog.findAllByRole("checkbox");
+  fireEvent.click(checks[0]);
+  fireEvent.click(checks[1]);
+  fireEvent.click(dialog.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(clientApi.put).toHaveBeenCalledWith("/encounter-message-links", {
+    message_ids: [id], encounter_ids: [first, second],
+  }, expect.any(String)));
+
+  fireEvent.click(await screen.findByRole("button", { name: "Связано с приёмами · 2" }));
+  dialog = within(await screen.findByRole("dialog"));
+  const linked = await dialog.findAllByRole("checkbox");
+  expect(linked[0]).toBeChecked();
+  expect(linked[1]).toBeChecked();
+  fireEvent.click(linked[1]);
+  fireEvent.click(dialog.getByRole("button", { name: "Сохранить" }));
+  expect(await screen.findByRole("button", { name: "Связано с приёмами · 1" })).toBeInTheDocument();
+  expect(clientApi.put).toHaveBeenLastCalledWith("/encounter-message-links", {
+    message_ids: [id], encounter_ids: [first],
+  }, expect.any(String));
+  expect(clientApi.patch).not.toHaveBeenCalled();
+  expect(clientApi.post).not.toHaveBeenCalled();
+});
+
+it("prepares an editable complaint in timestamp and UUID order and only creates a draft on confirmation", async () => {
+  const encounter = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01";
+  state.messages = [
+    message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03", body: "  Третье ", patient_uuid: PATIENT, occurred_at: "2026-11-28T09:00:00.000001Z" }),
+    message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02", body: " Второе ", patient_uuid: PATIENT, occurred_at: "2026-11-28T09:00:00Z" }),
+    message({ uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01", body: "Первое ", patient_uuid: PATIENT, occurred_at: "2026-11-28T09:00:00Z" }),
+    message({ body: "  ", patient_uuid: HISTORICAL, occurred_at: "2026-11-28T10:00:00Z" }),
+  ];
+  clientApi.post.mockResolvedValue({ uuid: encounter, patient_uuid: PATIENT });
+  await openChat();
+  const checks = await screen.findAllByRole("checkbox", { name: "Выбрать сообщение" });
+  fireEvent.click(checks[3]);
+  const toolbar = within(screen.getByRole("group", { name: "Выбранные сообщения" }));
+  const draftAction = toolbar.getByRole("button", { name: "Подготовить жалобу" });
+  expect(draftAction).toBeDisabled();
+  expect(toolbar.getByText("В выбранных сообщениях нет текста")).toBeInTheDocument();
+  for (const check of checks.slice(0, 3).reverse()) fireEvent.click(check);
+  expect(toolbar.getByRole("button", { name: "Связать с приёмом" })).toBeDisabled();
+  fireEvent.click(draftAction);
+  let dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByLabelText("Жалоба")).toHaveValue("Первое\n\nВторое\n\nТретье");
+  fireEvent.click(dialog.getByRole("button", { name: "Отмена" }));
+  expect(clientApi.post).not.toHaveBeenCalled();
+
+  fireEvent.click(draftAction);
+  dialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("Жалоба"), { target: { value: "Уточнённая жалоба" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Создать черновик" }));
+  await waitFor(() => expect(navigation.push).toHaveBeenCalledWith(`/encounter?patientId=${PATIENT}&encounterId=${encounter}`));
+  expect(clientApi.post).toHaveBeenCalledExactlyOnceWith(`/patients/${PATIENT}/encounters`, {
+    specialty: "general", type: "appointment", status: "draft", chief_complaint: "Уточнённая жалоба",
+  }, expect.any(String));
+  expect(clientApi.put).not.toHaveBeenCalled();
 });
 
 it("saves the eligible selection for its tagged patient and shows both gallery links", async () => {
@@ -813,9 +896,14 @@ it("lets a viewer read a tag without sending, attaching, tagging, or retrying", 
     delivery_status: "failed",
     patient_uuid: HISTORICAL,
     patient_current: false,
+    linked_encounter_count: 2,
   })];
   await openChat();
   expect(await screen.findByText("историческая метка")).toBeInTheDocument();
+  expect(screen.getByText("Связано с приёмами · 2")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Связано с приёмами · 2" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Связать с приёмом" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Подготовить жалобу" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "историческая метка" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Метка пациента" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Повторить отправку" })).not.toBeInTheDocument();

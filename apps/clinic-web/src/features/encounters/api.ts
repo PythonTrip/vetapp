@@ -26,6 +26,8 @@ export type AttachmentsFromMessages = Schemas["AttachmentsFromMessages"];
 export const encountersApi = {
   get: (id: string, fallbackMessage = "Не удалось загрузить приём") =>
     api.get<EncounterRecord>(`/encounters/${id}`, fallbackMessage),
+  messageLinks: (id: string) =>
+    api.get<Schemas["EncounterMessageRead"][]>(`/encounters/${id}/message-links`, "Не удалось загрузить связанные сообщения"),
   list: (patientId: string, fallbackMessage = "Не удалось загрузить приёмы") =>
     api.get<EncounterRecord[]>(`/patients/${patientId}/encounters`, fallbackMessage),
   create: (patientId: string, body: EncounterWrite, fallbackMessage = "Не удалось создать приём") =>

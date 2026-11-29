@@ -4,7 +4,7 @@ prd_id: 2026-11-29-clinical-messaging-integration
 cycle_id: 2026-11-29-clinical-messaging-integration
 cycle_slug: clinical-messaging-integration
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Messages to encounters
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 Staff link one message, or a selected group, to one or more encounters of the tagged patient. Linking only stores the association. The inbox patient context can also open a new encounter or a scheduled visit for that animal, and a separate action can seed a new complaint from the owner's words.
@@ -59,14 +59,14 @@ None
 - `packages/api-contract/`
 
 ## Implementation Steps
-- [ ] Add `EncounterMessageLink` and an Alembic revision chained from the current single head.
-- [ ] Add `GET /encounters/{encounter_id}/message-links` and `PUT /encounter-message-links` with `{ message_ids, encounter_ids }`. Replace the links of those messages with exactly the submitted encounters. Enforce one shared tagged patient and encounter ownership in the clinic.
-- [ ] Add `linked_encounter_count` to `ConversationMessageRead`.
-- [ ] Build `encounter-link-dialog.tsx` and wire «Связать с приёмом» plus the compact count label. The save handler must not call the encounter PATCH endpoint.
-- [ ] Add «Создать приём» and «Запланировать визит» on the inbox patient row.
-- [ ] Add the «Подготовить жалобу» dialog, the chronological assembly, and the create-encounter request followed by navigation.
-- [ ] Honor the `message` query by scrolling to `[data-message-id]` when that behavior is not already present.
-- [ ] Run `pnpm api:generate` and consume the generated types.
+- [x] Add `EncounterMessageLink` and an Alembic revision chained from the current single head.
+- [x] Add `GET /encounters/{encounter_id}/message-links` and `PUT /encounter-message-links` with `{ message_ids, encounter_ids }`. Replace the links of those messages with exactly the submitted encounters. Enforce one shared tagged patient and encounter ownership in the clinic.
+- [x] Add `linked_encounter_count` to `ConversationMessageRead`.
+- [x] Build `encounter-link-dialog.tsx` and wire «Связать с приёмом» plus the compact count label. The save handler must not call the encounter PATCH endpoint.
+- [x] Add «Создать приём» and «Запланировать визит» on the inbox patient row.
+- [x] Add the «Подготовить жалобу» dialog, the chronological assembly, and the create-encounter request followed by navigation.
+- [x] Honor the `message` query by scrolling to `[data-message-id]` when that behavior is not already present.
+- [x] Run `pnpm api:generate` and consume the generated types.
 
 ## Verification
 - Link one message to two encounters of its patient and confirm the count label and two link rows. Open each encounter and confirm complaint, anamnesis, exam, plan, and diagnoses are byte-for-byte unchanged.

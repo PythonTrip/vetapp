@@ -118,6 +118,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   selected,
   onToggleSelection,
   onSaveToGallery,
+  onLinkEncounter,
   gallerySaveBlock,
 }: {
   message: ConversationMessage;
@@ -130,6 +131,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   selected?: boolean;
   onToggleSelection?: (messageId: string) => void;
   onSaveToGallery?: (messageId: string) => void;
+  onLinkEncounter?: (messageId: string, patientId: string) => void;
   gallerySaveBlock?: string;
 }) {
   const [retryError, setRetryError] = React.useState<string | null>(null);
@@ -144,6 +146,8 @@ export const MessageBubble = React.memo(function MessageBubble({
   const deliveryIssue = lines.length > 1;
   const time = MESSAGE_TIME_FORMAT.format(new Date(message.occurred_at));
   const source = message.gallery_source;
+  const linkedCount = message.linked_encounter_count ?? 0;
+  const encounterLabel = linkedCount > 0 ? `Связано с приёмами · ${linkedCount}` : "Связать с приёмом";
 
   async function retry() {
     setRetryError(null);
@@ -234,6 +238,15 @@ export const MessageBubble = React.memo(function MessageBubble({
         <Link className="text-xs text-primary underline underline-offset-2" href={`/patients/${source.patient_uuid}?tab=gallery&attachment=${source.attachment_uuid}`}>
           В галерее
         </Link>
+      ) : null}
+      {canWrite && message.patient_uuid && onLinkEncounter ? (
+        <Button type="button" variant="ghost" size="sm" onClick={() => {
+          if (message.patient_uuid) onLinkEncounter(message.uuid, message.patient_uuid);
+        }}>
+          {encounterLabel}
+        </Button>
+      ) : linkedCount > 0 ? (
+        <span className="text-xs text-muted-foreground">{encounterLabel}</span>
       ) : null}
       {canWrite && message.gallery_eligible && onSaveToGallery ? (
         <div className="flex flex-wrap items-center gap-x-2">

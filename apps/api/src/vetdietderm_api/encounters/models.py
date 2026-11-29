@@ -2,15 +2,15 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import Base
-from vetdietderm_api.tenancy import TenantOwned
 from vetdietderm_api.ids import uuid6
 from vetdietderm_api.patients.models import Patient
+from vetdietderm_api.tenancy import TenantOwned
 
 
 class Encounter(TenantOwned, Base):
@@ -39,3 +39,18 @@ class Encounter(TenantOwned, Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     patient: Mapped[Patient] = relationship()
+
+
+class EncounterMessageLink(Base):
+    __tablename__ = "encounter_message_links"
+    __table_args__ = (
+        UniqueConstraint("encounter_uuid", "message_uuid", name="uq_encounter_message_link"),
+    )
+
+    uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID]
+    encounter_uuid: Mapped[UUID] = mapped_column(ForeignKey("encounters.uuid", ondelete="CASCADE"))
+    message_uuid: Mapped[UUID] = mapped_column(
+        ForeignKey("conversation_messages.uuid", ondelete="CASCADE"), index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
