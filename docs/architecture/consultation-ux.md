@@ -82,5 +82,5 @@
 ## Карта реализации
 
 - Владелец (runtime удалён, архив `archive/owner-cabinet`): бывшие UI-модули больше не входят в активный workspace.
-- Врач: `apps/clinic-web/src/app/_components/{schedule,app-shell,encounter-workspace}.tsx`; `features/appointments/components/schedule-board.tsx`, `features/owner-cabinet/components/visit-request-queue.tsx`, `shared/domain/visits.ts`, `features/encounters/components/dermatology-gallery.tsx` внутри того же приложения.
+- Врач: `apps/clinic-web/src/app/_components/{schedule,app-shell,encounter-workspace,dermatology-gallery}.tsx`; `features/appointments/components/schedule-board.tsx`, `features/owner-cabinet/components/visit-request-queue.tsx`, `shared/domain/visits.ts` внутри того же приложения.
 - API: `apps/api/src/vetdietderm_api/visits/{models,schemas,repository,router}.py`, `appointments/{schemas,repository}.py`, существующие attachments/encounters; миграция — `apps/api/alembic/versions/0032_visit_reason.py`.

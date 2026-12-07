@@ -160,12 +160,12 @@ export function PatientDetail({ patientId, activeTab, onTabChange, onOpenPatient
         className="min-h-0 flex-1 gap-0 overflow-hidden"
       >
         <div className="scrollbar-none shrink-0 overflow-x-auto border-b px-3 sm:px-5">
-          <TabsList className="h-11 w-max min-w-full justify-start gap-1 rounded-none bg-transparent p-0">
+          <TabsList aria-label="Разделы карточки пациента" className="w-max max-w-none min-w-full">
             {PATIENT_TABS.map((tab) => (
               <TabsTrigger
                 key={tab.value}
                 value={tab.value}
-                className="h-11 flex-none rounded-none border-x-0 border-t-0 border-b-2 border-transparent px-3 text-xs shadow-none data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-primary data-[state=active]:shadow-none sm:text-sm"
+                className="min-h-11 text-xs sm:text-sm"
               >
                 {tab.label}
               </TabsTrigger>
@@ -214,7 +214,7 @@ function PatientHeader({ patient, onOpenPatientList }: { patient: PatientRecord;
         </Button>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h1 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{patient.name}</h1>
+            <h1 className="workspace-title truncate">{patient.name}</h1>
             <span className="text-sm text-muted-foreground">{patient.client.name}</span>
           </div>
           <p className="mt-1 truncate text-sm text-muted-foreground">

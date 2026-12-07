@@ -38,7 +38,7 @@ export function SettingsModule() {
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8 xl:px-8">
       <header className="mb-6 space-y-1.5 border-b pb-5 sm:mb-8">
-        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Настройки</h1>
+        <h1 className="workspace-title">Настройки</h1>
         <p className="text-sm leading-relaxed text-muted-foreground">
           Аккаунт, рабочие инструменты клиники и оформление приложения.
         </p>
@@ -51,13 +51,13 @@ export function SettingsModule() {
       >
         <TabsList
           aria-label="Разделы настроек"
-          className="h-auto w-full flex-col items-stretch justify-start gap-1 rounded-xl border bg-muted/50 p-1.5 lg:sticky lg:top-4"
+          className="w-full rounded-xl border bg-sidebar p-2 lg:sticky lg:top-4"
         >
           {sections.filter(({ id }) => id !== "templates" || canManageTemplates).map(({ id, label, icon: Icon }) => (
             <TabsTrigger
               key={id}
               value={id}
-              className="h-auto min-h-11 w-full flex-none justify-start gap-2.5 px-3 text-left whitespace-normal text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground data-[state=active]:border-border data-[state=active]:text-foreground data-[state=active]:[&_svg]:text-primary"
+              className="min-h-11 w-full gap-2.5 whitespace-normal text-left hover:bg-sidebar-accent"
             >
               <Icon aria-hidden="true" />
               {label}

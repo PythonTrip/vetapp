@@ -80,7 +80,7 @@ function ConversationRow({ row }: { row: InboxConversation }) {
       onClick={openConversation}
       className={cn(
         "flex w-full items-center gap-2.5 rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        selected ? "border-primary/20 bg-primary/10 text-foreground" : "hover:bg-muted/70",
+        selected ? "bg-accent text-foreground" : "hover:bg-muted/70",
       )}
     >
       <ContactAvatar name={row.local_name} />
@@ -160,7 +160,7 @@ export function ConversationList() {
     <Tabs value={filter} onValueChange={(value) => setFilter(value as InboxListFilter)} className="min-h-0 flex-1 gap-0">
       <div className="shrink-0 space-y-3 border-b border-border px-4 pt-5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-2">
-          <h1 className="text-xl tracking-tight font-semibold text-foreground">Сообщения</h1>
+          <h1 className="workspace-title">Сообщения</h1>
           {typeof count === "number" && count > 0 ? (
             <p className="text-xs text-muted-foreground">{unreadDialogLabel(count)}</p>
           ) : null}
@@ -179,15 +179,15 @@ export function ConversationList() {
             onChange={(event) => setSearch(event.target.value)}
             placeholder={SEARCH_LABEL}
             aria-label={SEARCH_LABEL}
-            className="h-10 bg-muted/50 pl-9 shadow-none"
+            className="pl-9"
           />
         </div>
-        <TabsList aria-label="Фильтр диалогов" className="h-auto w-full justify-start gap-0.5 rounded-none bg-transparent p-0">
+        <TabsList aria-label="Фильтр диалогов" className="w-full gap-0.5 overflow-x-auto">
           {FILTERS.map((item) => (
             <TabsTrigger
               key={item.id}
               value={item.id}
-              className="h-10 flex-none rounded-none border-0 border-b-2 px-1.5 text-xs text-muted-foreground hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-none dark:data-[state=active]:bg-transparent"
+              className="px-1.5 text-xs"
             >
               {item.label}
             </TabsTrigger>

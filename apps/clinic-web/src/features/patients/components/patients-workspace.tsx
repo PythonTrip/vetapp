@@ -186,11 +186,11 @@ function PatientSidebar({
   onClose?: () => void;
 }) {
   return (
-    <div className="flex min-h-0 w-full flex-col bg-background/70">
+    <div className="flex min-h-0 w-full flex-col bg-card">
       <div className="shrink-0 border-b px-4 pb-3 pt-4">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="text-lg font-semibold tracking-tight">Пациенты</h1>
+            <h1 className="workspace-title">Пациенты</h1>
             <p className="text-xs text-muted-foreground">
               {isPending ? "Загрузка…" : `${patients.length} ${patients.length === 1 ? "пациент" : "пациентов"}`}
             </p>
@@ -216,7 +216,7 @@ function PatientSidebar({
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
             placeholder="Кличка или владелец"
-            className="h-9 bg-background pl-9"
+            className="pl-9"
             aria-label="Поиск пациентов"
           />
         </div>
@@ -250,15 +250,15 @@ function PatientSidebar({
                     aria-current={active ? "page" : undefined}
                     onClick={onPatientClick}
                     className={cn(
-                      "group flex min-h-[4.25rem] items-center justify-between gap-2 rounded-xl border border-transparent px-3 py-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      active ? "border-primary/20 bg-primary/10 text-foreground" : "hover:bg-muted/70",
+                      "group flex min-h-[4.25rem] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      active ? "bg-accent text-foreground" : "hover:bg-muted/70",
                     )}
                   >
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-semibold">{patient.name}</span>
                       <span className="mt-0.5 block truncate text-xs text-muted-foreground">{patient.client.name}</span>
                     </span>
-                    <span className="w-[4.75rem] shrink-0 text-right text-[11px] leading-4 text-muted-foreground">
+                    <span className="w-[4.75rem] shrink-0 text-right text-xs tabular-nums text-muted-foreground">
                       <span className="block truncate">{speciesLabel(patient.species)}</span>
                       <span className="block truncate">{formatWeightKg(patient.body_weight_kg)}</span>
                     </span>

@@ -340,12 +340,12 @@ export function FoodCatalogBrowse({
 
         <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
           <Tabs value={nutrientCategory} onValueChange={changeNutrientCategory} className="min-w-0 gap-0">
-            <TabsList className="scrollbar-none h-8 max-w-full justify-start overflow-x-auto rounded-lg bg-muted/70 p-0.5">
+            <TabsList aria-label="Категории нутриентов" className="scrollbar-none overflow-x-auto border-b">
               {MATRIX_TABS.map((tab) => (
                 <TabsTrigger
                   key={tab.value}
                   value={tab.value}
-                  className="h-7 shrink-0 flex-none rounded-md px-3 text-xs data-[state=active]:text-primary"
+                  className="text-xs"
                 >
                   {tab.label}
                 </TabsTrigger>

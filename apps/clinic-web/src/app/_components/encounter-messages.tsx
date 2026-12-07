@@ -116,11 +116,12 @@ function useEncounterFeedRefresh(encounterId: string, patientId: string) {
 
 function patchFeeds(
   queryClient: QueryClient,
-  contactIds: readonly string[],
+  patientId: string,
   update: (message: ConversationMessage) => ConversationMessage,
 ) {
-  for (const contactId of contactIds) {
-    queryClient.setQueryData<ConversationMessage[]>(feedKey(contactId), (current) => current?.map(update));
+  const links = queryClient.getQueryData<PatientConversationLink[]>(["patients", patientId, "conversations"]);
+  for (const link of links ?? EMPTY_LINKS) {
+    queryClient.setQueryData<ConversationMessage[]>(feedKey(link.contact_uuid), (current) => current?.map(update));
   }
 }
 
@@ -135,7 +136,6 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
   const [galleryMessageIds, setGalleryMessageIds] = React.useState<string[] | null>(null);
   const [encounterLink, setEncounterLink] = React.useState<{ messageIds: string[]; patientId: string } | null>(null);
   const [sentMessageIds, setSentMessageIds] = React.useState<ReadonlySet<string>>(() => new Set());
-  const contactIds = React.useRef<string[]>([]);
   useEncounterFeedRefresh(encounterId, patientId);
 
   const patientQuery = usePatientQuery(patientId);
@@ -157,7 +157,6 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
     retry: retryUnlessClientError,
   });
   const conversations = conversationsQuery.data ?? EMPTY_LINKS;
-  contactIds.current = conversations.map((link) => link.contact_uuid);
   const messageQueries = useQueries({
     queries: conversations.map((link) => ({
       queryKey: feedKey(link.contact_uuid),
@@ -206,15 +205,15 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
 
   const retry = React.useCallback(async (messageId: string) => {
     const updated = await inboxApi.retryMessage(messageId);
-    patchFeeds(queryClient, contactIds.current, (message) => message.uuid === updated.uuid ? updated : message);
+    patchFeeds(queryClient, patientId, (message) => message.uuid === updated.uuid ? updated : message);
     await queryClient.invalidateQueries({ queryKey: ["inbox", "messages"] });
-  }, [queryClient]);
+  }, [patientId, queryClient]);
 
   const tag = React.useCallback(async (messageId: string, patientUuid: string | null) => {
     const updated = await inboxApi.updateMessagePatient(messageId, patientUuid);
-    patchFeeds(queryClient, contactIds.current, (message) => message.uuid === updated.uuid ? updated : message);
+    patchFeeds(queryClient, patientId, (message) => message.uuid === updated.uuid ? updated : message);
     await queryClient.invalidateQueries({ queryKey: ["inbox", "messages"] });
-  }, [queryClient]);
+  }, [patientId, queryClient]);
 
   const toggleSelection = React.useCallback((messageId: string) => {
     setSelectedMessageIds((current) => current.includes(messageId)
@@ -228,7 +227,7 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
 
   async function encounterLinksSaved(messageIds: string[], count: number) {
     const ids = new Set(messageIds);
-    patchFeeds(queryClient, contactIds.current, (message) =>
+    patchFeeds(queryClient, patientId, (message) =>
       ids.has(message.uuid) ? { ...message, linked_encounter_count: count } : message);
     setEncounterLink(null);
     await queryClient.invalidateQueries({ queryKey: ["encounters", encounterId, "message-links"] });
@@ -240,7 +239,7 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
       const id = row.message_source?.message_uuid;
       return id ? [[id, row] as const] : [];
     }));
-    patchFeeds(queryClient, contactIds.current, (message) => {
+    patchFeeds(queryClient, patientId, (message) => {
       const row = saved.get(message.uuid);
       if (!row) return message;
       return {

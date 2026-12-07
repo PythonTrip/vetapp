@@ -7,13 +7,12 @@ import {
   CalendarCheck,
   Check,
   Loader2,
-  Stethoscope,
   UserRound,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/shared/ui/button";
 import { EncounterMessages } from "@/app/_components/encounter-messages";
-import { VisitSummaryDialog } from "@/features/encounters/components/visit-summary-dialog";
+import { VisitSummaryDialog } from "./visit-summary-dialog";
 import { PlanEditor } from "@/features/encounters/components/plan-editor";
 import { ClinicalFormBuilder } from "@/features/clinical-builder/components/clinical-form-builder";
 import { Input } from "@/shared/ui/input";
@@ -328,53 +327,43 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
 
   return (
     <div className="mx-auto min-w-0 w-full max-w-[1600px] space-y-5 p-3 sm:p-5 lg:p-7">
-      <header className="overflow-hidden rounded-2xl bg-[oklch(0.24_0.035_175)] text-white shadow-[0_18px_48px_-32px_oklch(0.2_0.04_175/0.75)]">
+      <header className="rounded-xl border bg-card">
         <div className="flex flex-col gap-5 p-4 sm:p-5 lg:flex-row lg:items-start lg:justify-between lg:p-6">
-          <div className="max-w-2xl">
-            <div className="flex items-center gap-3">
-              <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-emerald-200 ring-1 ring-white/10">
-                <Stethoscope className="h-5 w-5" />
-              </span>
-              <div>
-                <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Клинический приём</h1>
-                <p className="mt-1 text-sm text-emerald-50/70">Заполните ключевые разделы и завершите запись одним действием.</p>
-              </div>
-            </div>
-          </div>
+          <h1 className="workspace-title">Клинический приём</h1>
           <div className="hidden flex-wrap gap-2 sm:flex">
             {selectedPatient ? (
-              <Button asChild variant="secondary" size="sm" className="bg-white/10 text-white hover:bg-white/15">
+              <Button asChild variant="secondary">
                 <Link href={`/patients/${selectedPatient.uuid}`}>
                   <UserRound className="h-4 w-4" /> Карточка пациента
                 </Link>
               </Button>
             ) : null}
-            <Button type="button" size="sm" className="bg-emerald-400 text-emerald-950 hover:bg-emerald-300" onClick={() => void saveEncounter(true)} disabled={saveInFlight}>
+            <Button type="button" onClick={() => void saveEncounter(true)} disabled={saveInFlight}>
               {pendingAction === "complete" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Завершить приём
             </Button>
           </div>
         </div>
 
-        <div className="grid min-w-0 grid-cols-1 border-t border-white/10 bg-black/10 [&>div]:min-w-0 lg:grid-cols-[auto_minmax(18rem,1.35fr)_minmax(15rem,1fr)]">
-          <div className="flex items-center gap-1 border-b border-white/10 p-3 lg:border-b-0 lg:border-r">
-            <button type="button" onClick={() => changeMode(true)} aria-pressed={byAppointment} className={cn("rounded-lg px-3 py-2 text-xs font-semibold transition-colors", byAppointment ? "bg-white text-emerald-950" : "text-emerald-50/75 hover:bg-white/10")}>
+        <div className="grid min-w-0 grid-cols-1 border-t [&>div]:min-w-0 lg:grid-cols-[auto_minmax(18rem,1.35fr)_minmax(15rem,1fr)]">
+          <div className="flex items-center gap-1 border-b p-3 lg:border-b-0 lg:border-r">
+            <button type="button" onClick={() => changeMode(true)} aria-pressed={byAppointment} className={cn("min-h-10 rounded-lg px-3 py-2 text-xs font-semibold transition-colors", byAppointment ? "bg-accent text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
               По записи
             </button>
-            <button type="button" onClick={() => changeMode(false)} aria-pressed={!byAppointment} className={cn("rounded-lg px-3 py-2 text-xs font-semibold transition-colors", !byAppointment ? "bg-white text-emerald-950" : "text-emerald-50/75 hover:bg-white/10")}>
+            <button type="button" onClick={() => changeMode(false)} aria-pressed={!byAppointment} className={cn("min-h-10 rounded-lg px-3 py-2 text-xs font-semibold transition-colors", !byAppointment ? "bg-accent text-primary" : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
               Без записи
             </button>
           </div>
-          <div className="border-b border-white/10 p-3 lg:border-b-0 lg:border-r">
+          <div className="border-b p-3 lg:border-b-0 lg:border-r">
             <Input
               value={contextQuery}
               onChange={(event) => setContextQuery(event.target.value)}
               placeholder={byAppointment ? "Найти запись" : "Найти пациента"}
-              className="mb-2 border-white/15 bg-white/10 text-white placeholder:text-white/45"
+              className="mb-2"
               aria-label={byAppointment ? "Поиск записи" : "Поиск пациента"}
             />
             {byAppointment ? (
               <Select value={appointmentId} onValueChange={(value) => { loadedContext.current = ""; setAppointmentId(value); }}>
-                <SelectTrigger aria-label="Запись на приём" className="border-white/15 bg-white/10 text-white [&_svg]:text-white/60">
+                <SelectTrigger aria-label="Запись на приём">
                   <SelectValue placeholder="Выберите запись" />
                 </SelectTrigger>
                 <SelectContent>
@@ -385,7 +374,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
               </Select>
             ) : (
               <Select value={patientId} onValueChange={selectPatient}>
-                <SelectTrigger aria-label="Пациент" className="border-white/15 bg-white/10 text-white [&_svg]:text-white/60">
+                <SelectTrigger aria-label="Пациент">
                   <SelectValue placeholder="Выберите пациента" />
                 </SelectTrigger>
                 <SelectContent>
@@ -397,8 +386,8 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
             )}
           </div>
           <div className="flex items-center gap-2 p-3">
-            <UserRound className="h-4 w-4 shrink-0 text-emerald-200" />
-            <Input value={doctorName} readOnly placeholder="Имя врача для личных шаблонов" className="border-white/15 bg-white/10 text-white placeholder:text-white/45" aria-label="Имя врача" />
+            <UserRound className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <Input value={doctorName} readOnly placeholder="Имя врача для личных шаблонов" aria-label="Имя врача" />
           </div>
         </div>
       </header>
@@ -409,7 +398,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       ))}
 
       {contextReady && selectedPatient ? (
-        <div className="grid min-w-0 grid-cols-1 gap-3 rounded-2xl border bg-card p-4 [&>div]:min-w-0 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border bg-card p-4 [&>div]:min-w-0 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><UserRound className="h-4 w-4" /></span>
             <div className="min-w-0">
@@ -451,7 +440,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       ) : appointments.isPending || patients.isPending || appointmentQuery.isFetching || patientQuery.isFetching || linkedEncounterQuery.isFetching ? (
         <Skeleton className="h-24 w-full" />
       ) : (
-        <div className="rounded-2xl border border-dashed px-5 py-10 text-center">
+        <div className="rounded-xl border border-dashed px-5 py-10 text-center">
           <CalendarCheck className="mx-auto h-7 w-7 text-muted-foreground" />
           <p className="mt-3 font-medium">Выберите запись или пациента</p>
           <p className="mt-1 text-sm text-muted-foreground">После выбора откроются данные и редактор приёма.</p>
@@ -468,7 +457,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
           {editingEncounterId ? (
             <EncounterMessages key={editingEncounterId} encounterId={editingEncounterId} patientId={selectedPatient.uuid} />
           ) : null}
-          <section className="grid min-w-0 grid-cols-1 gap-4 rounded-2xl border bg-card p-4 [&>div]:min-w-0 sm:p-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+          <section className="grid min-w-0 grid-cols-1 gap-4 rounded-xl border bg-card p-4 [&>div]:min-w-0 sm:p-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
             <div className="space-y-2">
               <Label htmlFor="chief-complaint">Жалоба</Label>
               <Input id="chief-complaint" value={form.chiefComplaint} onChange={(event) => setForm((current) => ({ ...current, chiefComplaint: event.target.value }))} placeholder="Основная причина обращения" />
@@ -513,23 +502,23 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
             onChange={(plan) => setForm((current) => ({ ...current, plan }))}
           />
 
-          <section className="rounded-2xl border bg-card p-4 sm:p-5">
+          <section className="rounded-xl border bg-card p-4 sm:p-5">
             <Label htmlFor="encounter-diagnoses">Диагнозы</Label>
             <Input id="encounter-diagnoses" value={form.diagnoses} onChange={(event) => setForm((current) => ({ ...current, diagnoses: event.target.value }))} placeholder="Укажите диагнозы через запятую" className="mt-2" />
           </section>
 
           {templateQuery.isError ? <p className="text-sm text-destructive" role="alert">{apiErrorMessage(templateQuery.error)}</p> : null}
-          <div className="sticky bottom-3 z-20 flex flex-col gap-2 rounded-2xl bg-[oklch(0.24_0.035_175)] p-3 shadow-[0_18px_48px_-26px_oklch(0.2_0.04_175/0.8)] sm:flex-row sm:items-center sm:justify-between">
-            <p className="px-1 text-xs text-emerald-50/70">
-              <span className="font-semibold text-white">{saveContext}</span>
+          <div className="sticky bottom-3 z-20 flex flex-col gap-2 rounded-xl border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="px-1 text-xs text-muted-foreground">
+              <span className="font-semibold text-foreground">{saveContext}</span>
               <span className="block">{editingEncounterId ? "Изменения будут сохранены в существующий приём" : "Будет создан новый приём"}</span>
             </p>
             <div className="flex flex-wrap items-center gap-3">
               {editingRecord?.status === "completed" && selectedPatient && <Button asChild variant="secondary" className="min-h-11"><Link href={`/patients/${selectedPatient.uuid}?tab=gallery`}>Подготовить результаты</Link></Button>}
-              <span className="hidden text-xs text-emerald-50/70 sm:inline">{saveState === "saving" ? "Сохраняем изменения…" : saveState === "error" ? "Автосохранение не удалось" : "Черновик сохраняется автоматически"}</span>
+              <span className="hidden text-xs text-muted-foreground sm:inline">{saveState === "saving" ? "Сохраняем изменения…" : saveState === "error" ? "Автосохранение не удалось" : "Черновик сохраняется автоматически"}</span>
               {editingRecord?.status !== "completed" && editingRecord?.status !== "in_progress" && <Button type="button" variant="secondary" className="min-h-11" disabled={saveInFlight} onClick={() => void saveEncounter(false, false, true)}>Начать консультацию</Button>}
-              {editingRecord?.status === "in_progress" && <span className="text-sm text-white">Идёт консультация</span>}
-              <Button type="button" className="flex-1 bg-emerald-400 text-emerald-950 hover:bg-emerald-300 sm:flex-none" onClick={() => void saveEncounter(true)} disabled={saveInFlight}>{pendingAction === "complete" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Завершить</Button>
+              {editingRecord?.status === "in_progress" && <span className="text-sm text-foreground">Идёт консультация</span>}
+              <Button type="button" className="flex-1 sm:flex-none" onClick={() => void saveEncounter(true)} disabled={saveInFlight}>{pendingAction === "complete" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Завершить</Button>
             </div>
           </div>
         </>

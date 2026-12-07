@@ -6,7 +6,7 @@ import type { RenderPatientTab } from "@/features/patients/components/patient-de
 import { RegistrationQueue } from "@/features/owner-cabinet/components/registration-queue";
 import { VisitRequestQueue } from "@/features/owner-cabinet/components/visit-request-queue";
 import { EncounterPanel } from "@/features/encounters/components/encounter-panel";
-import { DermatologyGallery } from "@/features/encounters/components/dermatology-gallery";
+import { DermatologyGallery } from "./dermatology-gallery";
 import { PatientNutrition } from "@/features/nutrition/components/patient-nutrition";
 
 export function PatientsWorkspace({ initialAttachmentId, ...props }: {

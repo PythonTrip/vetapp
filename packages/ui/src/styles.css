@@ -48,39 +48,38 @@
 }
 
 :root {
-  --radius: 0.75rem;
-  /* Clinical teal-emerald palette */
-  --background: oklch(0.99 0.005 165);
-  --foreground: oklch(0.21 0.02 175);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.21 0.02 175);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.21 0.02 175);
-  --primary: oklch(0.55 0.12 175);
-  --primary-foreground: oklch(0.99 0.01 165);
-  --secondary: oklch(0.96 0.015 170);
-  --secondary-foreground: oklch(0.3 0.04 175);
-  --muted: oklch(0.96 0.01 170);
-  --muted-foreground: oklch(0.52 0.02 175);
-  --accent: oklch(0.93 0.04 172);
-  --accent-foreground: oklch(0.3 0.06 175);
-  --destructive: oklch(0.58 0.22 27);
-  --border: oklch(0.9 0.015 172);
-  --input: oklch(0.92 0.015 172);
-  --ring: oklch(0.55 0.12 175);
+  --radius: 0.5rem;
+  --background: #f9fdfb;
+  --foreground: #151e1b;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: #087b64;
+  --primary-foreground: #ffffff;
+  --secondary: var(--accent);
+  --secondary-foreground: var(--foreground);
+  --muted: #f6f9f7;
+  --muted-foreground: #51645f;
+  --accent: #e3f1ea;
+  --accent-foreground: var(--foreground);
+  --destructive: #b42318;
+  --border: #dfe6e2;
+  --input: #dbe8e3;
+  --ring: var(--primary);
   --chart-1: oklch(0.6 0.13 175);
   --chart-2: oklch(0.65 0.15 145);
   --chart-3: oklch(0.7 0.14 85);
   --chart-4: oklch(0.62 0.18 40);
   --chart-5: oklch(0.6 0.2 305);
-  --sidebar: oklch(0.985 0.008 168);
-  --sidebar-foreground: oklch(0.25 0.02 175);
-  --sidebar-primary: oklch(0.55 0.12 175);
-  --sidebar-primary-foreground: oklch(0.99 0.01 165);
-  --sidebar-accent: oklch(0.93 0.04 172);
-  --sidebar-accent-foreground: oklch(0.3 0.06 175);
-  --sidebar-border: oklch(0.9 0.015 172);
-  --sidebar-ring: oklch(0.55 0.12 175);
+  --sidebar: #f7f9f8;
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: #077862;
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
 .dark {
@@ -112,7 +111,7 @@
   --sidebar-primary: oklch(0.7 0.13 175);
   --sidebar-primary-foreground: oklch(0.18 0.02 175);
   --sidebar-accent: oklch(0.3 0.04 175);
-  --sidebar-accent-foreground: oklch(0.96 0.01 170);
+  --sidebar-accent-foreground: var(--sidebar-primary);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.6 0.1 175);
 }
@@ -123,6 +122,7 @@
   }
   body {
     @apply bg-background text-foreground;
+    font-family: var(--font-geist-sans, "Segoe UI"), "Segoe UI", Arial, sans-serif;
     font-feature-settings: "ss01", "cv01", "cv02";
   }
 }

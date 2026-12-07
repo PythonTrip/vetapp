@@ -72,12 +72,13 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
   }, [requestedPatient, viewer]);
 
   const items = query.data ?? [];
+  const scheduleTab = "min-h-11 border-b-2 border-transparent px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-primary aria-pressed:text-foreground";
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6 p-4 sm:p-6 lg:p-8">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Расписание и заявки</h1>
+          <h1 className="workspace-title">Расписание и заявки</h1>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
             День клиники: создание, перенос, отмена и переход в карточку пациента.
           </p>
@@ -88,7 +89,16 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
         </Button>
       </div>
 
-      {queue && <nav aria-label="Разделы расписания" className="flex flex-wrap gap-2"><Button type="button" variant={view === "appointments" ? "default" : "outline"} aria-pressed={view === "appointments"} className="min-h-11" onClick={() => setView("appointments")}>Расписание</Button><Button type="button" variant={view === "requests" ? "default" : "outline"} aria-pressed={view === "requests"} className="min-h-11" onClick={() => setView("requests")}>Заявки владельцев{requestCount === undefined ? "" : ` · ${requestCount}`}</Button></nav>}
+      {queue && (
+        <nav aria-label="Разделы расписания" className="flex flex-wrap gap-1 border-b">
+          <button type="button" aria-pressed={view === "appointments"} className={scheduleTab} onClick={() => setView("appointments")}>
+            Расписание
+          </button>
+          <button type="button" aria-pressed={view === "requests"} className={scheduleTab} onClick={() => setView("requests")}>
+            Заявки владельцев{requestCount === undefined ? "" : ` · ${requestCount}`}
+          </button>
+        </nav>
+      )}
       {queue && <div hidden={view !== "requests"}>{queue}</div>}
 
       <div hidden={view !== "appointments"} className="space-y-6">

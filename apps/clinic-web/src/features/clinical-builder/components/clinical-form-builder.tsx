@@ -804,7 +804,7 @@ export function ClinicalFormBuilder({
         <aside aria-label="Библиотека клинических пунктов" className="h-[min(40rem,75dvh)] min-h-80 min-w-0 self-start overflow-hidden bg-muted/15">
           <Tabs value={libraryTab} onValueChange={(next) => setLibraryTab(next as "templates" | "fields")} className="h-full min-h-0 gap-0">
             <div className="shrink-0 border-b p-3">
-              <TabsList className="grid h-8 w-full grid-cols-2 bg-muted/70">
+              <TabsList aria-label="Разделы конструктора формы" className="grid w-full grid-cols-2 border-b">
                 <TabsTrigger value="templates" className="text-xs">Шаблоны</TabsTrigger>
                 <TabsTrigger value="fields" className="text-xs">Пункты</TabsTrigger>
               </TabsList>

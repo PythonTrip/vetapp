@@ -113,8 +113,6 @@ function humanFieldLabel(field: string): string {
 const EMPTY_SELECTION: ProfileSelection = {
   standard_code: "fediaf", edition: "", profile_code: "", source: "manual",
 };
-const nutritionAction = "min-h-11 bg-teal-800 text-white hover:bg-teal-700 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-teal-800 dark:bg-teal-300 dark:text-teal-950 dark:hover:bg-teal-200 dark:focus-visible:outline-teal-300";
-const nutritionTab = "min-h-11 flex-none rounded-none border-0 border-b-2 px-2 text-xs data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:text-teal-800 data-[state=active]:shadow-none sm:px-4 sm:text-sm dark:data-[state=active]:border-primary dark:data-[state=active]:bg-transparent dark:data-[state=active]:text-teal-200";
 
 export function NutritionWorkspace() {
   const router = useRouter();
@@ -427,15 +425,15 @@ export function NutritionWorkspace() {
     <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-4 px-3 pt-5 pb-6 sm:px-6 sm:pt-7 lg:px-8">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <p className="mb-1.5 text-sm font-semibold text-teal-800 dark:text-teal-200">Питание</p>
-          <h1 className="text-2xl font-bold tracking-tight wrap-break-word sm:text-3xl">{plan.data?.name ?? "Расчёт рациона"}</h1>
+          <h1 className="workspace-title wrap-break-word">{plan.data?.name ?? "Расчёт рациона"}</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
             {plan.data ? `Сохранённый план · ${plan.data.assessment_snapshot.standard_code.toUpperCase()} ${plan.data.edition_code}` : "Параметры пациента, суточная энергия и нутриентный состав"}
           </p>
+          <p className="mt-1 text-xs text-muted-foreground">Расчёты носят информационный характер.</p>
         </div>
         <Button
           type="button"
-          className={cn(nutritionAction, "shrink-0 sm:w-auto")}
+          className="min-h-11 shrink-0 sm:w-auto"
           onClick={() => setSaveOpen(true)}
           disabled={historicalSnapshotLocked || !assessment.data?.normative_comparison_performed || assessmentDirty || !activeSelection}
         >
@@ -445,10 +443,10 @@ export function NutritionWorkspace() {
       </header>
 
       <Tabs defaultValue="assessment" className="min-w-0 gap-4">
-        <TabsList className="h-auto w-full min-w-0 justify-start gap-1 rounded-none border-b bg-transparent p-0">
-          <TabsTrigger value="assessment" className={nutritionTab}>Рацион</TabsTrigger>
-          <TabsTrigger value="plans" className={nutritionTab}>Недавние планы</TabsTrigger>
-          <TabsTrigger value="catalog" className={nutritionTab}>Каталог</TabsTrigger>
+        <TabsList aria-label="Разделы питания" className="w-full min-w-0 overflow-x-auto border-b">
+          <TabsTrigger value="assessment" className="min-h-11 px-2 text-xs sm:px-4 sm:text-sm">Рацион</TabsTrigger>
+          <TabsTrigger value="plans" className="min-h-11 px-2 text-xs sm:px-4 sm:text-sm">Недавние планы</TabsTrigger>
+          <TabsTrigger value="catalog" className="min-h-11 px-2 text-xs sm:px-4 sm:text-sm">Каталог</TabsTrigger>
         </TabsList>
         <TabsContent value="catalog" data-catalog-workbench>
           <FoodCatalog
@@ -1134,7 +1132,7 @@ function RationWorkbench({
           <h2 className="text-lg font-semibold tracking-tight">Рацион</h2>
           <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums">Продуктов · {lines.length}</span>
         </div>
-        <Button type="button" className={nutritionAction} onClick={onOpenAdd} disabled={readOnly}>
+        <Button type="button" className="min-h-11" onClick={onOpenAdd} disabled={readOnly}>
           <Plus aria-hidden="true" />Добавить продукт
         </Button>
       </div>
@@ -1186,7 +1184,7 @@ function RationWorkbench({
             className={cn(
               "flex min-h-11 max-w-full items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-teal-800 dark:focus-visible:outline-teal-300",
               mode === item.value
-                ? "bg-background text-foreground shadow-sm ring-1 ring-border"
+                ? "bg-accent text-foreground ring-1 ring-border"
                 : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
             )}
           >

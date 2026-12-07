@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { DermatologyGallery } from "@/features/encounters/components/dermatology-gallery";
+import { DermatologyGallery } from "./dermatology-gallery";
 import { clearInboxDrafts, inboxDraftFor } from "@/features/inbox/inbox-context";
 
 const CLIENT = "33333333-3333-4333-8333-333333333333";
