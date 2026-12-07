@@ -4,7 +4,7 @@ from uuid import UUID
 from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, text
 from sqlalchemy import false, true
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import Base
@@ -150,8 +150,32 @@ class ClinicBotCommand(Base):
     reply_document: Mapped[dict] = mapped_column(JSONB)
     buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     enabled: Mapped[bool] = mapped_column(server_default=true())
+    show_in_menu: Mapped[bool] = mapped_column(server_default=true())
     sort_order: Mapped[int]
     is_builtin: Mapped[bool]
+    files: Mapped[list["ClinicBotCommandFile"]] = relationship(
+        order_by="ClinicBotCommandFile.position", viewonly=True,
+    )
+
+    @property
+    def file_ids(self) -> list[UUID]:
+        return [file.uuid for file in self.files]
+
+
+class ClinicBotCommandFile(Base):
+    __tablename__ = "clinic_bot_command_files"
+
+    uuid: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID] = mapped_column(Uuid, index=True)
+    command_uuid: Mapped[UUID | None] = mapped_column(
+        ForeignKey("clinic_bot_commands.uuid", ondelete="CASCADE"), index=True,
+    )
+    position: Mapped[int | None]
+    storage_key: Mapped[str] = mapped_column(Text, unique=True)
+    content_type: Mapped[str] = mapped_column(Text)
+    byte_size: Mapped[int]
+    attachment_kind: Mapped[str] = mapped_column(Text)
+    file_name: Mapped[str] = mapped_column(Text)
 
 
 class OwnerUpload(Base):

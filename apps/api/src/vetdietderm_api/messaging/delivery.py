@@ -6,7 +6,7 @@ from pathlib import PurePath
 
 from loguru import logger
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
@@ -30,11 +30,19 @@ def _fail(message: ConversationMessage, error: str | None) -> None:
 
 
 def _claim_next(db: Session) -> tuple[ConversationMessage, bool] | None:
+    earlier = aliased(ConversationMessage)
+    blocked_by_earlier = select(earlier.uuid).where(
+        earlier.conversation_uuid == ConversationMessage.conversation_uuid,
+        earlier.reply_group == ConversationMessage.reply_group,
+        earlier.reply_index < ConversationMessage.reply_index,
+        earlier.delivery_status.is_distinct_from("sent"),
+    ).exists()
     return db.execute(
         select(ConversationMessage, ClinicBot.clinic_id.is_not(None))
         .outerjoin(ClinicBot, ClinicBot.clinic_id == ConversationMessage.clinic_id)
         .where(
             ConversationMessage.delivery_status == "queued",
+            ~blocked_by_earlier,
             or_(ConversationMessage.next_attempt_at.is_(None), ConversationMessage.next_attempt_at <= utc_now()),
             or_(
                 ClinicBot.bot_id.is_(None),
@@ -130,6 +138,8 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
     options = {"reply_markup": message.reply_markup} if message.reply_markup else {}
     if message.body_parse_mode == "HTML":
         options["body_parse_mode"] = "HTML"
+    if attachment is not None and message.reply_group is not None:
+        options["command_file"] = True
     result = telegram.send_bot_message(token, secret, chat_id, message.body, attachment,
                                        message.attachment_kind, file_name, **options)
     _finish_attempt(db, message, result)

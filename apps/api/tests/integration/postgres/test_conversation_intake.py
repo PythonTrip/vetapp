@@ -29,7 +29,7 @@ from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
 from vetdietderm_api.owners.bot_commands import active_commands
 from vetdietderm_api.owners.command_replies import reply_parse_mode
-from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommand
+from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommand, ClinicBotCommandFile
 from vetdietderm_api.patients.models import Client, Patient
 from vetdietderm_api.settings import get_settings
 from vetdietderm_api.telegram.intake import receive_update
@@ -756,7 +756,7 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
         assert saved.json()["commands"][0]["reply_text"] == html
         assert token not in saved.text
         for invalid in (
-            commands[:1], commands + [commands[0]], commands + [dict(commands[-1], name=str(i)) for i in range(10)],
+            commands[:1], commands + [commands[0]],
             *[[dict(commands[0], **change), *commands[1:]] for change in (
                 {"name": "x" * 33}, {"name": "ё"}, {"menu_label": ""}, {"menu_label": "я" * 257},
             )],
@@ -782,9 +782,14 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
             (marked_reply(bold, body="я" * 4096), "Ответ не помещается в одно сообщение Telegram"),
         ):
             invalid = [dict(commands[0], reply_document=document), *commands[1:]]
-            for response in (staff.put(path, json={"commands": invalid}), staff.post(preview_path, json=document)):
+            validation = (
+                (staff.put(path, json={"commands": invalid}),
+                 "Добавьте текст или файл" if detail == "Ответ не может быть пустым" else detail),
+                (staff.post(preview_path, json=document), detail),
+            )
+            for response, expected in validation:
                 assert response.status_code == 422, response.text
-                assert response.json() == {"detail": detail}
+                assert response.json() == {"detail": expected}
                 assert token not in response.text
         assert staff.get(path).json() == saved.json()
         receive(3, 103, "/start")
@@ -843,11 +848,43 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
         assert len(menu_calls) == 3
         assert staff.put("/clinic-bot", json={"token": token}).status_code == 200
         assert len(menu_calls) == 4 and menu_calls[-1][-1]["command"] == "hours"
-        full = commands + [dict(commands[-1], name=f"extra_{i}") for i in range(9)]
-        assert len(staff.put(path, json={"commands": full}).json()["commands"]) == 12
         with factory() as db:
             assert db.scalar(select(func.count()).select_from(ConversationMessage)
                              .where(ConversationMessage.direction == "outbound")) == 4
+
+        start, help_command, hours = commands
+        hours.update(name="hours", enabled=False, show_in_menu=True)
+        full = [hours, dict(start, show_in_menu=False, menu_label=""), help_command]
+        full.extend(dict(hours, name=f"extra_{i}") for i in range(97))
+        full.insert(0, dict(full.pop(), enabled=True))
+        saved_full = staff.put(path, json={"commands": full})
+        assert saved_full.status_code == 200, saved_full.text
+        assert [cmd["name"] for cmd in saved_full.json()["commands"]] == [cmd["name"] for cmd in full]
+        assert menu_calls[-1] == [
+            {"command": "extra_96", "description": hours["menu_label"]},
+            {"command": "help", "description": help_command["menu_label"]},
+        ]
+        extra = dict(hours, name="one_more")
+        for body in ({"commands": [*full, extra]}, {"commands": full, "duplicate_command": "start"}):
+            over_limit = staff.put(path, json=body)
+            assert (over_limit.status_code, over_limit.json()["detail"]) == (
+                422, "Можно сохранить не более 100 команд",
+            )
+        for invalid in ([cmd for cmd in full if cmd["name"] != "start"],
+                        [dict(cmd, enabled=False) if cmd["name"] == "start" else cmd for cmd in full]):
+            response = staff.put(path, json={"commands": invalid})
+            assert (response.status_code, response.json()["detail"]) == (
+                422, "Команды /start и /help всегда включены и их нельзя удалить",
+            )
+        hidden = [dict(cmd, show_in_menu=False, menu_label="") for cmd in full[1:4]]
+        assert staff.put(path, json={"commands": hidden}).json()["command_menu_status"] == "synced"
+        assert menu_calls[-1] == []
+        receive(12, 110, "/start")
+        receive(13, 111, "/hours")
+        with factory() as db:
+            replies = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")
+                                 .order_by(ConversationMessage.uuid)).all()
+            assert len(replies) == 5 and replies[-1].body == html
 
     def assert_read_only():
         with staff_client(api_app, "editor@example.test") as staff:
@@ -1015,6 +1052,207 @@ def test_command_keyboards_and_callbacks(api_app, staff_client, monkeypatch):
         )
 
 
+def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_app, staff_client, monkeypatch):
+    from vetdietderm_api.messaging.delivery import process_next_delivery
+
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_: True)
+    factory = get_session_factory()
+    clinic = UUID(CLINIC_ID)
+    with factory.begin() as db:
+        bot = ClinicBot(
+            clinic_id=clinic, status="connected", bot_id=4321,
+            token=encrypt_secret("4321:synthetic-token", key),
+            webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+        )
+        db.add(bot)
+        db.flush()
+        integration = str(bot.integration_id)
+
+    calls = []
+
+    def send(url, **kwargs):
+        method = url.rsplit("/", 1)[-1]
+        calls.append((method, kwargs))
+        if len(calls) == 3:
+            return httpx.Response(400, json={"ok": False, "description": "Не удалось отправить"})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 200 + len(calls)}})
+
+    monkeypatch.setattr(telegram.httpx, "post", send)
+    path = "/clinic-bot/commands"
+    png = b"\x89PNG\r\n\x1a\n"
+    with staff_client(api_app, "editor@example.test") as member:
+        assert member.post(path + "/files", files={"file": ("a.png", png, "image/png")}).status_code == 403
+
+    def parts():
+        with factory() as db:
+            return db.scalars(select(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ).order_by(ConversationMessage.created_at, ConversationMessage.reply_index)).all()
+
+    with staff_client(api_app) as staff:
+        commands = staff.get(path).json()["commands"]
+        upload = ("file", ("a.png", png, "image/png"))
+        assert staff.post(path + "/files", files=[upload, upload]).status_code == 422
+        files = []
+        for index in range(7):
+            name = f"{index}.png"
+            response = staff.post(path + "/files", files={"file": (name, png + bytes([index]), "image/png")})
+            assert response.status_code == 200, response.text
+            file = response.json()
+            assert file == {
+                "id": file["id"], "file_name": name, "content_type": "image/png",
+                "byte_size": len(png) + 1, "attachment_kind": "image",
+            }
+            files.append(file)
+        start_ids = [file["id"] for file in reversed(files[:5])]
+        help_ids = [file["id"] for file in files[5:]]
+        navigation = dict(label="Помощь", row=0, order=0, action="command", command_name="help")
+        link = dict(label="Сайт", row=0, order=0, action="url", url="https://example.test/")
+        commands[0].update(reply_document=plain_reply("Старый ответ"), buttons=[navigation], file_ids=start_ids)
+        commands[1].update(reply_document=plain_reply(" "), buttons=[link], file_ids=help_ids, show_in_menu=False)
+        for draft, detail in (
+            (dict(commands[0], file_ids=[], reply_document=plain_reply(" ")), "Добавьте текст или файл"),
+            (dict(commands[0], file_ids=[*start_ids, help_ids[0]]), "К ответу можно прикрепить не более 5 файлов"),
+            (dict(commands[0], file_ids=[str(uuid4())]), "Файл не найден"),
+        ):
+            response = staff.put(path, json={"commands": [draft, commands[1]]})
+            assert response.status_code == 422 and response.json()["detail"] == detail
+        for name, payload, status, detail in (
+            ("large.png", png.ljust(CONVERSATION_MAX_BYTES + 1), 413, "Файл больше 20 МБ"),
+            ("voice.ogg", b"OggS", 422,
+             "Допустимы изображения JPEG, PNG, WebP и GIF, PDF, документы Word и Excel, TXT, CSV, MP4 и WebM"),
+        ):
+            response = staff.post(path + "/files", files={"file": (name, payload)})
+            assert (response.status_code, response.json()["detail"]) == (status, detail)
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        commands = response.json()["commands"]
+        assert commands[0]["files"] == list(reversed(files[:5]))
+        assert commands[1]["reply_text"] == ""
+
+        queue_update(1, 100, "/start")
+        assert intake.process_next_business_update() is not None
+        first = parts()
+        assert [row.reply_index for row in first] == list(range(6))
+        assert [row.body for row in first] == [None] * 5 + ["Старый ответ"]
+        assert [row.attachment_file_name for row in first] == [f"{i}.png" for i in reversed(range(5))] + [None]
+        assert all(row.author_label == "Бот клиники" for row in first)
+        assert not any(row.reply_markup for row in first[:-1])
+        with factory() as db:
+            assert first[0].reply_group == db.scalar(select(ConversationMessage.uuid).where(
+                ConversationMessage.direction == "inbound",
+            ))
+            assert {row.reply_group for row in first} == {first[0].reply_group}
+            source_keys = set(db.scalars(select(ClinicBotCommandFile.storage_key).where(
+                ClinicBotCommandFile.uuid.in_([UUID(file_id) for file_id in start_ids]),
+            )))
+            assert source_keys.isdisjoint(row.attachment_storage_key for row in first)
+
+        for _ in range(3):
+            assert process_next_delivery(factory)
+        assert [row.delivery_status for row in parts()] == ["sent", "sent", "failed", "queued", "queued", "queued"]
+        assert not process_next_delivery(factory)
+
+        commands[0].update(reply_document=plain_reply("Новый ответ"), buttons=[], file_ids=[])
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        assert response.json()["commands"][0]["files"] == []
+        for storage_key in source_keys:
+            assert not (attachment_root() / storage_key).exists()
+        assert [(row.body, row.attachment_storage_key, row.reply_markup) for row in parts()] == [
+            (row.body, row.attachment_storage_key, row.reply_markup) for row in first
+        ]
+        assert resolve_file(first[0].attachment_storage_key).read_bytes() == png + b"\x04"
+
+        response = staff.post(f"/messages/{first[2].uuid}/retry")
+        assert response.status_code == 200, response.text
+        for _ in range(4):
+            assert process_next_delivery(factory)
+        assert not process_next_delivery(factory)
+        assert [kwargs["files"]["photo"][0] for _, kwargs in calls[:-1]] == [
+            "4.png", "3.png", "2.png", "2.png", "1.png", "0.png",
+        ]
+        assert calls[-1][1]["json"] == {"chat_id": 42, "text": first[-1].body, "reply_markup": first[-1].reply_markup}
+
+        long_name = "x" * 32
+        hours = dict(commands[1], name="hours", reply_document=plain_reply("Часы работы"), buttons=[], file_ids=[])
+        source = dict(commands[1], name=long_name, buttons=[dict(navigation, command_name="hours")])
+        occupied = dict(hours, name=long_name[:30] + "_2")
+        commands[1]["file_ids"] = []
+        commands[1]["reply_document"] = plain_reply("Помощь")
+        commands[1]["buttons"] = [dict(navigation, command_name="hours")]
+        response = staff.put(path, json={
+            "commands": [*commands, hours, source, occupied], "duplicate_command": long_name,
+        })
+        assert response.status_code == 200, response.text
+        saved = response.json()["commands"]
+        original, copy = saved[-3], saved[-1]
+        assert (copy["name"], copy["enabled"], copy["show_in_menu"]) == (long_name[:30] + "_3", False, False)
+        assert copy["reply_document"] == original["reply_document"]
+        assert copy["file_ids"] != original["file_ids"]
+        assert copy["buttons"][0]["id"] != original["buttons"][0]["id"]
+        assert dict(copy["buttons"][0], id=None) == dict(original["buttons"][0], id=None)
+        with factory() as db:
+            original_files = [db.get(ClinicBotCommandFile, UUID(file_id)) for file_id in original["file_ids"]]
+            copied_files = [db.get(ClinicBotCommandFile, UUID(file_id)) for file_id in copy["file_ids"]]
+            assert len(copied_files) == len(original_files) == 2
+            for original_file, copied_file in zip(original_files, copied_files, strict=True):
+                assert original_file.storage_key != copied_file.storage_key
+                assert resolve_file(original_file.storage_key).read_bytes() == resolve_file(copied_file.storage_key).read_bytes()
+        blocked = staff.put(path, json={"commands": [cmd for cmd in reversed(saved) if cmd["name"] != "hours"]})
+        assert (blocked.status_code, blocked.json()["detail"]) == (
+            422, f"Команду нельзя удалить: на неё ссылаются /help, /{long_name}, /{copy['name']}",
+        )
+        sent = [(row.uuid, row.body, row.attachment_storage_key, row.delivery_status) for row in parts()]
+        assert staff.put(path, json={"commands": [cmd for cmd in saved if cmd["name"] != copy["name"]]}).status_code == 200
+        assert [(row.uuid, row.body, row.attachment_storage_key, row.delivery_status) for row in parts()] == sent
+
+        # The callback opens the current file-only reply.
+        commands[1] = dict(saved[-3], name="help", buttons=[link], enabled=True)
+        commands[0]["buttons"] = [navigation]
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        button_id = UUID(response.json()["commands"][0]["buttons"][0]["id"])
+        payload = {"update_id": 2, "callback_query": {
+            "id": "2", "data": f"cmd:{button_id.hex}", "from": {"id": 42},
+            "message": {"message_id": 207, "chat": {"type": "private", "id": 42}},
+        }}
+        for _ in range(2):
+            assert receive_update(integration, "test-hook", json.dumps(payload).encode()) == "2"
+            with factory.begin() as db:
+                db.execute(update(TelegramUpdate).where(TelegramUpdate.update_id == 2)
+                           .values(transport_status="complete"))
+            intake.process_next_business_update()
+        callback = parts()[6:]
+        assert [row.reply_index for row in callback] == [0, 1]
+        assert [row.body for row in callback] == [None, None]
+        assert [row.attachment_file_name for row in callback] == ["5.png", "6.png"]
+        assert callback[0].reply_markup is None and callback[1].reply_markup is not None
+        assert process_next_delivery(factory) and process_next_delivery(factory)
+        assert calls[-2][1]["data"] == {"chat_id": "42"}
+        assert "caption" not in calls[-1][1]["data"]
+        assert json.loads(calls[-1][1]["data"]["reply_markup"]) == callback[1].reply_markup
+
+        with factory.begin() as db:
+            db.get(ClinicBot, clinic).bot_id = 7777
+        queue_update(3, 101, "/help")
+        assert intake.process_next_business_update() is not None
+        with factory.begin() as db:
+            bot = db.get(ClinicBot, clinic)
+            bot.bot_id, bot.status = 4321, "disconnected"
+        queue_update(4, 102, "/help")
+        assert intake.process_next_business_update() is not None
+        assert len(parts()) == 8
+
+
 def test_command_reply_migration_preserves_plain_text(postgres_database, configure_postgres_app):
     engine = configure_postgres_app(postgres_database)
     config = Config(str(API_ROOT / "alembic.ini"))
@@ -1028,14 +1266,14 @@ def test_command_reply_migration_preserves_plain_text(postgres_database, configu
             INSERT INTO clinic_bot_commands (uuid, clinic_id, name, menu_label, reply_text, sort_order, is_builtin)
             VALUES (:uuid, :clinic, 'start', 'Начать разговор', :reply, 0, true)
         """), {"uuid": uuid4(), "clinic": clinic, "reply": original})
-    command.upgrade(config, "0062_command_reply_buttons")
+    command.upgrade(config, "0064_command_list_flags")
     factory = get_session_factory()
     with factory.begin() as db:
         migrated, = active_commands(db, clinic)
         assert migrated.reply_text == original
         assert migrated.reply_document.model_dump() == plain_reply(original)
         assert reply_parse_mode(migrated.reply_document) is None
-        assert migrated.buttons == [] and migrated.enabled
+        assert migrated.buttons == [] and migrated.enabled and migrated.show_in_menu
         db.add(ClinicBot(clinic_id=clinic, bot_id=4321, status="connected"))
     queue_update(1, 100, "/start")
     assert intake.process_next_business_update() is not None

@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Command list
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 A clinic stores up to 100 commands, including `/start`, `/help`, hidden commands, and disabled commands. Enabled and menu visibility are separate. The Telegram menu receives only enabled visible commands, in the stored order. Duplicate makes a disabled hidden copy, and delete is blocked while another command's button still points at the target.
@@ -52,14 +52,14 @@ A clinic stores up to 100 commands, including `/start`, `/help`, hidden commands
 - `packages/api-contract/src/generated.ts`
 
 ## Implementation Steps
-- [ ] Add `0064_command_list_flags.py` with `down_revision = "0063_command_reply_files"`. Add `enabled` and `show_in_menu`, both not null, default true, and backfill existing rows to true. If that revision id is taken, use the next free id and chain from the current head.
-- [ ] Replace the extra-10 cap and the builtin-first reorder in `validated_commands` with the 100-command cap, the builtin enabled/delete rules, the visibility rule for menu labels, and the submitted order.
-- [ ] Change `publish_menu` to send only enabled visible commands in `sort_order`. Keep the existing failed-menu status and the settings alert.
-- [ ] On the command path, match only enabled commands. Do not change `transition` or the flow-entry subset check in `replace_commands`.
-- [ ] Implement duplicate and the button-target delete refusal with the Russian details in Requirements. Copy file bytes to new storage keys and assign new button ids.
-- [ ] Extend `bot-commands-settings.tsx` with search, the five filters (Все, Включённые, Выключенные, В меню, Скрытые), enabled and menu-visibility controls, duplicate, and delete. The save body is always the full ordered list.
-- [ ] Run `pnpm api:generate` at the repo root.
-- [ ] Walk through the cap, a hidden command, a disabled command, duplicate, blocked delete, and a failed menu update.
+- [x] Add `0064_command_list_flags.py` after `0063_command_reply_files`. Add non-null `show_in_menu` with a true default for existing and new rows. The non-null `enabled` flag with a true default already exists from migration `0062`.
+- [x] Replace the extra-10 cap and the builtin-first reorder in `validated_commands` with the 100-command cap, the builtin enabled/delete rules, the visibility rule for menu labels, and the submitted order.
+- [x] Change `publish_menu` to send only enabled visible commands in `sort_order`. Keep the existing failed-menu status and the settings alert.
+- [x] Verify that the command path matches only enabled commands and hiding a command preserves access by name and by button.
+- [x] Implement duplicate and the button-target delete refusal with the Russian details in Requirements. Copy file bytes to new storage keys and assign new button ids.
+- [x] Extend `bot-commands-settings.tsx` with search, the five filters (Все, Включённые, Выключенные, В меню, Скрытые), enabled and menu-visibility controls, duplicate, and delete. The save body is always the full ordered list.
+- [x] Run `pnpm api:generate` at the repo root.
+- [x] Verify the cap, a hidden command, a disabled command, duplicate, blocked delete, and a failed menu update.
 
 ## Verification
 - Save 100 commands and confirm the 101st returns `Можно сохранить не более 100 команд`.

@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from vetdietderm_api.messaging.attachment_kind import AttachmentKind
 from vetdietderm_api.patients.schemas import Sex, Species
 
 
@@ -226,15 +227,29 @@ class BotCommandWrite(BaseModel):
     menu_label: str
     reply_document: ReplyDocument
     enabled: bool = True
+    show_in_menu: bool = True
     buttons: list[CommandButton] = Field(default_factory=list)
+    file_ids: list[UUID] = Field(default_factory=list)
+
+
+class CommandReplyFile(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID = Field(validation_alias="uuid")
+    file_name: str
+    content_type: str
+    byte_size: int
+    attachment_kind: AttachmentKind
 
 
 class BotCommand(BotCommandWrite):
     reply_text: str
+    files: list[CommandReplyFile] = Field(default_factory=list)
 
 
 class BotCommandsWrite(BaseModel):
     commands: list[BotCommandWrite]
+    duplicate_command: str | None = None
 
 
 class BotCommandsRead(BaseModel):

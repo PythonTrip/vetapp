@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from loguru import logger
-from sqlalchemy import and_, or_, tuple_
+from sqlalchemy import and_, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -16,7 +16,12 @@ from vetdietderm_api.attachments import storage
 from vetdietderm_bot_builder.dialog import consume_callback, transition
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
-from vetdietderm_api.messaging.content import has_telegram_file, load_telegram_file, store_message_file
+from vetdietderm_api.messaging.content import (
+    has_telegram_file,
+    load_telegram_file,
+    message_file_from_storage,
+    store_message_file,
+)
 from vetdietderm_api.messaging.models import (
     EXTERNAL_MESSAGE_IDENTITY,
     EXTERNAL_MESSAGE_PREDICATE,
@@ -32,8 +37,8 @@ from vetdietderm_api.owners.bot_commands import (
     command_reply_markup,
 )
 from vetdietderm_api.owners.command_replies import reply_parse_mode
-from vetdietderm_api.owners.models import ClinicBot
-from vetdietderm_api.owners.schemas import CommandContactButton, CommandNavigationButton
+from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommandFile
+from vetdietderm_api.owners.schemas import BotCommand, CommandContactButton, CommandNavigationButton
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.telegram.worker import pending_business_updates
 
@@ -150,9 +155,9 @@ def _queue_command_reply(
         return
     for command in active_commands(session, update.clinic_id):
         if command.enabled and command.name == name.lower():
-            _queue_bot_reply(
-                session, update, inbound.conversation_uuid, inbound.telegram_chat_id, str(inbound.uuid),
-                command.reply_text, reply_parse_mode(command.reply_document), command_reply_markup(command.buttons),
+            _queue_command_parts(
+                session, update, inbound.conversation_uuid, inbound.telegram_chat_id,
+                inbound.uuid, str(inbound.uuid), command,
             )
             return
 
@@ -178,22 +183,51 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
     if isinstance(button, CommandContactButton):
         _queue_bot_reply(session, update, conversation.uuid, chat_id, key, CONTACT_ACKNOWLEDGEMENT)
     elif (target := commands.get(button.command_name)) is not None and target.enabled:
+        _queue_command_parts(session, update, conversation.uuid, chat_id, update.uuid, key, target)
+
+
+def _queue_command_parts(
+    session: Session, update: TelegramUpdate, conversation_uuid: UUID, chat_id: int | None,
+    group: UUID, key: str, command: BotCommand,
+) -> None:
+    markup = command_reply_markup(command.buttons)
+    has_text = bool(command.reply_text)
+    if command.files:
+        files = {file.uuid: file for file in session.scalars(select(ClinicBotCommandFile).where(
+            ClinicBotCommandFile.clinic_id == update.clinic_id,
+            ClinicBotCommandFile.uuid.in_(command.file_ids),
+        ))}
+        for index, file_id in enumerate(command.file_ids):
+            file = files[file_id]
+            part = _queue_bot_reply(
+                session, update, conversation_uuid, chat_id, key, None,
+                reply_markup=markup if not has_text and index == len(command.files) - 1 else None,
+                group=group, index=index,
+            )
+            attachment = message_file_from_storage(file.storage_key, file_name=file.file_name)
+            new_key = store_message_file(part, attachment)
+            session.info.setdefault("queued_command_file_keys", []).append(new_key)
+    if has_text:
         _queue_bot_reply(
-            session, update, conversation.uuid, chat_id, key, target.reply_text,
-            reply_parse_mode(target.reply_document), command_reply_markup(target.buttons),
+            session, update, conversation_uuid, chat_id, key, command.reply_text,
+            reply_parse_mode(command.reply_document), markup, group=group, index=len(command.files),
         )
 
 
 def _queue_bot_reply(
     session: Session, update: TelegramUpdate, conversation_uuid: UUID, chat_id: int | None,
-    key: str, body: str, parse_mode: Literal["HTML"] | None = None, reply_markup: dict | None = None,
-) -> None:
-    session.add(ConversationMessage(
+    key: str, body: str | None, parse_mode: Literal["HTML"] | None = None, reply_markup: dict | None = None,
+    *, group: UUID | None = None, index: int | None = None,
+) -> ConversationMessage:
+    message = ConversationMessage(
         clinic_id=update.clinic_id, conversation_uuid=conversation_uuid,
         direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
         telegram_chat_id=chat_id, target_bot_id=update.bot_id, body=body, body_parse_mode=parse_mode,
-        author_label=BOT_AUTHOR, delivery_status="queued", idempotency_key=key, reply_markup=reply_markup,
-    ))
+        author_label=BOT_AUTHOR, delivery_status="queued", idempotency_key=f"{key}:{index}" if index else key,
+        reply_markup=reply_markup, reply_group=group, reply_index=index,
+    )
+    session.add(message)
+    return message
 
 
 def _apply_attachment(
@@ -242,9 +276,13 @@ def process_next_business_update(
             finally:
                 previous_key, new_key = session.info.pop("message_attachment_change", (None, None))
                 obsolete_key = previous_key if committed else new_key
-                if obsolete_key is not None and not commit_uncertain:
+                command_keys = session.info.pop("queued_command_file_keys", [])
+                obsolete_keys = [] if committed else command_keys
+                if obsolete_key is not None:
+                    obsolete_keys.append(obsolete_key)
+                for key in obsolete_keys if not commit_uncertain else ():
                     try:
-                        storage.delete_file(obsolete_key)
+                        storage.delete_file(key)
                     except OSError as exc:
                         logger.warning("Telegram attachment cleanup failed for update {} ({})",
                                        update.uuid, type(exc).__name__)

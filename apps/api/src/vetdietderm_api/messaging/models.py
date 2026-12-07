@@ -97,6 +97,10 @@ class ConversationMessage(Base):
             "ix_conversation_messages_delivery_queue", "created_at", "uuid",
             postgresql_where=text("delivery_status = 'queued'"),
         ),
+        Index(
+            "uq_conversation_messages_reply_part", "conversation_uuid", "reply_group", "reply_index",
+            unique=True, postgresql_where=text("reply_group IS NOT NULL"),
+        ),
     )
 
     uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
@@ -145,6 +149,8 @@ class ConversationMessage(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     idempotency_key: Mapped[str | None] = mapped_column(Text)
     reply_markup: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    reply_group: Mapped[UUID | None]
+    reply_index: Mapped[int | None]
     target_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     delivery_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

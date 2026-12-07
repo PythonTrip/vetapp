@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile
 
 from vetdietderm_api.auth import csrf, require_clinical_access
 from vetdietderm_bot_builder.schemas import BotFlow, FlowRead, RuntimeWrite
@@ -10,7 +10,8 @@ from vetdietderm_api.owners.bot_crypto import decrypt_credential
 from vetdietderm_api.owners.command_replies import render_reply
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.owners.schemas import (
-    BotCommandsRead, BotCommandsWrite, ClinicBotRead, ClinicBotWrite, CommandReplyPreview, ReplyDocument,
+    BotCommandsRead, BotCommandsWrite, ClinicBotRead, ClinicBotWrite, CommandReplyFile, CommandReplyPreview,
+    ReplyDocument,
 )
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_api.settings import get_settings
@@ -46,6 +47,14 @@ def save_bot_commands(body: BotCommandsWrite, request: Request, db: DB) -> BotCo
 @router.post("/clinic-bot/commands/preview", dependencies=[Depends(require_clinical_access)])
 def preview_command_reply(document: ReplyDocument) -> CommandReplyPreview:
     return render_reply(document)
+
+
+@router.post("/clinic-bot/commands/files", dependencies=[Depends(require_clinical_access)])
+def upload_command_file(
+    request: Request, db: DB, file: Annotated[list[UploadFile], File(min_length=1, max_length=1)],
+) -> CommandReplyFile:
+    clinic_bots.require_bot_admin(request.state.user)
+    return bot_commands.upload_command_file(db, clinic_uuid(request), file[0])
 
 
 @router.post("/clinic-bot/verify", response_model=ClinicBotRead, dependencies=[Depends(require_clinical_access)])

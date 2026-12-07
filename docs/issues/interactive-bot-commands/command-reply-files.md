@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Files on a command reply
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 A command reply can include up to five files from the attachment disk. Delivery sends those files in stored order and then the rendered text with the keyboard. A retry sends only the parts Telegram has not accepted, and a later edit of the command does not change messages already queued.
@@ -58,14 +58,14 @@ A command reply can include up to five files from the attachment disk. Delivery 
 - `packages/api-contract/src/generated.ts`
 
 ## Implementation Steps
-- [ ] Add `0063_command_reply_files.py` with `down_revision = "0062_command_reply_buttons"`. Create `clinic_bot_command_files` (`uuid`, `clinic_id`, `command_uuid` cascade delete, `position`, `storage_key`, `content_type`, `byte_size`, `attachment_kind`, `file_name`) and add nullable `reply_group` and `reply_index` on `conversation_messages`. If that revision id is taken, use the next free id and chain from the current head.
-- [ ] Add `POST /clinic-bot/commands/files` on the clinic-bot router. Reuse signature checks from `messaging/content.py`, with the kind list in Requirements. Store bytes with `storage.write_bytes`.
-- [ ] On command save, attach the referenced file ids in order, delete storage keys that this save removes when no conversation message still points at them, and apply the empty-reply and five-file rules. Relax the formatted-reply empty-text rejection only when at least one file is present.
-- [ ] Change command and callback reply queueing so one reply becomes ordered part rows. Copy each file to a new message storage key. Put `reply_markup` on the text part, or on the last file when there is no text.
-- [ ] Extend `send_bot_message` so an attachment request can include `reply_markup`. Extend `_claim_next` so a part is claimed only when every lower index in its group is `sent`.
-- [ ] Add `command-file-list.tsx` to the command editor: upload, order, and remove, with the Russian errors from the API shown on the settings screen.
-- [ ] Run `pnpm api:generate` at the repo root.
-- [ ] Walk through a text-plus-files reply, a file-only reply, a partial retry, and a command edit after send.
+- [x] Add `0063_command_reply_files.py` with `down_revision = "0062_command_reply_buttons"`. Create `clinic_bot_command_files` (`uuid`, `clinic_id`, `command_uuid` cascade delete, `position`, `storage_key`, `content_type`, `byte_size`, `attachment_kind`, `file_name`) and add nullable `reply_group` and `reply_index` on `conversation_messages`. If that revision id is taken, use the next free id and chain from the current head.
+- [x] Add `POST /clinic-bot/commands/files` on the clinic-bot router. Reuse signature checks from `messaging/content.py`, with the kind list in Requirements. Store bytes with `storage.write_bytes`.
+- [x] On command save, attach the referenced file ids in order, delete storage keys that this save removes when no conversation message still points at them, and apply the empty-reply and five-file rules. Relax the formatted-reply empty-text rejection only when at least one file is present.
+- [x] Change command and callback reply queueing so one reply becomes ordered part rows. Copy each file to a new message storage key. Put `reply_markup` on the text part, or on the last file when there is no text.
+- [x] Extend `send_bot_message` so an attachment request can include `reply_markup`. Extend `_claim_next` so a part is claimed only when every lower index in its group is `sent`.
+- [x] Add `command-file-list.tsx` to the command editor: upload, order, and remove, with the Russian errors from the API shown on the settings screen.
+- [x] Run `pnpm api:generate` at the repo root.
+- [x] Walk through a text-plus-files reply, a file-only reply, a partial retry, and a command edit after send.
 
 ## Verification
 - Save a command with two PNG files and a short reply. Confirm the queue order is file, file, text-with-keyboard, and that a retry after the first file is `sent` does not upload that file again.

@@ -60,9 +60,9 @@ def _render_paragraph(block: ReplyParagraph) -> str:
     return f"<blockquote>{rendered}</blockquote>" if block.quote else rendered
 
 
-def render_reply(document: ReplyDocument) -> CommandReplyPreview:
+def render_reply(document: ReplyDocument, *, allow_empty: bool = False) -> CommandReplyPreview:
     plain = "\n".join(block.text for block in document.blocks)
-    if not plain.strip():
+    if not plain.strip() and not allow_empty:
         raise HTTPException(422, "Ответ не может быть пустым")
     try:
         plain.encode("utf-8")
@@ -72,6 +72,8 @@ def render_reply(document: ReplyDocument) -> CommandReplyPreview:
         raise HTTPException(422, UNRENDERABLE_REPLY)
     mode = reply_parse_mode(document)
     payload = "\n".join(map(_render_paragraph, document.blocks)) if mode else plain
+    if not plain.strip():
+        return CommandReplyPreview(reply_text="", parse_mode=None)
     if len(payload) > TELEGRAM_TEXT_LIMIT:
         raise HTTPException(422, "Ответ не помещается в одно сообщение Telegram")
     return CommandReplyPreview(reply_text=payload, parse_mode=mode)

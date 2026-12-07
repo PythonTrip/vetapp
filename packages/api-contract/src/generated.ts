@@ -335,6 +335,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/clinic-bot/commands/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Command File */
+        post: operations["upload_command_file_clinic_bot_commands_files_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/clinic-bot/commands/preview": {
         parameters: {
             query?: never;
@@ -1600,6 +1617,23 @@ export interface paths {
         /** V1 Save Bot Commands */
         put: operations["v1_save_bot_commands_v1_staff_clinic_bot_commands_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/staff/clinic-bot/commands/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** V1 Upload Command File */
+        post: operations["v1_upload_command_file_v1_staff_clinic_bot_commands_files_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3170,6 +3204,11 @@ export interface components {
             /** Visit Summary Artifact Id */
             visit_summary_artifact_id?: string | null;
         };
+        /** Body_upload_command_file_clinic_bot_commands_files_post */
+        Body_upload_command_file_clinic_bot_commands_files_post: {
+            /** File */
+            file: Blob[];
+        };
         /** Body_upload_patient_attachment_patients__patient_id__attachments_post */
         Body_upload_patient_attachment_patients__patient_id__attachments_post: {
             /** Body Region */
@@ -3200,6 +3239,11 @@ export interface components {
             /** Vas Score */
             vas_score?: number | null;
         };
+        /** Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post */
+        Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post: {
+            /** File */
+            file: Blob[];
+        };
         /** BotCommand */
         BotCommand: {
             /** Buttons */
@@ -3209,6 +3253,10 @@ export interface components {
              * @default true
              */
             enabled?: boolean;
+            /** File Ids */
+            file_ids?: string[];
+            /** Files */
+            files?: components["schemas"]["CommandReplyFile"][];
             /** Menu Label */
             menu_label: string;
             /** Name */
@@ -3216,6 +3264,11 @@ export interface components {
             reply_document: components["schemas"]["ReplyDocument"];
             /** Reply Text */
             reply_text: string;
+            /**
+             * Show In Menu
+             * @default true
+             */
+            show_in_menu?: boolean;
         };
         /** BotCommandsRead */
         BotCommandsRead: {
@@ -3233,6 +3286,8 @@ export interface components {
         BotCommandsWrite: {
             /** Commands */
             commands: components["schemas"]["BotCommandWrite"][];
+            /** Duplicate Command */
+            duplicate_command?: string | null;
         };
         /** BotCommandWrite */
         BotCommandWrite: {
@@ -3243,11 +3298,18 @@ export interface components {
              * @default true
              */
             enabled?: boolean;
+            /** File Ids */
+            file_ids?: string[];
             /** Menu Label */
             menu_label: string;
             /** Name */
             name: string;
             reply_document: components["schemas"]["ReplyDocument"];
+            /**
+             * Show In Menu
+             * @default true
+             */
+            show_in_menu?: boolean;
         };
         /** BotFlow */
         BotFlow: {
@@ -3446,6 +3508,25 @@ export interface components {
             order: number;
             /** Row */
             row: number;
+        };
+        /** CommandReplyFile */
+        CommandReplyFile: {
+            /**
+             * Attachment Kind
+             * @enum {string}
+             */
+            attachment_kind: "image" | "pdf" | "voice" | "audio" | "document" | "video" | "video_note" | "sticker" | "animated_sticker";
+            /** Byte Size */
+            byte_size: number;
+            /** Content Type */
+            content_type: string;
+            /** File Name */
+            file_name: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
         };
         /** CommandReplyPreview */
         CommandReplyPreview: {
@@ -6566,6 +6647,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotCommandsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_command_file_clinic_bot_commands_files_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_command_file_clinic_bot_commands_files_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandReplyFile"];
                 };
             };
             /** @description Validation Error */
@@ -13137,6 +13251,150 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotCommandsRead"];
+                };
+            };
+            /** @description bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description method not allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description payload too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description bad gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description gateway timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    v1_upload_command_file_v1_staff_clinic_bot_commands_files_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection. */
+                "X-Vetapp-CSRF"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandReplyFile"];
                 };
             };
             /** @description bad request */
