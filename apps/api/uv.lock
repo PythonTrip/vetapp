@@ -1074,6 +1074,7 @@ dependencies = [
     { name = "python-multipart" },
     { name = "sqlalchemy" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "vetdietderm-bot-builder" },
 ]
 
 [package.dev-dependencies]
@@ -1099,6 +1100,7 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.32" },
     { name = "sqlalchemy", specifier = ">=2.0.52" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.52.4" },
+    { name = "vetdietderm-bot-builder", editable = "../bot_builder" },
 ]
 
 [package.metadata.requires-dev]
@@ -1107,6 +1109,11 @@ tools = [
     { name = "python-dotenv", specifier = ">=1.0.0" },
     { name = "requests", specifier = ">=2.32.0" },
 ]
+
+[[package]]
+name = "vetdietderm-bot-builder"
+version = "0.1.0"
+source = { editable = "../bot_builder" }
 
 [[package]]
 name = "watchfiles"

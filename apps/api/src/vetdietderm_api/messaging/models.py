@@ -4,6 +4,7 @@ from uuid import UUID
 from sqlalchemy import (
     BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false, func, select, text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, column_property, foreign, mapped_column, query_expression, relationship
 
 from vetdietderm_api.attachments.models import GalleryMessageSource
@@ -141,6 +142,7 @@ class ConversationMessage(Base):
     delivery_attempt_count: Mapped[int] = mapped_column(server_default="0")
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     idempotency_key: Mapped[str | None] = mapped_column(Text)
+    reply_markup: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     target_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     delivery_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

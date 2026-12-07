@@ -22,7 +22,7 @@ from tests.postgres_auth_stub import CSRF, sign_in_staff
 
 API_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = API_ROOT.parents[1]
-WEB_SERVICES = ("frontend",)
+DEPENDENT_SERVICES = ("frontend", "bot-builder")
 LEGACY_REVISION = "0039_owner_problem_request"
 
 
@@ -162,7 +162,7 @@ def compose_stack(postgres_qa_settings, tmp_path):
     stack.compose("config", "--quiet")
     stack.docker("info", "--format", "{{.ServerVersion}}")
     try:
-        stack.compose("build", "api", *WEB_SERVICES, timeout=900)
+        stack.compose("build", "api", *DEPENDENT_SERVICES, timeout=900)
         stack.compose("up", "--detach", "postgres", timeout=180)
         yield stack
     finally:
@@ -171,7 +171,7 @@ def compose_stack(postgres_qa_settings, tmp_path):
         )
 
 
-def test_compose_waits_for_migrated_api(compose_stack):
+def test_compose_waits_for_migrated_api(compose_stack, record_testsuite_property):
     """CHECK-API-PG-COMPOSE-READINESS"""
     stack = compose_stack
     _, pg_port = stack.address("postgres", 5432)
@@ -224,7 +224,7 @@ def test_compose_waits_for_migrated_api(compose_stack):
                     "--no-build",
                     "auth-stub",
                     "api",
-                    *WEB_SERVICES,
+                    *DEPENDENT_SERVICES,
                     timeout=240,
                 )
 
@@ -254,9 +254,9 @@ def test_compose_waits_for_migrated_api(compose_stack):
                     api_health_attempt, 75, "the API health probe to run"
                 )
                 assert migration_is_blocked()
-                web_started_early = {
+                started_early = {
                     service: state.get("StartedAt")
-                    for service in WEB_SERVICES
+                    for service in DEPENDENT_SERVICES
                     if (state := stack.state(service))
                     and not state.get("StartedAt", "").startswith("0001-01-01")
                 }
@@ -278,12 +278,21 @@ def test_compose_waits_for_migrated_api(compose_stack):
 
         wait_until(database_at_head, 30, f"the database to reach Alembic head {head}")
         assert stack.state("api")["Health"]["Status"] == "healthy"
+        wait_until(
+            lambda: stack.state("bot-builder").get("Health", {}).get("Status") == "healthy",
+            60,
+            "Bot Builder to acquire its database lease and start its workers",
+        )
+        for service in ("api", *DEPENDENT_SERVICES):
+            container = stack.compose("ps", "--quiet", service)
+            image_id = stack.docker("inspect", "--format", "{{.Image}}", container)
+            record_testsuite_property(f"{service}.image_id", image_id)
         check_http_and_proxies(stack)
         assert (
-            health_during_migration["Status"] != "healthy" and not web_started_early
+            health_during_migration["Status"] != "healthy" and not started_early
         ), (
             f"While Alembic waited: API health={health_during_migration['Status']}, "
-            f"web services already started={web_started_early}"
+            f"dependent services already started={started_early}"
         )
     finally:
         engine.dispose()
@@ -304,6 +313,9 @@ def check_http_and_proxies(stack):
 
         wait_until(get_health, 30, "Uvicorn to serve /health")
         sign_in_staff(staff)
+        bot = staff.get("/v1/staff/clinic-bot")
+        assert bot.status_code == 200, bot.text
+        assert bot.json()["bot_id"] is None
         join = staff.get("/join-codes/current")
         assert join.status_code == 200, join.text
         staff_cookie = staff.cookies.get("vetapp_session")

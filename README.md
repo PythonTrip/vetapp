@@ -35,7 +35,7 @@ Owner Cabinet и Telegram Mini App удалены из активного runtim
 
 ### Docker Compose с существующим PostgreSQL
 
-Compose поднимает FastAPI (`vetapp-api`) и Clinic UI (`vetapp-frontend`). PostgreSQL должен уже существовать и быть доступен из контейнера API. Сеть Docker `shared-backend` — внешняя (создаётся один раз).
+Compose поднимает FastAPI (`vetapp-api`), Telegram Bot Builder (`bot-builder`) и Clinic UI (`vetapp-frontend`). API и Bot Builder используют существующий PostgreSQL. Сеть Docker `shared-backend` — внешняя (создаётся один раз).
 
 #### Команды запуска
 
@@ -48,7 +48,7 @@ cp infra/.env.example infra/.env
 # Заполните DATABASE_ADDRESS, DATABASE_PORT, DATABASE_NAME,
 # DATABASE_USER, DATABASE_PASSWORD и MODULE_AUTH_URL в infra/.env.
 
-# 3) Сборка и запуск (API + Clinic UI)
+# 3) Сборка и запуск API, Bot Builder и Clinic UI
 docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml up -d --build
 
 # То же через pnpm-обёртку (нужны Node/pnpm в корне репозитория):
@@ -127,13 +127,18 @@ uv sync --project apps/api
 pnpm db:migrate
 pnpm dev:api
 
-# UI (второй терминал)
+# Telegram Bot Builder (отдельный терминал)
+pnpm dev:bot-builder
+
+# UI (отдельный терминал)
 pnpm dev
 ```
 
 `NEXT_PUBLIC_API_URL` (по умолчанию `/api`) и `API_INTERNAL_URL` (локально `http://127.0.0.1:8000`) читаются из `apps/clinic-web/.env.local` (или других стандартных env-файлов Next.js в этом приложении). UI: `http://127.0.0.1:3000`. API: через Route Handler `/api/*` → FastAPI.
 
 API читает `apps/api/.env`; переменные процесса имеют приоритет. Compose использует отдельный `infra/.env`. Старый `DATABASE_URL` поддерживается и имеет приоритет над отдельными `DATABASE_*`; удалите его из env при переходе на новый формат. В Docker локальные env-файлы не копируются в образы, параметры передаёт Compose.
+
+Функции, API и развертывание [Telegram Bot Builder](docs/architecture/telegram-bot-builder.md).
 
 ## Пользователи и организации (module-auth)
 
@@ -178,6 +183,7 @@ API читает `apps/api/.env`; переменные процесса имею
 ## Структура и команды монорепозитория
 
 - `apps/api/` — независимый uv-проект: исходники, Alembic, тесты, фикстуры, операторские скрипты и локальные данные.
+- `apps/bot_builder/` — FastAPI-приложение Telegram Bot Builder и код сценариев бота. Пакет устанавливается как локальная зависимость `apps/api/`.
 - `apps/clinic-web/` — Next.js приложение врача (staff). Owner Cabinet runtime удалён.
 - `infra/` — Dockerfile, Compose и параметры deployment. Имя Compose-проекта `vetapp`, сервисы, DNS-алиасы и том `vetapp_attachments` сохранены.
 - `packages/api-contract` — типы, генерируемые из FastAPI OpenAPI; `packages/api-client` — общий HTTP-клиент для web и будущего mobile. Генерация: `pnpm api:generate`, проверка актуальности: `pnpm api:check`. [Контракт и настройка платформ](docs/api-contract.md).
@@ -195,9 +201,11 @@ API читает `apps/api/.env`; переменные процесса имею
 Старый корневой `.env` при миграции перенесён в `infra/.env`; настройки API перенесены в `apps/api/.env` с сохранением приоритета существующих значений приложения.
 Параметры web из старого корневого env перенесены в `apps/clinic-web/.env.local`, если такого файла ещё не было.
 Для других checkout перенесите значения вручную; старый корневой env больше не загружается.
-В `.github/workflows/ci.yml` сохранён отключённый (закомментированный) workflow для frozen lockfiles, web-тестов, типов/lint, standalone-сборки, pytest на PostgreSQL и Docker-образов. Сейчас эти проверки нужно запускать вручную.
+Публикация GitHub Release (включая prerelease) запускает [релизный CI](.github/workflows/ci.yml) на коммите опубликованного тега. Перед выкладкой дождитесь успешного завершения проверок этого релиза. Обычные push, pull request и создание тега сами по себе CI не запускают.
 
-Для изолированных PostgreSQL-тестов локально: `pnpm test:db up -d --wait`, затем
-задайте `DATABASE_URL=postgresql+psycopg://vetapp:test-only@127.0.0.1:15433/vetapp_test`
-в окружении терминала и выполните `pnpm test`. После проверки: `pnpm test:db down`.
+Чтобы повторить проверки PostgreSQL локально, запустите `pnpm test:db up -d --wait`.
+В окружении терминала задайте `DATABASE_URL` и `VAT_QA_POSTGRES_DSN` равными
+`postgresql+psycopg://vetapp:test-only@127.0.0.1:15433/vetapp_test`.
+Для проверки готовности сервисов в отдельном стеке Docker задайте также `VAT_QA_COMPOSE=1`.
+Выполните `pnpm test`, затем остановите тестовую БД командой `pnpm test:db down`.
 Тестовая БД живёт в tmpfs и не использует deployment-сеть или постоянные тома.

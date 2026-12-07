@@ -2,13 +2,14 @@ name: vetapp
 
 services:
   api:
-    build:
-      context: ../apps/api
-      dockerfile: ../../infra/docker/api.Dockerfile
+    build: &api-build
+      context: ..
+      dockerfile: infra/docker/api.Dockerfile
     container_name: vetapp-api
     restart: unless-stopped
 
-    environment:
+    environment: &api-env
+      BOT_BUILDER_URL: http://bot-builder:8010
       DATABASE_ADDRESS: ${DATABASE_ADDRESS:?Set DATABASE_ADDRESS in .env}
       DATABASE_PORT: ${DATABASE_PORT:-5432}
       DATABASE_NAME: ${DATABASE_NAME:?Set DATABASE_NAME in .env}
@@ -56,6 +57,24 @@ services:
       timeout: 10s
       retries: 5
       start_period: 60s
+
+  bot-builder:
+    build: *api-build
+    restart: unless-stopped
+    stop_grace_period: 90s
+    environment: *api-env
+    command: ["uvicorn", "vetdietderm_bot_builder.main:app", "--host", "0.0.0.0", "--port", "8010", "--workers", "1"]
+    networks: [shared]
+    volumes:
+      - attachments:/data/attachments
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8010/ready', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   frontend:
     build:

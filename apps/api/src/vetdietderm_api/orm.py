@@ -6,6 +6,7 @@ def load_models() -> None:
     from vetdietderm_api.appointments import models as appointment_models  # noqa: F401
     from vetdietderm_api.assessments import models as assessment_models  # noqa: F401
     from vetdietderm_api.attachments import models as attachment_models  # noqa: F401
+    from vetdietderm_bot_builder import models as builder_models  # noqa: F401
     from vetdietderm_api.catalog import models as catalog_models  # noqa: F401
     from vetdietderm_api.chat import models as chat_models  # noqa: F401
     from vetdietderm_api.clinical_catalog import models as clinical_catalog_models  # noqa: F401

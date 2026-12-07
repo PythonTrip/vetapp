@@ -24,6 +24,15 @@ def _reject_json_constant(_value: str) -> None:
 
 
 def _private_update_kind(payload: dict[str, Any]) -> str | None:
+    query = payload.get("callback_query")
+    if isinstance(query, dict) and isinstance(query.get("id"), str) and isinstance(query.get("data"), str):
+        message = query.get("message")
+        chat = message.get("chat") if isinstance(message, dict) else None
+        sender = query.get("from")
+        if (isinstance(chat, dict) and chat.get("type") == "private" and isinstance(sender, dict)
+                and type(chat.get("id")) is int and type(sender.get("id")) is int
+                and 0 < chat["id"] == sender["id"] < 2**63):
+            return "callback_query"
     for kind in ("message", "edited_message"):
         message = payload.get(kind)
         if isinstance(message, dict):
@@ -33,7 +42,7 @@ def _private_update_kind(payload: dict[str, Any]) -> str | None:
     return None
 
 
-def _store_update(db: Session, integration_id: UUID, secret: str | None, body: bytes) -> None:
+def _store_update(db: Session, integration_id: UUID, secret: str | None, body: bytes) -> str | None:
     # Hold the credential stable through the insert while allowing concurrent deliveries.
     row = db.scalar(select(ClinicBot).where(ClinicBot.integration_id == integration_id).with_for_update(read=True))
     if row is None:
@@ -69,16 +78,17 @@ def _store_update(db: Session, integration_id: UUID, secret: str | None, body: b
         db.rollback()
         if not isinstance(exc.orig, UniqueViolation) or exc.orig.diag.constraint_name != BOT_UPDATE_UNIQUE_CONSTRAINT:
             raise
+    return payload["callback_query"]["id"] if kind == "callback_query" else None
 
 
-def receive_update(integration_id: str, secret: str | None, body: bytes) -> None:
+def receive_update(integration_id: str, secret: str | None, body: bytes) -> str | None:
     try:
         integration = UUID(integration_id)
     except ValueError:
         raise HTTPException(404, "Telegram integration not found") from None
     try:
         with get_session_factory()() as db:
-            _store_update(db, integration, secret, body)
+            return _store_update(db, integration, secret, body)
     except SQLAlchemyError:
         # SQLAlchemy errors can carry bound parameters, including the update payload.
         raise HTTPException(503, "Telegram webhook intake is unavailable") from None

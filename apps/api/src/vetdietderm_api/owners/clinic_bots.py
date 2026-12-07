@@ -151,6 +151,8 @@ def _save_clinic_bot(body: ClinicBotWrite, clinic: UUID, db: Session) -> ClinicB
     if registered and previous_cleanup_failed:
         row.last_error = scrub_secrets(PREVIOUS_WEBHOOK_ERROR, (body.token, secret, previous_token, previous_secret))
     if bot_changed:
+        row.flow_running = False
+        row.flow_revision += 1
         db.execute(
             update(ConversationMessage)
             .where(ConversationMessage.clinic_id == clinic, ConversationMessage.delivery_status == "queued")
@@ -225,6 +227,8 @@ def _disconnect_clinic_bot(clinic: UUID, db: Session) -> ClinicBotRead:
     key = get_settings().CLINIC_BOT_ENCRYPTION_KEY
     token = decrypt_credential(ciphertext, key)
     secret = decrypt_credential(row.webhook_secret_ciphertext, key)
+    row.flow_running = False
+    row.flow_revision += 1
     row.token = None
     row.webhook_secret_ciphertext = None
     row.status = ClinicBotStatus.disconnected

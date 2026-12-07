@@ -12,6 +12,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.attachments import storage
+from vetdietderm_bot_builder.dialog import consume_callback, transition
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.content import has_telegram_file, load_telegram_file, store_message_file
@@ -36,6 +37,10 @@ def _telegram_id(value: object) -> int | None:
 
 
 def _consume_update(session: Session, update: TelegramUpdate) -> None:
+    if update.update_kind == "callback_query":
+        consume_callback(session, update)
+        update.business_consumed_at = utc_now()
+        return
     message = update.payload.get(update.update_kind)
     if not isinstance(message, dict):
         logger.warning("Telegram business skipped update {}", update.uuid)
@@ -115,7 +120,9 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         stored = session.get_one(ConversationMessage, accepted_id)
         _apply_attachment(session, update, stored, message)
         if not is_edit and isinstance(body, str) and not has_file:
-            _queue_command_reply(session, update, stored, body)
+            bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
+            if bot and not transition(session, bot, conversation, update, chat_id, text=body):
+                _queue_command_reply(session, update, stored, body)
     update.business_consumed_at = utc_now()
 
 

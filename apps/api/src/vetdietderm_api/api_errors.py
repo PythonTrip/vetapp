@@ -48,7 +48,7 @@ def error_response(status: int, message: str, details: Any = None, headers=None)
     return JSONResponse(
         status_code=status,
         content=ErrorResponse(error=ApiError(
-            code=ERROR_CODES.get(status, "http_error"), message=message, details=details,
+            code={412: "precondition_failed", 428: "precondition_required"}.get(status) or ERROR_CODES.get(status, "http_error"), message=message, details=details,
         )).model_dump(mode="json"),
         headers={**(headers or {}), "Cache-Control": "no-store"},
     )

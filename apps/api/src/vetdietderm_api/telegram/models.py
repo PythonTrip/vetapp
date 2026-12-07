@@ -19,7 +19,7 @@ class TelegramUpdate(Base):
     __tablename__ = "telegram_updates"
     __table_args__ = (
         UniqueConstraint("bot_id", "update_id", name=BOT_UPDATE_UNIQUE_CONSTRAINT),
-        CheckConstraint("update_kind IN ('message', 'edited_message')", name="ck_telegram_updates_kind"),
+        CheckConstraint("update_kind IN ('message', 'edited_message', 'callback_query')", name="ck_telegram_updates_kind"),
         CheckConstraint(
             "transport_status IN ('queued', 'claimed', 'complete', 'error')",
             name="ck_telegram_updates_transport_status",

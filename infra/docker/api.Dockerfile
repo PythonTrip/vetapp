@@ -11,11 +11,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     PATH="/app/apps/api/.venv/bin:$PATH"
 WORKDIR /app/apps/api
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
-COPY src ./src
-COPY alembic ./alembic
-COPY alembic.ini ./
+COPY apps/api/pyproject.toml apps/api/uv.lock ./
+COPY apps/bot_builder/pyproject.toml ../bot_builder/
+RUN uv sync --frozen --no-dev --no-install-project --no-install-package vetdietderm-bot-builder
+COPY apps/bot_builder/src ../bot_builder/src
+COPY apps/api/src ./src
+COPY apps/api/alembic ./alembic
+COPY apps/api/alembic.ini ./
 RUN uv sync --frozen --no-dev \
     && useradd --create-home app \
     && mkdir -p /data/attachments \

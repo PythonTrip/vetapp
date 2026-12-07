@@ -170,3 +170,36 @@ def test_alembic_head_preserves_appointments(
             {"id": appointment_id},
         ).one()
         assert tuple(stored) == (Decimal("240.25"), False)
+
+
+def test_bot_flow_migration_rollback_preserves_callback_history(
+    postgres_database, configure_postgres_app
+):
+    engine = configure_postgres_app(postgres_database)
+    config = Config(str(API_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(API_ROOT / "alembic"))
+    previous = "0059_visit_summary_artifacts"
+    revision = "0060_clinic_bot_flows"
+    version = text("SELECT version_num FROM alembic_version")
+    command.upgrade(config, previous)
+    command.upgrade(config, revision)
+    command.downgrade(config, previous)
+    with engine.connect() as db:
+        assert db.scalar(version) == previous
+    command.upgrade(config, revision)
+    with engine.begin() as db:
+        db.execute(
+            text("""
+            INSERT INTO telegram_updates
+                (uuid, clinic_id, integration_id, bot_id, update_id, update_kind, payload, created_at)
+            VALUES (:id, :clinic, :integration, 42, 1, 'callback_query', '{}', NOW())
+            """),
+            {"id": UUID(int=201), "clinic": UUID(CLINIC_ID), "integration": UUID(int=202)},
+        )
+    with pytest.raises(IntegrityError) as error:
+        command.downgrade(config, previous)
+    assert error.value.orig.diag.constraint_name == "ck_telegram_updates_kind"
+    with engine.connect() as db:
+        assert db.scalar(version) == revision
+        assert db.scalar(text("SELECT update_kind FROM telegram_updates")) == "callback_query"
+        assert inspect(db).has_table("clinic_bot_dialogs")

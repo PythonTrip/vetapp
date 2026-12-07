@@ -2,6 +2,8 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, text
+from sqlalchemy import false
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from vetdietderm_api.clock import utc_now
@@ -127,6 +129,9 @@ class ClinicBot(Base):
     last_error: Mapped[str | None] = mapped_column(String(500))
     command_menu_status: Mapped[str] = mapped_column(String(8), server_default="unsent")
     command_menu_error: Mapped[str | None] = mapped_column(String(500))
+    flow: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    flow_revision: Mapped[int] = mapped_column(server_default="0")
+    flow_running: Mapped[bool] = mapped_column(server_default=false())
 
     def __repr__(self) -> str:
         return (f"ClinicBot(clinic_id={self.clinic_id!r}, bot_id={self.bot_id!r}, "

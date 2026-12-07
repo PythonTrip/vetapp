@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     API_ALLOWED_ORIGINS: list[str] = Field(default_factory=list)
     ATTACHMENT_DIR: Path = _API_ROOT / "data" / "attachments"
     CLINIC_BOT_ENCRYPTION_KEY: str = Field(default="", repr=False)
+    BOT_BUILDER_URL: str = "http://127.0.0.1:8010"
     TELEGRAM_PUBLIC_BASE_URL: str = Field(default="", repr=False)
 
     @field_validator("CLINIC_BOT_ENCRYPTION_KEY")

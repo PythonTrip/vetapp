@@ -1,9 +1,14 @@
+import os
 from pathlib import Path
 
 import pytest
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
+
+
+# Existing integration fixtures replace DB and auth dependencies in-process.
+os.environ.setdefault("BOT_BUILDER_URL", "")
 
 
 class PostgresQASettings(BaseSettings):

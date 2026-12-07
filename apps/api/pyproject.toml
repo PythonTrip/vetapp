@@ -18,6 +18,7 @@ dependencies = [
     "python-multipart>=0.0.32",
     "sqlalchemy>=2.0.52",
     "uvicorn[standard]>=0.52.4",
+    "vetdietderm-bot-builder",
 ]
 
 [project.scripts]
@@ -48,3 +49,6 @@ tools = [
 
 [tool.uv]
 cache-dir = ".tmp/uv-cache"
+
+[tool.uv.sources]
+vetdietderm-bot-builder = { path = "../bot_builder", editable = true }

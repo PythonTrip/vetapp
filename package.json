@@ -9,6 +9,7 @@
     "api:generate": "pnpm --filter @vetdietderm/api-contract generate",
     "api:check": "pnpm --filter @vetdietderm/api-contract check:generated",
     "dev": "pnpm --filter vetdietderm-web dev",
+    "dev:bot-builder": "uv run --directory apps/api --cache-dir .tmp/uv-cache uvicorn vetdietderm_bot_builder.main:app --host 127.0.0.1 --port 8010 --workers 1",
     "dev:api": "uv run --directory apps/api --cache-dir .tmp/uv-cache python -m vetdietderm_api.main",
     "build": "pnpm -r build",
     "start": "pnpm --filter vetdietderm-web start",

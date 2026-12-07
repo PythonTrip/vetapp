@@ -70,6 +70,8 @@ def publish_menu(db: Session, bot: ClinicBot, token: str | None, commands: list[
 def replace_commands(db: Session, clinic: UUID, commands: list[BotCommand]) -> BotCommandsRead:
     commands = validated_commands(commands)
     bot = db.get(ClinicBot, clinic, with_for_update=True)
+    if bot and bot.flow and not set(bot.flow["entries"]).issubset(cmd.name for cmd in commands):
+        raise HTTPException(409, "Remove the command from the bot flow first")
     db.execute(delete(ClinicBotCommand).where(ClinicBotCommand.clinic_id == clinic))
     db.add_all(ClinicBotCommand(clinic_id=clinic, sort_order=index, is_builtin=cmd.name in BUILTINS,
                                 **cmd.model_dump()) for index, cmd in enumerate(commands))

@@ -2,13 +2,20 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, HTTPException, Request
+from pydantic import BaseModel
+from typing import Literal
 from starlette.concurrency import run_in_threadpool
 
 from vetdietderm_api.owners.clinic_bots import WEBHOOK_PATH
 from vetdietderm_api.telegram.intake import receive_update
 
 router = APIRouter(tags=["telegram"])
+
+
+class CallbackAnswer(BaseModel):
+    method: Literal["answerCallbackQuery"] = "answerCallbackQuery"
+    callback_query_id: str
 
 
 @router.post(
@@ -33,5 +40,14 @@ async def receive_webhook(
     request: Request,
     integration_id: str,
     secret: Annotated[str | None, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = None,
-) -> None:
-    await run_in_threadpool(receive_update, integration_id, secret, await request.body())
+) -> CallbackAnswer | None:
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 1024 * 1024:
+            raise HTTPException(413, "Telegram update too large")
+        body.extend(chunk)
+    callback_id = await run_in_threadpool(receive_update, integration_id, secret, bytes(body))
+    if callback_id:
+        # Telegram executes the method in the webhook response after the durable insert.
+        return CallbackAnswer(callback_query_id=callback_id)
+    return None

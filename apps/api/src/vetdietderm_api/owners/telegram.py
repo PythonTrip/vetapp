@@ -60,7 +60,7 @@ def set_webhook(token: str, url: str, secret: str) -> bool:
     return _webhook_changed(_call_bot_api(token, "setWebhook", {
         "url": url,
         "secret_token": secret,
-        "allowed_updates": ["message", "edited_message"],
+        "allowed_updates": ["message", "edited_message", "callback_query"],
     }))
 
 
@@ -88,6 +88,7 @@ def send_bot_message(
     attachment: tuple[str, bytes] | None,
     attachment_kind: AttachmentKind | None = None,
     attachment_file_name: str | None = None,
+    *, reply_markup: dict | None = None,
 ) -> BotSendResult:
     if attachment_kind in INBOUND_ONLY_KINDS:
         return BotSendResult("failed", error=INBOUND_ONLY_ERROR)
@@ -95,6 +96,8 @@ def send_bot_message(
     if attachment is None:
         method = "sendMessage"
         request_body = {"json": {"chat_id": chat_id, "text": body}}
+        if reply_markup is not None:
+            request_body["json"]["reply_markup"] = reply_markup
     else:
         content_type, payload = attachment
         kind = attachment_kind or ("pdf" if content_type == "application/pdf" else "image")
