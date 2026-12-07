@@ -20,7 +20,7 @@ def reply_parse_mode(document: ReplyDocument) -> Literal["HTML"] | None:
     return "HTML" if any(block.quote or block.marks for block in document.blocks) else None
 
 
-def _link_attribute(href: str) -> str:
+def validate_https_link(href: str) -> None:
     try:
         url = urlsplit(href)
         # Reject ambiguous authorities and characters that clients may strip or reinterpret.
@@ -34,6 +34,10 @@ def _link_attribute(href: str) -> str:
         valid = False
     if not valid:
         raise HTTPException(422, INVALID_LINK)
+
+
+def _link_attribute(href: str) -> str:
+    validate_https_link(href)
     return escape(href, quote=False).replace('"', "&quot;")
 
 

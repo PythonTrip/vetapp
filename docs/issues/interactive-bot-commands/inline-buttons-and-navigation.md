@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Inline buttons and navigation
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 Each command reply can carry an inline keyboard. A button opens another command, an `https` link, or a fixed clinic-request acknowledgement. Command buttons store a stable id, so moving a button does not change what a later press does, and a cycle between two commands is allowed.
@@ -59,14 +59,14 @@ Each command reply can carry an inline keyboard. A button opens another command,
 - `packages/api-contract/src/generated.ts`
 
 ## Implementation Steps
-- [ ] Add `0062_command_reply_buttons.py` with `down_revision = "0061_command_reply_documents"`. Add `buttons` JSONB on `clinic_bot_commands`, default `[]`. If that revision id is taken, use the next free id and chain `down_revision` from the current head.
-- [ ] Validate the keyboard inside the command save path with the Russian details in Requirements. Preserve client-supplied ids when they are unique UUIDs; assign a new UUID when `id` is absent.
-- [ ] When a command reply is queued, attach `reply_markup` built from the saved buttons. Leave URL buttons without `callback_data`.
-- [ ] Change `consume_callback` so it returns `True` only when the running scenario handled the callback. In `_consume_update`, when it returns `False` and `callback_data` starts with `cmd:`, resolve the button id and queue the command reply or the fixed acknowledgement.
-- [ ] Set `idempotency_key` to `callback-reply:{bot_id}:{update_id}` and rely on the existing unique `(bot_id, update_id)` update row so a repeat delivery does not insert another outbound row.
-- [ ] Add `command-keyboard-editor.tsx` to the command fieldset: label, row, order, and action. Include `/start` in the command-target list. Do not add a back or main-menu action.
-- [ ] Run `pnpm api:generate` at the repo root.
-- [ ] Walk through a cycle, a URL button, a clinic-request press, and a repeated callback.
+- [x] Add `0062_command_reply_buttons.py` with `down_revision = "0061_command_reply_documents"`. Add `buttons` JSONB on `clinic_bot_commands`, default `[]`. If that revision id is taken, use the next free id and chain `down_revision` from the current head.
+- [x] Validate the keyboard inside the command save path with the Russian details in Requirements. Preserve client-supplied ids when they are unique UUIDs; assign a new UUID when `id` is absent.
+- [x] When a command reply is queued, attach `reply_markup` built from the saved buttons. Leave URL buttons without `callback_data`.
+- [x] Change `consume_callback` so it returns `True` only when the running scenario handled the callback. In `_consume_update`, when it returns `False` and `callback_data` starts with `cmd:`, resolve the button id and queue the command reply or the fixed acknowledgement.
+- [x] Set `idempotency_key` to `callback-reply:{bot_id}:{update_id}` and rely on the existing unique `(bot_id, update_id)` update row so a repeat delivery does not insert another outbound row.
+- [x] Add `command-keyboard-editor.tsx` to the command fieldset: label, row, order, and action. Include `/start` in the command-target list. Do not add a back or main-menu action.
+- [x] Run `pnpm api:generate` at the repo root.
+- [x] Walk through a cycle, a URL button, a clinic-request press, and a repeated callback.
 
 ## Verification
 - Save a two-command cycle and press each button once. Confirm each press queues the other command's current text from «Бот клиники».

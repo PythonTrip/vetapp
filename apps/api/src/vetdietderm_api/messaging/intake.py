@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 from threading import Event
+from typing import Literal
 from uuid import UUID
 
 from loguru import logger
@@ -21,10 +22,18 @@ from vetdietderm_api.messaging.models import (
     EXTERNAL_MESSAGE_PREDICATE,
     ConversationMessage,
 )
-from vetdietderm_api.messaging.repository import open_contact
-from vetdietderm_api.owners.bot_commands import BOT_AUTHOR, EXACT_COMMAND, active_commands
+from vetdietderm_api.messaging.repository import find_callback_conversation, open_contact
+from vetdietderm_api.owners.bot_commands import (
+    BOT_AUTHOR,
+    COMMAND_CALLBACK,
+    CONTACT_ACKNOWLEDGEMENT,
+    EXACT_COMMAND,
+    active_commands,
+    command_reply_markup,
+)
 from vetdietderm_api.owners.command_replies import reply_parse_mode
 from vetdietderm_api.owners.models import ClinicBot
+from vetdietderm_api.owners.schemas import CommandContactButton, CommandNavigationButton
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.telegram.worker import pending_business_updates
 
@@ -39,7 +48,8 @@ def _telegram_id(value: object) -> int | None:
 
 def _consume_update(session: Session, update: TelegramUpdate) -> None:
     if update.update_kind == "callback_query":
-        consume_callback(session, update)
+        if not consume_callback(session, update):
+            _consume_command_callback(session, update)
         update.business_consumed_at = utc_now()
         return
     message = update.payload.get(update.update_kind)
@@ -123,31 +133,67 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         if not is_edit and isinstance(body, str) and not has_file:
             bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
             if bot and not transition(session, bot, conversation, update, chat_id, text=body):
-                _queue_command_reply(session, update, stored, body)
+                _queue_command_reply(session, update, bot, stored, body)
     update.business_consumed_at = utc_now()
 
 
-def _queue_command_reply(session: Session, update: TelegramUpdate, inbound: ConversationMessage, body: str) -> None:
+def _queue_command_reply(
+    session: Session, update: TelegramUpdate, bot: ClinicBot, inbound: ConversationMessage, body: str,
+) -> None:
     match = EXACT_COMMAND.fullmatch(body)
     if match is None:
         return
-    bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
-    if bot is None or bot.status != "connected" or bot.bot_id != update.bot_id:
+    if bot.status != "connected" or bot.bot_id != update.bot_id:
         return
     name, username = match.groups()
     if username and username.lower() != (bot.username or "").lower():
         return
     for command in active_commands(session, update.clinic_id):
-        if command.name == name.lower():
-            session.add(ConversationMessage(
-                clinic_id=update.clinic_id, conversation_uuid=inbound.conversation_uuid,
-                direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
-                telegram_chat_id=inbound.telegram_chat_id, target_bot_id=update.bot_id,
-                body=command.reply_text, body_parse_mode=reply_parse_mode(command.reply_document),
-                author_label=BOT_AUTHOR, delivery_status="queued",
-                idempotency_key=str(inbound.uuid),
-            ))
+        if command.enabled and command.name == name.lower():
+            _queue_bot_reply(
+                session, update, inbound.conversation_uuid, inbound.telegram_chat_id, str(inbound.uuid),
+                command.reply_text, reply_parse_mode(command.reply_document), command_reply_markup(command.buttons),
+            )
             return
+
+
+def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
+    query = update.payload["callback_query"]
+    match = COMMAND_CALLBACK.fullmatch(query["data"])
+    if match is None:
+        return
+    bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
+    if bot is None or bot.status != "connected" or bot.bot_id != update.bot_id:
+        return
+    commands = {command.name: command for command in active_commands(session, update.clinic_id)}
+    button_id = UUID(hex=match[1])
+    button = next((button for command in commands.values() for button in command.buttons if button.id == button_id), None)
+    if not isinstance(button, (CommandNavigationButton, CommandContactButton)):
+        return
+    chat_id = query["message"]["chat"]["id"]
+    conversation = find_callback_conversation(session, update.clinic_id, chat_id, query["from"]["id"])
+    if conversation is None:
+        return
+    key = f"callback-reply:{update.bot_id}:{update.update_id}"
+    if isinstance(button, CommandContactButton):
+        _queue_bot_reply(session, update, conversation.uuid, chat_id, key, CONTACT_ACKNOWLEDGEMENT)
+    elif (target := commands.get(button.command_name)) is not None and target.enabled:
+        _queue_bot_reply(
+            session, update, conversation.uuid, chat_id, key, target.reply_text,
+            reply_parse_mode(target.reply_document), command_reply_markup(target.buttons),
+        )
+
+
+def _queue_bot_reply(
+    session: Session, update: TelegramUpdate, conversation_uuid: UUID, chat_id: int | None,
+    key: str, body: str, parse_mode: Literal["HTML"] | None = None, reply_markup: dict | None = None,
+) -> None:
+    session.add(ConversationMessage(
+        clinic_id=update.clinic_id, conversation_uuid=conversation_uuid,
+        direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
+        telegram_chat_id=chat_id, target_bot_id=update.bot_id, body=body, body_parse_mode=parse_mode,
+        author_label=BOT_AUTHOR, delivery_status="queued", idempotency_key=key, reply_markup=reply_markup,
+    ))
 
 
 def _apply_attachment(

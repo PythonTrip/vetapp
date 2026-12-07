@@ -9,7 +9,8 @@ import { apiErrorMessage } from "@/shared/api/error-message";
 import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
-import { CommandReplyEditor, newReplyDocument, type ReplyDocument } from "./command-reply-editor";
+import { CommandKeyboardEditor } from "./command-keyboard-editor";
+import { CommandReplyEditor, newReplyDocument } from "./command-reply-editor";
 
 type Command = components["schemas"]["BotCommand"];
 type CommandSet = components["schemas"]["BotCommandsRead"];
@@ -31,13 +32,14 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
   const commands = (editable && draft) || query.data?.commands || [];
+  const commandNames = [...new Set(commands.map(cmd => cmd.name.toLowerCase()).filter(Boolean))];
 
   function change(next: Command[]) {
     setDraft(next);
     setFeedback("");
   }
 
-  function edit(index: number, patch: { name?: string; menu_label?: string; reply_document?: ReplyDocument }) {
+  function edit(index: number, patch: Partial<Command>) {
     change(commands.map((cmd, i) => i === index ? { ...cmd, ...patch } : cmd));
   }
 
@@ -53,7 +55,9 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
     setBusy(true);
     setFeedback("");
     try {
-      const drafts = commands.map(({ name, menu_label, reply_document }) => ({ name, menu_label, reply_document }));
+      const drafts = commands.map(({ name, menu_label, reply_document, enabled, buttons }) => ({
+        name, menu_label, reply_document, enabled, buttons,
+      }));
       const saved = await apiRequest<CommandSet>(path, { method: "PUT", body: { commands: drafts } });
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, saved);
@@ -86,6 +90,8 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
               </label>
               <CommandReplyEditor document={cmd.reply_document} editable={editable} savedText={cmd.reply_text}
                 onChange={reply_document => edit(index, { reply_document })} />
+              <CommandKeyboardEditor buttons={cmd.buttons ?? []} commandNames={commandNames} editable={editable}
+                onChange={buttons => edit(index, { buttons })} />
               {editable && index >= 2 && <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="outline" disabled={index === 2} onClick={() => move(index, -1)}>Выше</Button>
                 <Button type="button" variant="outline" disabled={index === commands.length - 1} onClick={() => move(index, 1)}>Ниже</Button>

@@ -3202,6 +3202,13 @@ export interface components {
         };
         /** BotCommand */
         BotCommand: {
+            /** Buttons */
+            buttons?: (components["schemas"]["CommandNavigationButton"] | components["schemas"]["CommandUrlButton"] | components["schemas"]["CommandContactButton"])[];
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled?: boolean;
             /** Menu Label */
             menu_label: string;
             /** Name */
@@ -3229,6 +3236,13 @@ export interface components {
         };
         /** BotCommandWrite */
         BotCommandWrite: {
+            /** Buttons */
+            buttons?: (components["schemas"]["CommandNavigationButton"] | components["schemas"]["CommandUrlButton"] | components["schemas"]["CommandContactButton"])[];
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled?: boolean;
             /** Menu Label */
             menu_label: string;
             /** Name */
@@ -3399,12 +3413,64 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** CommandContactButton */
+        CommandContactButton: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "contact_clinic";
+            /** Id */
+            id?: string | null;
+            /** Label */
+            label: string;
+            /** Order */
+            order: number;
+            /** Row */
+            row: number;
+        };
+        /** CommandNavigationButton */
+        CommandNavigationButton: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "command";
+            /** Command Name */
+            command_name: string;
+            /** Id */
+            id?: string | null;
+            /** Label */
+            label: string;
+            /** Order */
+            order: number;
+            /** Row */
+            row: number;
+        };
         /** CommandReplyPreview */
         CommandReplyPreview: {
             /** Parse Mode */
             parse_mode: "HTML" | null;
             /** Reply Text */
             reply_text: string;
+        };
+        /** CommandUrlButton */
+        CommandUrlButton: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "url";
+            /** Id */
+            id?: string | null;
+            /** Label */
+            label: string;
+            /** Order */
+            order: number;
+            /** Row */
+            row: number;
+            /** Url */
+            url: string;
         };
         /** ContactClientUpdate */
         ContactClientUpdate: {

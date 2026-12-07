@@ -2,7 +2,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, text
-from sqlalchemy import false
+from sqlalchemy import false, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -148,6 +148,8 @@ class ClinicBotCommand(Base):
     menu_label: Mapped[str] = mapped_column(String(256))
     reply_text: Mapped[str] = mapped_column(Text)
     reply_document: Mapped[dict] = mapped_column(JSONB)
+    buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    enabled: Mapped[bool] = mapped_column(server_default=true())
     sort_order: Mapped[int]
     is_builtin: Mapped[bool]
 

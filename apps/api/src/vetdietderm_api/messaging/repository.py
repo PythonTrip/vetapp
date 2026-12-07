@@ -68,6 +68,17 @@ def open_contact(
     return contact, conversation
 
 
+def find_callback_conversation(
+    session: Session, clinic_id: UUID, chat_id: int, user_id: int,
+) -> ClinicConversation | None:
+    return session.scalar(
+        select(ClinicConversation).join(ClinicContact, ClinicContact.uuid == ClinicConversation.contact_uuid)
+        .where(ClinicConversation.clinic_id == clinic_id, ClinicContact.clinic_id == clinic_id,
+               ClinicContact.telegram_chat_id == chat_id, ClinicContact.telegram_user_id == user_id)
+        .with_for_update(of=ClinicConversation)
+    )
+
+
 def clinic_contacts(clinic_id: UUID):
     return (
         select(ClinicContact, ClinicConversation.uuid.label("conversation_uuid"))

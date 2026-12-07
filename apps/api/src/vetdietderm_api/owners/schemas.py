@@ -193,10 +193,40 @@ class CommandReplyPreview(BaseModel):
     parse_mode: Literal["HTML"] | None
 
 
+class CommandButtonFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID | None = None
+    label: str
+    row: int = Field(ge=0, strict=True)
+    order: int = Field(ge=0, strict=True)
+
+
+class CommandNavigationButton(CommandButtonFields):
+    action: Literal["command"]
+    command_name: str
+
+
+class CommandUrlButton(CommandButtonFields):
+    action: Literal["url"]
+    url: str
+
+
+class CommandContactButton(CommandButtonFields):
+    action: Literal["contact_clinic"]
+
+
+CommandButton = Annotated[
+    CommandNavigationButton | CommandUrlButton | CommandContactButton, Field(discriminator="action")
+]
+
+
 class BotCommandWrite(BaseModel):
     name: str
     menu_label: str
     reply_document: ReplyDocument
+    enabled: bool = True
+    buttons: list[CommandButton] = Field(default_factory=list)
 
 
 class BotCommand(BotCommandWrite):

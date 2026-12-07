@@ -1649,6 +1649,36 @@
       },
       "BotCommand": {
         "properties": {
+          "buttons": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "command": "#/components/schemas/CommandNavigationButton",
+                  "contact_clinic": "#/components/schemas/CommandContactButton",
+                  "url": "#/components/schemas/CommandUrlButton"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CommandNavigationButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandUrlButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandContactButton"
+                }
+              ]
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
           "menu_label": {
             "title": "Menu Label",
             "type": "string"
@@ -1676,6 +1706,36 @@
       },
       "BotCommandWrite": {
         "properties": {
+          "buttons": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "command": "#/components/schemas/CommandNavigationButton",
+                  "contact_clinic": "#/components/schemas/CommandContactButton",
+                  "url": "#/components/schemas/CommandUrlButton"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CommandNavigationButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandUrlButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandContactButton"
+                }
+              ]
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
           "menu_label": {
             "title": "Menu Label",
             "type": "string"
@@ -2259,6 +2319,103 @@
         "title": "ClinicalCatalogScope",
         "type": "string"
       },
+      "CommandContactButton": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "contact_clinic"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "order": {
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "row": {
+            "minimum": 0,
+            "title": "Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "row",
+          "order",
+          "action"
+        ],
+        "title": "CommandContactButton",
+        "type": "object"
+      },
+      "CommandNavigationButton": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "command"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          },
+          "command_name": {
+            "title": "Command Name",
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "order": {
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "row": {
+            "minimum": 0,
+            "title": "Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "row",
+          "order",
+          "action",
+          "command_name"
+        ],
+        "title": "CommandNavigationButton",
+        "type": "object"
+      },
       "CommandReplyPreview": {
         "properties": {
           "parse_mode": {
@@ -2283,6 +2440,57 @@
           "parse_mode"
         ],
         "title": "CommandReplyPreview",
+        "type": "object"
+      },
+      "CommandUrlButton": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "url"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "order": {
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "row": {
+            "minimum": 0,
+            "title": "Row",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "row",
+          "order",
+          "action",
+          "url"
+        ],
+        "title": "CommandUrlButton",
         "type": "object"
       },
       "ContactClientUpdate": {
