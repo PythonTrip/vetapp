@@ -1657,6 +1657,9 @@
             "title": "Name",
             "type": "string"
           },
+          "reply_document": {
+            "$ref": "#/components/schemas/ReplyDocument"
+          },
           "reply_text": {
             "title": "Reply Text",
             "type": "string"
@@ -1665,9 +1668,32 @@
         "required": [
           "name",
           "menu_label",
+          "reply_document",
           "reply_text"
         ],
         "title": "BotCommand",
+        "type": "object"
+      },
+      "BotCommandWrite": {
+        "properties": {
+          "menu_label": {
+            "title": "Menu Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reply_document": {
+            "$ref": "#/components/schemas/ReplyDocument"
+          }
+        },
+        "required": [
+          "name",
+          "menu_label",
+          "reply_document"
+        ],
+        "title": "BotCommandWrite",
         "type": "object"
       },
       "BotCommandsRead": {
@@ -1712,7 +1738,7 @@
         "properties": {
           "commands": {
             "items": {
-              "$ref": "#/components/schemas/BotCommand"
+              "$ref": "#/components/schemas/BotCommandWrite"
             },
             "title": "Commands",
             "type": "array"
@@ -2232,6 +2258,32 @@
         ],
         "title": "ClinicalCatalogScope",
         "type": "string"
+      },
+      "CommandReplyPreview": {
+        "properties": {
+          "parse_mode": {
+            "anyOf": [
+              {
+                "const": "HTML",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parse Mode"
+          },
+          "reply_text": {
+            "title": "Reply Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reply_text",
+          "parse_mode"
+        ],
+        "title": "CommandReplyPreview",
+        "type": "object"
       },
       "ContactClientUpdate": {
         "additionalProperties": false,
@@ -7080,6 +7132,133 @@
         "title": "RegistrationRead",
         "type": "object"
       },
+      "ReplyDocument": {
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/ReplyParagraph"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "blocks"
+        ],
+        "title": "ReplyDocument",
+        "type": "object"
+      },
+      "ReplyLinkMark": {
+        "properties": {
+          "end": {
+            "description": "Exclusive Unicode code point offset",
+            "title": "End",
+            "type": "integer"
+          },
+          "href": {
+            "title": "Href",
+            "type": "string"
+          },
+          "start": {
+            "description": "Inclusive Unicode code point offset",
+            "title": "Start",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "link"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "type",
+          "href"
+        ],
+        "title": "ReplyLinkMark",
+        "type": "object"
+      },
+      "ReplyParagraph": {
+        "properties": {
+          "marks": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "bold": "#/components/schemas/ReplyStyleMark",
+                  "italic": "#/components/schemas/ReplyStyleMark",
+                  "link": "#/components/schemas/ReplyLinkMark",
+                  "underline": "#/components/schemas/ReplyStyleMark"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ReplyStyleMark"
+                },
+                {
+                  "$ref": "#/components/schemas/ReplyLinkMark"
+                }
+              ]
+            },
+            "title": "Marks",
+            "type": "array"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "quote",
+          "marks"
+        ],
+        "title": "ReplyParagraph",
+        "type": "object"
+      },
+      "ReplyStyleMark": {
+        "properties": {
+          "end": {
+            "description": "Exclusive Unicode code point offset",
+            "title": "End",
+            "type": "integer"
+          },
+          "start": {
+            "description": "Inclusive Unicode code point offset",
+            "title": "Start",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "bold",
+              "italic",
+              "underline"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "type"
+        ],
+        "title": "ReplyStyleMark",
+        "type": "object"
+      },
       "ReplyTemplateCreate": {
         "additionalProperties": false,
         "properties": {
@@ -9783,6 +9962,47 @@
           }
         },
         "summary": "Save Bot Commands",
+        "tags": [
+          "clinic-bot"
+        ]
+      }
+    },
+    "/clinic-bot/commands/preview": {
+      "post": {
+        "operationId": "preview_command_reply_clinic_bot_commands_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyDocument"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Command Reply",
         "tags": [
           "clinic-bot"
         ]
@@ -18772,6 +18992,192 @@
           }
         ],
         "summary": "V1 Save Bot Commands",
+        "tags": [
+          "v1 staff"
+        ]
+      }
+    },
+    "/v1/staff/clinic-bot/commands/preview": {
+      "post": {
+        "operationId": "v1_preview_command_reply_v1_staff_clinic_bot_commands_preview_post",
+        "parameters": [
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyDocument"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "V1 Preview Command Reply",
         "tags": [
           "v1 staff"
         ]

@@ -70,6 +70,7 @@ class ConversationMessage(Base):
     __table_args__ = (
         CheckConstraint("direction IN ('inbound', 'outbound')", name="ck_conversation_messages_direction"),
         CheckConstraint("channel = 'telegram'", name="ck_conversation_messages_channel"),
+        CheckConstraint("body_parse_mode = 'HTML'", name="ck_conversation_messages_body_parse_mode"),
         CheckConstraint("origin IN ('telegram', 'owner_cabinet')", name="ck_conversation_messages_origin"),
         CheckConstraint(
             "attachment_kind IN ('image', 'pdf', 'voice', 'audio', 'document', 'video', 'video_note', "
@@ -111,6 +112,7 @@ class ConversationMessage(Base):
     source_update_id: Mapped[int | None] = mapped_column(BigInteger)
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     body: Mapped[str | None] = mapped_column(Text)
+    body_parse_mode: Mapped[str | None] = mapped_column(Text)
     attachment_storage_key: Mapped[str | None] = mapped_column(Text)
     attachment_content_type: Mapped[str | None] = mapped_column(Text)
     attachment_byte_size: Mapped[int | None] = mapped_column(BigInteger)

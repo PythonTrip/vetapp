@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -157,17 +157,58 @@ class OwnerCredentials(BaseModel):
     _email = field_validator("email")(OwnerProfileWrite.normalize_email.__func__)
 
 
-class BotCommand(BaseModel):
+class ReplyStyleMark(BaseModel):
+    start: int = Field(strict=True, description="Inclusive Unicode code point offset")
+    end: int = Field(strict=True, description="Exclusive Unicode code point offset")
+    type: Literal["bold", "italic", "underline"]
+
+
+class ReplyLinkMark(BaseModel):
+    start: int = Field(strict=True, description="Inclusive Unicode code point offset")
+    end: int = Field(strict=True, description="Exclusive Unicode code point offset")
+    type: Literal["link"]
+    href: str
+
+
+class ReplyParagraph(BaseModel):
+    text: str
+    quote: bool = Field(strict=True)
+    marks: list[Annotated[ReplyStyleMark | ReplyLinkMark, Field(discriminator="type")]]
+
+
+class ReplyDocument(BaseModel):
+    version: Literal[1]
+    blocks: list[ReplyParagraph]
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def require_integer_version(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("Document version must be an integer")
+        return value
+
+
+class CommandReplyPreview(BaseModel):
+    reply_text: str
+    parse_mode: Literal["HTML"] | None
+
+
+class BotCommandWrite(BaseModel):
     name: str
     menu_label: str
+    reply_document: ReplyDocument
+
+
+class BotCommand(BotCommandWrite):
     reply_text: str
 
 
 class BotCommandsWrite(BaseModel):
+    commands: list[BotCommandWrite]
+
+
+class BotCommandsRead(BaseModel):
     commands: list[BotCommand]
-
-
-class BotCommandsRead(BotCommandsWrite):
     command_menu_status: Literal["unsent", "synced", "failed"]
     command_menu_error: str | None
 

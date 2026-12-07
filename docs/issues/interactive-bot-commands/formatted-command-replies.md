@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: In Progress
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Formatted command replies
 
 ## Implementation Status
-Status: Not Started
+Status: In Progress
 
 ## Description
 The command editor stores each reply as a structured document and the server renders it to a safe Telegram HTML subset. A document with no marks is still sent as ordinary text, and replies already stored as plain `reply_text` keep the same characters.

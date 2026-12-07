@@ -5,18 +5,19 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from vetdietderm_api.messaging.content import TELEGRAM_TEXT_LIMIT
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential, scrub_secrets
+from vetdietderm_api.owners.command_replies import plain_document, render_reply
 from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommand
-from vetdietderm_api.owners.schemas import BotCommand, BotCommandsRead
+from vetdietderm_api.owners.schemas import BotCommand, BotCommandsRead, BotCommandWrite
 from vetdietderm_api.settings import get_settings
 
 DEFAULTS = (
-    BotCommand(name="start", menu_label="Начать разговор",
-               reply_text="Здравствуйте. Напишите, что случилось с питомцем, и клиника ответит в этом чате."),
-    BotCommand(name="help", menu_label="Как написать в клинику",
-               reply_text="Напишите сообщение в этот чат. Клиника увидит его и ответит здесь."),
+    BotCommand(name=name, menu_label=label, reply_text=reply, reply_document=plain_document(reply))
+    for name, label, reply in (
+        ("start", "Начать разговор", "Здравствуйте. Напишите, что случилось с питомцем, и клиника ответит в этом чате."),
+        ("help", "Как написать в клинику", "Напишите сообщение в этот чат. Клиника увидит его и ответит здесь."),
+    )
 )
 BUILTINS = tuple(command.name for command in DEFAULTS)
 BOT_AUTHOR = "Бот клиники"
@@ -37,7 +38,7 @@ def read_commands(db: Session, clinic: UUID) -> BotCommandsRead:
                            command_menu_error=bot.command_menu_error if bot else None)
 
 
-def validated_commands(commands: list[BotCommand]) -> list[BotCommand]:
+def validated_commands(commands: list[BotCommandWrite]) -> list[BotCommand]:
     by_name = {}
     for command in commands:
         if not re.fullmatch(NAME, command.name):
@@ -47,11 +48,11 @@ def validated_commands(commands: list[BotCommand]) -> list[BotCommand]:
             raise HTTPException(422, f"Команда /{name} указана дважды")
         if not command.menu_label.strip() or len(command.menu_label) > 256:
             raise HTTPException(422, "Название в меню должно содержать от 1 до 256 символов")
-        if not command.reply_text.strip() or len(command.reply_text) > TELEGRAM_TEXT_LIMIT:
-            raise HTTPException(422, f"Ответ должен содержать от 1 до {TELEGRAM_TEXT_LIMIT} символов")
-        if "\x00" in command.menu_label or "\x00" in command.reply_text:
+        if "\x00" in command.menu_label:
             raise HTTPException(422, "Текст содержит недопустимый нулевой символ")
-        by_name[name] = command.model_copy(update={"name": name})
+        reply = render_reply(command.reply_document)
+        by_name[name] = BotCommand(name=name, menu_label=command.menu_label,
+                                   reply_document=command.reply_document, reply_text=reply.reply_text)
     if not all(name in by_name for name in BUILTINS):
         raise HTTPException(422, "Команды /start и /help обязательны")
     if len(by_name) > len(BUILTINS) + 10:
@@ -67,8 +68,8 @@ def publish_menu(db: Session, bot: ClinicBot, token: str | None, commands: list[
     db.commit()
 
 
-def replace_commands(db: Session, clinic: UUID, commands: list[BotCommand]) -> BotCommandsRead:
-    commands = validated_commands(commands)
+def replace_commands(db: Session, clinic: UUID, drafts: list[BotCommandWrite]) -> BotCommandsRead:
+    commands = validated_commands(drafts)
     bot = db.get(ClinicBot, clinic, with_for_update=True)
     if bot and bot.flow and not set(bot.flow["entries"]).issubset(cmd.name for cmd in commands):
         raise HTTPException(409, "Remove the command from the bot flow first")

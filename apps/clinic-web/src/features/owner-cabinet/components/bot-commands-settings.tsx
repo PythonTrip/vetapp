@@ -9,7 +9,7 @@ import { apiErrorMessage } from "@/shared/api/error-message";
 import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
-import { Textarea } from "@/shared/ui/textarea";
+import { CommandReplyEditor, newReplyDocument, type ReplyDocument } from "./command-reply-editor";
 
 type Command = components["schemas"]["BotCommand"];
 type CommandSet = components["schemas"]["BotCommandsRead"];
@@ -37,8 +37,8 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
     setFeedback("");
   }
 
-  function edit(index: number, field: keyof Command, value: string) {
-    change(commands.map((cmd, i) => i === index ? { ...cmd, [field]: value } : cmd));
+  function edit(index: number, patch: { name?: string; menu_label?: string; reply_document?: ReplyDocument }) {
+    change(commands.map((cmd, i) => i === index ? { ...cmd, ...patch } : cmd));
   }
 
   function move(index: number, offset: number) {
@@ -53,7 +53,8 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
     setBusy(true);
     setFeedback("");
     try {
-      const saved = await apiRequest<CommandSet>(path, { method: "PUT", body: { commands } });
+      const drafts = commands.map(({ name, menu_label, reply_document }) => ({ name, menu_label, reply_document }));
+      const saved = await apiRequest<CommandSet>(path, { method: "PUT", body: { commands: drafts } });
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, saved);
       setDraft(null);
@@ -77,16 +78,14 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
               <legend>{index < 2 ? "/" + cmd.name : "Своя команда " + (index - 1)}</legend>
               {index >= 2 && <label>Имя команды
                 <Input required readOnly={!editable} value={cmd.name} pattern="[A-Za-z0-9_]{1,32}" maxLength={32}
-                  onChange={e => edit(index, "name", e.target.value)} />
+                  onChange={e => edit(index, { name: e.target.value })} />
               </label>}
               <label>Название в меню
                 <Input required readOnly={!editable} value={cmd.menu_label}
-                  onChange={e => edit(index, "menu_label", e.target.value)} />
+                  onChange={e => edit(index, { menu_label: e.target.value })} />
               </label>
-              <label>Ответ бота
-                <Textarea required readOnly={!editable} value={cmd.reply_text}
-                  onChange={e => edit(index, "reply_text", e.target.value)} />
-              </label>
+              <CommandReplyEditor document={cmd.reply_document} editable={editable} savedText={cmd.reply_text}
+                onChange={reply_document => edit(index, { reply_document })} />
               {editable && index >= 2 && <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="outline" disabled={index === 2} onClick={() => move(index, -1)}>Выше</Button>
                 <Button type="button" variant="outline" disabled={index === commands.length - 1} onClick={() => move(index, 1)}>Ниже</Button>
@@ -96,7 +95,9 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
           ))}
           {editable && <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" disabled={busy || commands.length >= 12}
-              onClick={() => change([...commands, { name: "", menu_label: "", reply_text: "" }])}>Добавить команду</Button>
+              onClick={() => change([...commands, {
+                name: "", menu_label: "", reply_text: "", reply_document: newReplyDocument(),
+              }])}>Добавить команду</Button>
             <Button disabled={busy}>{busy ? "Сохранение…" : "Сохранить команды"}</Button>
           </div>}
         </form>}

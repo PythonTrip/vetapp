@@ -335,6 +335,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/clinic-bot/commands/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Command Reply */
+        post: operations["preview_command_reply_clinic_bot_commands_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/clinic-bot/disconnect": {
         parameters: {
             query?: never;
@@ -1583,6 +1600,23 @@ export interface paths {
         /** V1 Save Bot Commands */
         put: operations["v1_save_bot_commands_v1_staff_clinic_bot_commands_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/staff/clinic-bot/commands/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** V1 Preview Command Reply */
+        post: operations["v1_preview_command_reply_v1_staff_clinic_bot_commands_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3172,6 +3206,7 @@ export interface components {
             menu_label: string;
             /** Name */
             name: string;
+            reply_document: components["schemas"]["ReplyDocument"];
             /** Reply Text */
             reply_text: string;
         };
@@ -3190,7 +3225,15 @@ export interface components {
         /** BotCommandsWrite */
         BotCommandsWrite: {
             /** Commands */
-            commands: components["schemas"]["BotCommand"][];
+            commands: components["schemas"]["BotCommandWrite"][];
+        };
+        /** BotCommandWrite */
+        BotCommandWrite: {
+            /** Menu Label */
+            menu_label: string;
+            /** Name */
+            name: string;
+            reply_document: components["schemas"]["ReplyDocument"];
         };
         /** BotFlow */
         BotFlow: {
@@ -3355,6 +3398,13 @@ export interface components {
         ClinicBotWrite: {
             /** Token */
             token: string;
+        };
+        /** CommandReplyPreview */
+        CommandReplyPreview: {
+            /** Parse Mode */
+            parse_mode: "HTML" | null;
+            /** Reply Text */
+            reply_text: string;
         };
         /** ContactClientUpdate */
         ContactClientUpdate: {
@@ -4966,6 +5016,63 @@ export interface components {
              */
             uuid: string;
         };
+        /** ReplyDocument */
+        ReplyDocument: {
+            /** Blocks */
+            blocks: components["schemas"]["ReplyParagraph"][];
+            /**
+             * Version
+             * @constant
+             */
+            version: 1;
+        };
+        /** ReplyLinkMark */
+        ReplyLinkMark: {
+            /**
+             * End
+             * @description Exclusive Unicode code point offset
+             */
+            end: number;
+            /** Href */
+            href: string;
+            /**
+             * Start
+             * @description Inclusive Unicode code point offset
+             */
+            start: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "link";
+        };
+        /** ReplyParagraph */
+        ReplyParagraph: {
+            /** Marks */
+            marks: (components["schemas"]["ReplyStyleMark"] | components["schemas"]["ReplyLinkMark"])[];
+            /** Quote */
+            quote: boolean;
+            /** Text */
+            text: string;
+        };
+        /** ReplyStyleMark */
+        ReplyStyleMark: {
+            /**
+             * End
+             * @description Exclusive Unicode code point offset
+             */
+            end: number;
+            /**
+             * Start
+             * @description Inclusive Unicode code point offset
+             */
+            start: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "bold" | "italic" | "underline";
+        };
         /** ReplyTemplateCreate */
         ReplyTemplateCreate: {
             /** Body */
@@ -6393,6 +6500,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotCommandsRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_command_reply_clinic_bot_commands_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyDocument"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandReplyPreview"];
                 };
             };
             /** @description Validation Error */
@@ -12931,6 +13071,150 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BotCommandsRead"];
+                };
+            };
+            /** @description bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description method not allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description payload too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description bad gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description gateway timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    v1_preview_command_reply_v1_staff_clinic_bot_commands_preview_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection. */
+                "X-Vetapp-CSRF"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplyDocument"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandReplyPreview"];
                 };
             };
             /** @description bad request */

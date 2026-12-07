@@ -128,6 +128,8 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
     message.delivery_error = None
     db.commit()
     options = {"reply_markup": message.reply_markup} if message.reply_markup else {}
+    if message.body_parse_mode == "HTML":
+        options["body_parse_mode"] = "HTML"
     result = telegram.send_bot_message(token, secret, chat_id, message.body, attachment,
                                        message.attachment_kind, file_name, **options)
     _finish_attempt(db, message, result)

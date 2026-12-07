@@ -88,7 +88,7 @@ def send_bot_message(
     attachment: tuple[str, bytes] | None,
     attachment_kind: AttachmentKind | None = None,
     attachment_file_name: str | None = None,
-    *, reply_markup: dict | None = None,
+    *, reply_markup: dict | None = None, body_parse_mode: Literal["HTML"] | None = None,
 ) -> BotSendResult:
     if attachment_kind in INBOUND_ONLY_KINDS:
         return BotSendResult("failed", error=INBOUND_ONLY_ERROR)
@@ -96,6 +96,8 @@ def send_bot_message(
     if attachment is None:
         method = "sendMessage"
         request_body = {"json": {"chat_id": chat_id, "text": body}}
+        if body_parse_mode == "HTML":
+            request_body["json"]["parse_mode"] = "HTML"
         if reply_markup is not None:
             request_body["json"]["reply_markup"] = reply_markup
     else:

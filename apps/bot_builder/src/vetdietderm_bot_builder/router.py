@@ -7,8 +7,11 @@ from vetdietderm_api.auth import csrf, require_clinical_access
 from vetdietderm_bot_builder.schemas import BotFlow, FlowRead, RuntimeWrite
 from vetdietderm_api.owners import bot_commands, clinic_bots, telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
+from vetdietderm_api.owners.command_replies import render_reply
 from vetdietderm_api.owners.models import ClinicBot
-from vetdietderm_api.owners.schemas import BotCommandsRead, BotCommandsWrite, ClinicBotRead, ClinicBotWrite
+from vetdietderm_api.owners.schemas import (
+    BotCommandsRead, BotCommandsWrite, ClinicBotRead, ClinicBotWrite, CommandReplyPreview, ReplyDocument,
+)
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_api.settings import get_settings
 
@@ -38,6 +41,11 @@ def read_bot_commands(request: Request, db: DB) -> BotCommandsRead:
 @router.put("/clinic-bot/commands", dependencies=[Depends(require_clinical_access)])
 def save_bot_commands(body: BotCommandsWrite, request: Request, db: DB) -> BotCommandsRead:
     return clinic_bots.save_commands(body, request.state.user, clinic_uuid(request), db)
+
+
+@router.post("/clinic-bot/commands/preview", dependencies=[Depends(require_clinical_access)])
+def preview_command_reply(document: ReplyDocument) -> CommandReplyPreview:
+    return render_reply(document)
 
 
 @router.post("/clinic-bot/verify", response_model=ClinicBotRead, dependencies=[Depends(require_clinical_access)])

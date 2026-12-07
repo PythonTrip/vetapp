@@ -147,6 +147,7 @@ class ClinicBotCommand(Base):
     name: Mapped[str] = mapped_column(String(32))
     menu_label: Mapped[str] = mapped_column(String(256))
     reply_text: Mapped[str] = mapped_column(Text)
+    reply_document: Mapped[dict] = mapped_column(JSONB)
     sort_order: Mapped[int]
     is_builtin: Mapped[bool]
 
