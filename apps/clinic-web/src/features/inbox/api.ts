@@ -30,8 +30,6 @@ export const inboxApi = {
       { client_uuid: clientUuid } satisfies Schemas["ContactClientUpdate"],
       "Не удалось изменить связь с клиентом",
     ),
-  createClient: (contactId: string) =>
-    api.post<ContactRecord>(`/contacts/${contactId}/client`, {}, "Не удалось создать клиента"),
   linkEvents: (contactId: string) =>
     api.get<ContactLinkEvent[]>(`/contacts/${contactId}/link-events`, "Не удалось загрузить историю связи"),
   markConversationRead: (contactId: string, throughMessageUuid: string | null) => {

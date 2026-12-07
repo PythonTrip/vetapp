@@ -16,12 +16,14 @@ type Props = {
   idPrefix: string;
   values: PatientFormValues;
   disabled?: boolean;
+  stacked?: boolean;
+  requireName?: boolean;
   onChange: (patch: Partial<PatientFormValues>) => void;
 };
 
-export function PatientFormFields({ idPrefix, values, disabled, onChange }: Props) {
+export function PatientFormFields({ idPrefix, values, disabled, stacked = false, requireName = true, onChange }: Props) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className={stacked ? "grid grid-cols-1 gap-4" : "grid gap-4 sm:grid-cols-2"}>
       <div className="space-y-2 sm:col-span-2">
         <Label htmlFor={`${idPrefix}-name`}>Кличка</Label>
         <Input
@@ -29,7 +31,7 @@ export function PatientFormFields({ idPrefix, values, disabled, onChange }: Prop
           value={values.name}
           onChange={(event) => onChange({ name: event.target.value })}
           disabled={disabled}
-          required
+          required={requireName}
         />
       </div>
       <div className="space-y-2">
@@ -243,6 +245,7 @@ export function ClientContactFields({
   email,
   phone,
   disabled,
+  stacked = false,
   onChange,
 }: {
   idPrefix: string;
@@ -250,10 +253,11 @@ export function ClientContactFields({
   email: string;
   phone: string;
   disabled?: boolean;
+  stacked?: boolean;
   onChange: (patch: { name?: string; email?: string; phone?: string }) => void;
 }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className={stacked ? "grid grid-cols-1 gap-4" : "grid gap-4 sm:grid-cols-2"}>
       <div className="space-y-2 sm:col-span-2">
         <Label htmlFor={`${idPrefix}-client-name`}>Имя клиента</Label>
         <Input

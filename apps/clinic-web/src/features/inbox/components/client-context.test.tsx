@@ -127,7 +127,13 @@ beforeEach(() => {
     state.clientUuid = body.client_uuid;
     return contact();
   });
-  clientApi.post.mockImplementation(async () => {
+  clientApi.post.mockImplementation(async (url: string, body?: { name?: string }) => {
+    if (url === "/clients") return clientRecord(CLIENT, body?.name ?? "Клиент Анны");
+    if (url === "/patients") {
+      const name = body?.name ?? "Пациент";
+      state.patients = [{ uuid: PATIENT, name }];
+      return { uuid: PATIENT, name, client_uuid: CLIENT };
+    }
     state.clientUuid = CLIENT;
     return contact();
   });
@@ -216,19 +222,61 @@ it("links, clears, and replaces a client from search", async () => {
   ));
 });
 
-it("creates a client from the local name without creating a patient", async () => {
+it("creates a client from the contact fields without creating a patient", async () => {
   renderContext();
   fireEvent.click(await screen.findByRole("button", { name: "Создать клиента" }));
+  const form = await screen.findByRole("form", { name: "Новый клиент" });
+  expect(within(form).getByLabelText("Имя клиента")).toHaveValue("Анна");
+  expect(within(form).getByLabelText("Кличка")).toHaveValue("");
+  fireEvent.change(within(form).getByLabelText("Имя клиента"), { target: { value: " " } });
+  fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("Укажите имя клиента");
+  expect(clientApi.post).not.toHaveBeenCalled();
+
+  fireEvent.click(within(form).getByRole("button", { name: "Отмена" }));
+  expect(await screen.findByText("Клиент не привязан")).toBeInTheDocument();
+  expect(clientApi.post).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Создать клиента" }));
+  const reopened = await screen.findByRole("form", { name: "Новый клиент" });
+  expect(within(reopened).getByLabelText("Имя клиента")).toHaveValue("Анна");
+  fireEvent.change(within(reopened).getByLabelText("Телефон"), { target: { value: "+79990001122" } });
+  fireEvent.click(within(reopened).getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(clientApi.post).toHaveBeenCalledWith(
-    `/contacts/${CONTACT}/client`,
-    {},
+    "/clients",
+    { name: "Анна", email: null, phone: "+79990001122" },
     "Не удалось создать клиента",
   ));
-  expect(clientApi.post).toHaveBeenCalledTimes(1);
+  expect(clientApi.put).toHaveBeenCalledWith(
+    `/contacts/${CONTACT}/client`,
+    { client_uuid: CLIENT },
+    "Не удалось изменить связь с клиентом",
+  );
+  expect(clientApi.post).not.toHaveBeenCalledWith("/patients", expect.anything(), expect.anything());
   expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
   expect(screen.getByText("Клиент Анны")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Пациенты" })).toHaveAttribute("href", "/patients");
   expect(within(screen.getByRole("region", { name: "Пациенты" })).getAllByRole("link")).toHaveLength(1);
+});
+
+it("creates the patient from the same sidebar when a name is entered", async () => {
+  renderContext();
+  fireEvent.click(await screen.findByRole("button", { name: "Создать клиента" }));
+  const form = await screen.findByRole("form", { name: "Новый клиент" });
+  fireEvent.change(within(form).getByLabelText("Порода"), { target: { value: "корги" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("Укажите кличку пациента");
+  expect(clientApi.post).not.toHaveBeenCalled();
+
+  fireEvent.change(within(form).getByLabelText("Кличка"), { target: { value: "Бонни" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(clientApi.post).toHaveBeenCalledWith(
+    "/patients",
+    expect.objectContaining({ client_uuid: CLIENT, name: "Бонни", breed: "корги", species: "dog" }),
+    "Не удалось создать пациента",
+  ));
+  expect(await screen.findByText("Клиент привязан")).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Бонни" })).toHaveAttribute("href", `/patients/${PATIENT}`);
 });
 
 it("shows the API text when linking fails", async () => {
@@ -242,6 +290,7 @@ it("shows the API text when linking fails", async () => {
 
   clientApi.post.mockRejectedValueOnce(new ApiError("Имя уже занято", 422));
   fireEvent.click(screen.getByRole("button", { name: "Создать клиента" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Сохранить" }));
   expect(await screen.findByText("Имя уже занято")).toBeInTheDocument();
 });
 

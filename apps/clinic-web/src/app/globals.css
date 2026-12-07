@@ -50,6 +50,10 @@
       box-shadow: 0 8px 24px -12px color-mix(in oklch, var(--foreground) 16%, transparent);
     }
   }
+
+  [data-inbox-workspace] [data-inbox-slot="context"][data-open="true"]:has([data-inbox-create-client]) {
+    width: min(28rem, 100%);
+  }
 }
 
 [data-inbox-workspace] .scrollbar-thin {
