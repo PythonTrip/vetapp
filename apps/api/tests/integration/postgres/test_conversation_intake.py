@@ -11,7 +11,7 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
@@ -26,7 +26,9 @@ from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES, MessageFil
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
-from vetdietderm_api.owners.models import ClinicBot
+from vetdietderm_api.owners.bot_commands import active_commands
+from vetdietderm_api.owners.command_replies import reply_parse_mode
+from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommand
 from vetdietderm_api.patients.models import Client, Patient
 from vetdietderm_api.settings import get_settings
 from vetdietderm_api.telegram.models import TelegramUpdate
@@ -671,6 +673,10 @@ def test_new_inbound_files_are_stored_once_and_previewed(api_app, staff_client, 
             assert previews[str(contact)] == preview
 
 
+def plain_reply(text):
+    return {"version": 1, "blocks": [{"text": text, "quote": False, "marks": []}]}
+
+
 def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monkeypatch):
     from vetdietderm_api.messaging.delivery import process_next_delivery
     from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists
@@ -698,8 +704,21 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
     monkeypatch.setattr(telegram, "get_webhook_info", lambda _: None)
     monkeypatch.setattr(telegram, "delete_webhook", lambda _: True)
     path = "/clinic-bot/commands"
+    preview_path = f"{path}/preview"
     clinic, user = UUID(CLINIC_ID), uuid4()
     factory = get_session_factory()
+    formatted = {"version": 1, "blocks": [
+        {"text": "🐾 <А> Б & В Г", "quote": True, "marks": [
+            {"start": 10, "end": 11, "type": "underline"},
+            {"start": 2, "end": 5, "type": "bold"},
+            {"start": 6, "end": 7, "type": "italic"},
+            {"start": 12, "end": 13, "type": "link", "href": 'https://example.test/?a=1&b="2"'},
+        ]},
+        {"text": "• Пункт", "quote": False, "marks": []},
+    ]}
+    html = ('<blockquote>🐾 <b>&lt;А&gt;</b> <i>Б</i> &amp; <u>В</u> '
+            '<a href="https://example.test/?a=1&amp;b=&quot;2&quot;">Г</a></blockquote>\n• Пункт')
+    unformatted = "  С девяти <10 & >8\r\n🐾  "
 
     def receive(update, message, body, **fields):
         queue_update(update, message, body, **fields)
@@ -713,22 +732,57 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
         commands = staff.get(path).json()["commands"]
         receive(1, 101, "/Start")
         receive(2, 102, "/HELP@tHiSbOt")
-        commands[0]["reply_text"] = "Текст клиники"
-        commands.append(dict(name="Hours", menu_label="Часы работы", reply_text="С девяти"))
+        commands[0]["reply_document"] = formatted
+        commands[0]["reply_text"] = "Подменённый текст"
+        commands.append(dict(name="Hours", menu_label="Часы работы", reply_document=plain_reply(unformatted)))
+        for prefix in ("", "/v1/staff"):
+            response = staff.post(prefix + preview_path, json=formatted)
+            assert response.status_code == 200, response.text
+            assert response.json() == {"reply_text": html, "parse_mode": "HTML"}
+        assert staff.post(preview_path, json=plain_reply(unformatted)).json() == {
+            "reply_text": unformatted, "parse_mode": None,
+        }
+        with factory() as db:
+            assert count(db, ClinicBotCommand) == 0
+            assert count(db, ConversationMessage) == 4
         menu_ok = False
         saved = staff.put(path, json={"commands": commands})
         assert saved.status_code == 200, saved.text
         assert saved.json()["command_menu_error"] == "Меню Telegram не обновлено"
         assert saved.json()["commands"][-1]["name"] == "hours"
+        assert saved.json()["commands"][0]["reply_text"] == html
         assert token not in saved.text
         for invalid in (
             commands[:1], commands + [commands[0]], commands + [dict(commands[-1], name=str(i)) for i in range(10)],
             *[[dict(commands[0], **change), *commands[1:]] for change in (
                 {"name": "x" * 33}, {"name": "ё"}, {"menu_label": ""}, {"menu_label": "я" * 257},
-                {"reply_text": " "}, {"reply_text": "я" * 4097},
             )],
         ):
             assert staff.put(path, json={"commands": invalid}).status_code == 422
+
+        def marked_reply(*marks, body="Текст"):
+            return {"version": 1, "blocks": [{"text": body, "quote": False, "marks": list(marks)}]}
+
+        bold = {"start": 0, "end": 3, "type": "bold"}
+        link = {"start": 0, "end": 3, "type": "link"}
+        invalid_document = "Ответ не удаётся показать в Telegram"
+        invalid_link = "Ссылка должна быть https и без логина в адресе"
+        for document, detail in (
+            (plain_reply(" \n "), "Ответ не может быть пустым"),
+            (marked_reply(dict(link, href="http://example.test/")), invalid_link),
+            (marked_reply(dict(link, href=f"https://{token}@example.test/")), invalid_link),
+            (dict(formatted, version=2), invalid_document),
+            (marked_reply(dict(bold, type=token)), invalid_document),
+            (marked_reply(dict(bold, start=4)), invalid_document),
+            (marked_reply(bold, dict(bold, start=2, end=4, type="italic")), invalid_document),
+            (plain_reply("я" * 4097), "Ответ не помещается в одно сообщение Telegram"),
+            (marked_reply(bold, body="я" * 4096), "Ответ не помещается в одно сообщение Telegram"),
+        ):
+            invalid = [dict(commands[0], reply_document=document), *commands[1:]]
+            for response in (staff.put(path, json={"commands": invalid}), staff.post(preview_path, json=document)):
+                assert response.status_code == 422, response.text
+                assert response.json() == {"detail": detail}
+                assert token not in response.text
         assert staff.get(path).json() == saved.json()
         receive(3, 103, "/start")
         receive(4, 104, "/HOURS")
@@ -750,18 +804,31 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
                                  .order_by(ConversationMessage.uuid)).all()
             assert [r.body for r in replies] == [
                 "Здравствуйте. Напишите, что случилось с питомцем, и клиника ответит в этом чате.",
-                "Напишите сообщение в этот чат. Клиника увидит его и ответит здесь.", "Текст клиники", "С девяти",
+                "Напишите сообщение в этот чат. Клиника увидит его и ответит здесь.", html, unformatted,
             ]
+            assert [r.body_parse_mode for r in replies] == [None, None, "HTML", None]
             for r in replies:
                 assert (r.author_user_id, r.author_label, r.target_bot_id, r.delivery_status) == (
                     None, "Бот клиники", 4321, "queued",
                 )
                 assert db.get(ConversationMessage, UUID(r.idempotency_key)).conversation_uuid == convo.uuid
-        monkeypatch.setattr(telegram, "send_bot_message", lambda *_: telegram.BotSendResult("failed", error="Ошибка"))
+        def reject_send(url, **kwargs):
+            return httpx.Response(400, json={"ok": False, "description": "Ошибка"})
+
+        monkeypatch.setattr(telegram.httpx, "post", reject_send)
         assert process_next_delivery(factory)
         assert staff.post(f"/messages/{replies[0].uuid}/retry").json()["delivery_status"] == "queued"
-        monkeypatch.setattr(telegram, "send_bot_message", lambda *_: telegram.BotSendResult("sent", message_id=300))
-        assert process_next_delivery(factory)
+        sends = []
+
+        def accept_send(url, *, json, **kwargs):
+            assert str(url).endswith("/sendMessage")
+            sends.append(json)
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 300 + len(sends)}})
+
+        monkeypatch.setattr(telegram.httpx, "post", accept_send)
+        for _ in replies:
+            assert process_next_delivery(factory)
+        assert sends[2:] == [{"chat_id": 42, "text": html, "parse_mode": "HTML"}, {"chat_id": 42, "text": unformatted}]
         with factory() as db:
             assert db.get(ConversationMessage, replies[0].uuid).delivery_status == "sent"
 
@@ -779,8 +846,56 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
             assert db.scalar(select(func.count()).select_from(ConversationMessage)
                              .where(ConversationMessage.direction == "outbound")) == 4
 
-    with staff_client(api_app, "editor@example.test") as staff:
-        assert staff.put(path, json={"commands": commands}).status_code == 403
+    def assert_read_only():
+        with staff_client(api_app, "editor@example.test") as staff:
+            for prefix in ("", "/v1/staff"):
+                assert staff.put(prefix + path, json={"commands": commands}).status_code == 403
+                assert staff.post(prefix + preview_path, json=formatted).status_code == 403
+
+    assert_read_only()
+    upstream = auth.upstream
+
+    def viewer(method, url, body=None, token=None):
+        response = upstream(method, url, body, token)
+        if url == "/me":
+            payload = response.json()
+            payload["organization"]["org_role"] = "viewer"
+            return httpx.Response(200, json=payload)
+        return response
+
+    monkeypatch.setattr(auth, "upstream", viewer)
+    assert_read_only()
+
+
+def test_command_reply_migration_preserves_plain_text(postgres_database, configure_postgres_app):
+    engine = configure_postgres_app(postgres_database)
+    config = Config(str(API_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(API_ROOT / "alembic"))
+    previous = "0060_clinic_bot_flows"
+    command.upgrade(config, previous)
+    clinic = UUID(CLINIC_ID)
+    original = '  Привет! 🐾\r\n<b> & "цитата"\n  '
+    with engine.begin() as db:
+        db.execute(text("""
+            INSERT INTO clinic_bot_commands (uuid, clinic_id, name, menu_label, reply_text, sort_order, is_builtin)
+            VALUES (:uuid, :clinic, 'start', 'Начать разговор', :reply, 0, true)
+        """), {"uuid": uuid4(), "clinic": clinic, "reply": original})
+    command.upgrade(config, "0061_command_reply_documents")
+    factory = get_session_factory()
+    with factory.begin() as db:
+        migrated, = active_commands(db, clinic)
+        assert migrated.reply_text == original
+        assert migrated.reply_document.model_dump() == plain_reply(original)
+        assert reply_parse_mode(migrated.reply_document) is None
+        db.add(ClinicBot(clinic_id=clinic, bot_id=4321, status="connected"))
+    queue_update(1, 100, "/start")
+    assert intake.process_next_business_update() is not None
+    with factory() as db:
+        reply = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")).one()
+        assert (reply.body, reply.body_parse_mode) == (original, None)
+    command.downgrade(config, previous)
+    with engine.connect() as db:
+        assert db.scalar(text("SELECT reply_text FROM clinic_bot_commands")) == original
 
 
 def test_staff_composition_requires_text_or_a_supported_file():

@@ -12,7 +12,7 @@ from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommand
 from vetdietderm_api.owners.schemas import BotCommand, BotCommandsRead, BotCommandWrite
 from vetdietderm_api.settings import get_settings
 
-DEFAULTS = (
+DEFAULTS = tuple(
     BotCommand(name=name, menu_label=label, reply_text=reply, reply_document=plain_document(reply))
     for name, label, reply in (
         ("start", "Начать разговор", "Здравствуйте. Напишите, что случилось с питомцем, и клиника ответит в этом чате."),

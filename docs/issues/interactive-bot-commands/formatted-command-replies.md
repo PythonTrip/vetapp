@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: In Progress
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Formatted command replies
 
 ## Implementation Status
-Status: In Progress
+Status: Done
 
 ## Description
 The command editor stores each reply as a structured document and the server renders it to a safe Telegram HTML subset. A document with no marks is still sent as ordinary text, and replies already stored as plain `reply_text` keep the same characters.
@@ -65,14 +65,14 @@ The shipped command store and editor already exist: `clinic_bot_commands`, `GET/
 - Existing command payloads in `apps/api/tests/integration/postgres/test_conversation_intake.py` and `apps/clinic-web/src/features/owner-cabinet/components/bot-commands-settings.test.tsx`
 
 ## Implementation Steps
-- [ ] Add `0061_command_reply_documents.py` with `down_revision = "0060_clinic_bot_flows"`. Add `reply_document` JSONB on `clinic_bot_commands`, backfill one plain paragraph from `reply_text`, then set the column not null. Add nullable `body_parse_mode` on `conversation_messages` with a check that it is null or `HTML`. If `0061` is already taken, pick the next free revision id and set `down_revision` to the current head.
-- [ ] Add a renderer module used by `validated_commands` and by the preview route. Apply the Russian `422` details listed above. Keep the current name, menu-label, builtin, and length checks in `validated_commands`.
-- [ ] On save, persist `reply_document` and the rendered payload in `reply_text`. When `_queue_command_reply` copies the reply, copy that payload into `body` and set `body_parse_mode` only for HTML.
-- [ ] Teach `send_bot_message` to pass `parse_mode: HTML` only when the queued message has `body_parse_mode = HTML`.
-- [ ] Add `POST /clinic-bot/commands/preview` on the clinic-bot router so `/clinic-bot/commands/preview` and `/v1/staff/clinic-bot/commands/preview` both exist. It validates and returns the payload without writing.
-- [ ] Replace the reply textarea in `bot-commands-settings.tsx` with `command-reply-editor.tsx`: toolbar actions edit the document, a successful preview renders the formatted message, and save sends `reply_document`.
-- [ ] Run `pnpm api:generate` at the repo root and update existing command payloads so they include a plain `reply_document`.
-- [ ] Walk through the acceptance criteria on the settings screen and with one queued reply.
+- [x] Add `0061_command_reply_documents.py` with `down_revision = "0060_clinic_bot_flows"`. Add `reply_document` JSONB on `clinic_bot_commands`, backfill one plain paragraph from `reply_text`, then set the column not null. Add nullable `body_parse_mode` on `conversation_messages` with a check that it is null or `HTML`. If `0061` is already taken, pick the next free revision id and set `down_revision` to the current head.
+- [x] Add a renderer module used by `validated_commands` and by the preview route. Apply the Russian `422` details listed above. Keep the current name, menu-label, builtin, and length checks in `validated_commands`.
+- [x] On save, persist `reply_document` and the rendered payload in `reply_text`. When `_queue_command_reply` copies the reply, copy that payload into `body` and set `body_parse_mode` only for HTML.
+- [x] Teach `send_bot_message` to pass `parse_mode: HTML` only when the queued message has `body_parse_mode = HTML`.
+- [x] Add `POST /clinic-bot/commands/preview` on the clinic-bot router so `/clinic-bot/commands/preview` and `/v1/staff/clinic-bot/commands/preview` both exist. It validates and returns the payload without writing.
+- [x] Replace the reply textarea in `bot-commands-settings.tsx` with `command-reply-editor.tsx`: toolbar actions edit the document, a successful preview renders the formatted message, and save sends `reply_document`.
+- [x] Run `pnpm api:generate` at the repo root and update existing command payloads so they include a plain `reply_document`.
+- [x] Walk through the acceptance criteria on the settings screen and with one queued reply.
 
 ## Verification
 - In «Настройки», as an owner, format a reply, confirm the preview shows the formatting, save, and confirm the queued conversation body matches the HTML rules above.

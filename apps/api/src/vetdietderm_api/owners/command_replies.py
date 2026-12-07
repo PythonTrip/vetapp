@@ -28,7 +28,7 @@ def _link_attribute(href: str) -> str:
             url.scheme == "https" and url.hostname and url.username is None and url.password is None
             and "\\" not in href and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in href)
         )
-        url.port  # Verify the port if present.
+        _ = url.port  # Verify the port if present.
         href.encode("utf-8")
     except ValueError:
         valid = False

@@ -12,7 +12,7 @@ type Paragraph = components["schemas"]["ReplyParagraph"];
 type Mark = Paragraph["marks"][number];
 type Preview = components["schemas"]["CommandReplyPreview"];
 type Range = Pick<Mark, "start" | "end">;
-type LinkDraft = Range & { href: string };
+type LinkDraft = Range & { href: string; block: Paragraph };
 
 const newParagraph = (): Paragraph => ({ text: "", quote: false, marks: [] });
 export const newReplyDocument = (): ReplyDocument => ({ version: 1, blocks: [newParagraph()] });
@@ -23,20 +23,21 @@ const styles = [
   { type: "underline", label: "Подчёркнутый", Icon: Underline },
 ] as const;
 
-function changeText(block: Paragraph, text: string): Paragraph {
+function changeText(block: Paragraph, text: string, caret: number): Paragraph {
   const original = Array.from(block.text);
   const before = Array.from(block.text.replace(/\r\n?/g, "\n"));
   const after = Array.from(text);
   const normalizedOffset = (offset: number) =>
     Array.from(original.slice(0, offset).join("").replace(/\r\n?/g, "\n")).length;
-  let start = 0;
-  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  const editEnd = Array.from(text.slice(0, caret)).length;
   let oldEnd = before.length;
   let newEnd = after.length;
-  while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
+  while (oldEnd > 0 && newEnd > editEnd && before[oldEnd - 1] === after[newEnd - 1]) {
     oldEnd--;
     newEnd--;
   }
+  let start = 0;
+  while (start < oldEnd && start < newEnd && before[start] === after[start]) start++;
   const delta = newEnd - oldEnd;
   const marks = block.marks.flatMap(mark => {
     const left = normalizedOffset(mark.start);
@@ -51,10 +52,10 @@ function changeText(block: Paragraph, text: string): Paragraph {
   return { ...block, text, marks };
 }
 
-function applyMark(block: Paragraph, range: Range, mark?: Mark): Paragraph {
+function applyMark(block: Paragraph, range: Range, mark?: Mark, onlyType?: Mark["type"]): Paragraph {
   const { start, end } = range;
   const marks = block.marks.flatMap(previous => {
-    if (previous.end <= start || previous.start >= end) return [previous];
+    if (previous.end <= start || previous.start >= end || (onlyType && previous.type !== onlyType)) return [previous];
     return [
       ...(previous.start < start ? [{ ...previous, end: start }] : []),
       ...(previous.end > end ? [{ ...previous, start: end }] : []),
@@ -81,7 +82,8 @@ function ParagraphEditor({ block, label, canRemove, onChange, onRemove }: {
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const linkInputId = useId();
-  const [link, setLink] = useState<LinkDraft | null>(null);
+  const [linkDraft, setLink] = useState<LinkDraft | null>(null);
+  const link = linkDraft?.block === block ? linkDraft : null;
 
   function selection(): Range | null {
     const field = textarea.current;
@@ -125,13 +127,15 @@ function ParagraphEditor({ block, label, canRemove, onChange, onRemove }: {
     const range = selection();
     if (!range) return;
     const existing = block.marks.find(mark => mark.type === "link" && mark.start <= range.start && mark.end >= range.end);
-    setLink({ ...range, href: existing?.type === "link" ? existing.href : "" });
+    setLink({ ...range, block, href: existing?.type === "link" ? existing.href : "" });
   }
 
   function closeLink(apply: boolean) {
     if (link && apply) {
       const { start, end, href } = link;
-      onChange(applyMark(block, { start, end }, href ? { start, end, type: "link", href } : undefined));
+      onChange(href
+        ? applyMark(block, { start, end }, { start, end, type: "link", href })
+        : applyMark(block, { start, end }, undefined, "link"));
     }
     setLink(null);
     textarea.current?.focus();
@@ -171,7 +175,7 @@ function ParagraphEditor({ block, label, canRemove, onChange, onRemove }: {
       </div>}
       <Textarea ref={textarea} aria-label={label} value={block.text} readOnly={link !== null}
         className={block.quote ? "border-s-4" : undefined}
-        onChange={event => onChange(changeText(block, event.target.value))} />
+        onChange={event => onChange(changeText(block, event.target.value, event.target.selectionEnd))} />
       {canRemove && <Button type="button" className="justify-self-start" variant="ghost" size="sm"
         onClick={onRemove}>Удалить абзац</Button>}
     </div>
