@@ -35,13 +35,13 @@ class OwnerProfileUpdate(OwnerProfileWrite):
 class OwnerRegister(OwnerProfileWrite):
     code: str = Field(min_length=1, max_length=64)
     # Do not strip passwords, including leading/trailing spaces.
-    password: str = Field(min_length=15, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
 
     @field_validator("password", mode="wrap")
     @classmethod
     def preserve_password(cls, value, handler):
-        if not isinstance(value, str) or not 15 <= len(value) <= 128:
-            raise ValueError("Пароль должен содержать от 15 до 128 символов")
+        if not isinstance(value, str) or not 8 <= len(value) <= 128:
+            raise ValueError("Пароль должен содержать от 8 до 128 символов")
         return value
 
 
@@ -152,7 +152,7 @@ class RegistrationAccepted(BaseModel):
 
 class OwnerCredentials(BaseModel):
     email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=15, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
 
     _email = field_validator("email")(OwnerProfileWrite.normalize_email.__func__)
 
