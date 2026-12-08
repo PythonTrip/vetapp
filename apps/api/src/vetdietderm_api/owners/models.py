@@ -148,7 +148,7 @@ class ClinicBotCommand(Base):
     menu_label: Mapped[str] = mapped_column(String(256))
     reply_text: Mapped[str] = mapped_column(Text)
     reply_document: Mapped[dict] = mapped_column(JSONB)
-    buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
     enabled: Mapped[bool] = mapped_column(server_default=true())
     show_in_menu: Mapped[bool] = mapped_column(server_default=true())
     sort_order: Mapped[int]
@@ -185,7 +185,7 @@ class ClinicBotUnknownReply(Base):
     enabled: Mapped[bool] = mapped_column(server_default=false())
     reply_document: Mapped[dict] = mapped_column(JSONB)
     reply_text: Mapped[str] = mapped_column(Text)
-    buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
     files: Mapped[list["ClinicBotUnknownReplyFile"]] = relationship(
         primaryjoin=lambda: and_(
             ClinicBotUnknownReply.clinic_id == ClinicBotUnknownReplyFile.clinic_id,
