@@ -1669,7 +1669,7 @@ def test_command_reply_migration_preserves_plain_text(postgres_database, configu
             INSERT INTO clinic_bot_commands (uuid, clinic_id, name, menu_label, reply_text, sort_order, is_builtin)
             VALUES (:uuid, :clinic, 'start', 'Начать разговор', :reply, 0, true)
         """), {"uuid": uuid4(), "clinic": clinic, "reply": original})
-    command.upgrade(config, "0064_command_list_flags")
+    command.upgrade(config, "head")
     factory = get_session_factory()
     with factory.begin() as db:
         migrated, = active_commands(db, clinic)

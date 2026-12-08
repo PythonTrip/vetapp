@@ -14,6 +14,7 @@ from vetdietderm_api.db import ping_database
 from vetdietderm_api.messaging.delivery import run_delivery_worker
 from vetdietderm_api.messaging.intake import run_business_worker
 from vetdietderm_api.orm import load_models
+from vetdietderm_api.owners.bot_commands import run_draft_file_sweeper
 from vetdietderm_api.routing import include_clinical_and_versioned_routes, include_legacy_self_scoped_routes
 from vetdietderm_api.settings import get_settings
 from vetdietderm_bot_builder.webhook import router as telegram_router
@@ -35,6 +36,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         asyncio.create_task(run_worker()),
         asyncio.create_task(run_business_worker()),
         asyncio.create_task(run_delivery_worker()),
+        asyncio.create_task(run_draft_file_sweeper()),
     )
     try:
         yield

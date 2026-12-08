@@ -88,7 +88,8 @@ def save_clinic_bot(body: ClinicBotWrite, user: dict, tenant_id: str, db: Sessio
 def save_commands(body: BotCommandsWrite, user: dict, clinic: UUID, db: Session) -> BotCommandsRead:
     require_bot_admin(user)
     with _lifecycle_lock(clinic):
-        return bot_commands.replace_commands(db, clinic, body.commands, duplicate_command=body.duplicate_command)
+        return bot_commands.replace_commands(db, clinic, body.commands, duplicate_command=body.duplicate_command,
+                                             draft_id=body.draft_id)
 
 
 def _save_clinic_bot(body: ClinicBotWrite, clinic: UUID, db: Session) -> ClinicBotRead:

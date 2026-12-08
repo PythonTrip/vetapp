@@ -46,6 +46,7 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const nextDraftId = useRef(0);
+  const [fileDraftId] = useState(() => crypto.randomUUID());
   const commands = (editable && draft) || (query.data?.commands ?? []).map(command => ({
     ...command, editorKey: command.name,
   }));
@@ -100,6 +101,7 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
     const files = commands[index].files ?? [];
     const data = new FormData();
     data.append("file", file);
+    data.append("draft_id", fileDraftId);
     setUploading(index);
     setFeedback("");
     try {
@@ -120,7 +122,7 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
       const drafts = commands.map(({ name, menu_label, reply_document, enabled, show_in_menu, buttons, files }) => ({
         name, menu_label, reply_document, enabled, show_in_menu, buttons, file_ids: (files ?? []).map(file => file.id),
       }));
-      const body = { commands: drafts, ...(duplicateCommand !== undefined && { duplicate_command: duplicateCommand }) };
+      const body = { commands: drafts, draft_id: fileDraftId, ...(duplicateCommand !== undefined && { duplicate_command: duplicateCommand }) };
       const saved = await apiRequest<CommandSet>(path, { method: "PUT", body });
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, saved);

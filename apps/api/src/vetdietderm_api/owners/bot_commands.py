@@ -1,16 +1,20 @@
+import asyncio
 import re
 from collections import Counter
+from datetime import timedelta
 from itertools import groupby
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, UploadFile
 from loguru import logger
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from vetdietderm_api.attachments import storage
+from vetdietderm_api.clock import utc_now
+from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.content import read_command_file
 from vetdietderm_api.messaging.models import ConversationMessage
 from vetdietderm_api.owners import telegram
@@ -49,6 +53,9 @@ CONTACT_ACKNOWLEDGEMENT = "Запрос передан клинике. Сотр�
 MAX_COMMANDS = 100
 COMMAND_LIMIT_ERROR = "Можно сохранить не более 100 команд"
 BUILTIN_ERROR = "Команды /start и /help всегда включены и их нельзя удалить"
+DRAFT_FILE_SWEEP_SECONDS = 60 * 60
+# A file row is attached once it carries this column; until then it belongs to an editor draft.
+FILE_LINKS = ((ClinicBotCommandFile, "command_uuid"), (ClinicBotUnknownReplyFile, "position"))
 
 
 def active_commands(db: Session, clinic: UUID) -> list[BotCommand]:
@@ -190,6 +197,17 @@ def _delete_file(key: str) -> None:
         logger.warning("Command attachment cleanup failed for {} ({})", key, type(exc).__name__)
 
 
+def _saved_file_scope(
+    file_model: type[ClinicBotCommandFile] | type[ClinicBotUnknownReplyFile], link: str,
+    selected_ids: set[UUID], draft_id: UUID | None,
+) -> ColumnElement[bool]:
+    # Unselected rows in this scope are deleted by the save. Other drafts' uploads stay out of it.
+    scope = [getattr(file_model, link).is_not(None), file_model.uuid.in_(selected_ids)]
+    if draft_id is not None:
+        scope.append(file_model.draft_id == draft_id)
+    return or_(*scope)
+
+
 def read_unknown_reply(db: Session, clinic: UUID) -> UnknownCommandReply:
     row = db.scalars(select(ClinicBotUnknownReply).where(ClinicBotUnknownReply.clinic_id == clinic)
                      .options(joinedload(ClinicBotUnknownReply.files))).unique().one_or_none()
@@ -212,11 +230,11 @@ def save_unknown_reply(db: Session, clinic: UUID, draft: UnknownCommandReplyWrit
     row = db.get_one(ClinicBotUnknownReply, clinic, with_for_update=True)
     names = {command.name for command in active_commands(db, clinic)} if draft.enabled else None
     buttons = _validated_buttons(draft.buttons, names, set())
+    selected_ids = set(draft.file_ids)
     files = {file.uuid: file for file in db.scalars(select(ClinicBotUnknownReplyFile).where(
         ClinicBotUnknownReplyFile.clinic_id == clinic,
-        or_(ClinicBotUnknownReplyFile.position.is_not(None), ClinicBotUnknownReplyFile.uuid.in_(draft.file_ids)),
+        _saved_file_scope(ClinicBotUnknownReplyFile, "position", selected_ids, draft.draft_id),
     ).with_for_update())}
-    selected_ids = set(draft.file_ids)
     if not selected_ids.issubset(files):
         raise HTTPException(422, "Файл не найден")
 
@@ -241,7 +259,7 @@ def save_unknown_reply(db: Session, clinic: UUID, draft: UnknownCommandReplyWrit
 
 
 def upload_command_file(
-    db: Session, clinic: UUID, file: UploadFile, *, unknown_reply: bool = False,
+    db: Session, clinic: UUID, file: UploadFile, *, unknown_reply: bool = False, draft_id: UUID | None = None,
 ) -> CommandReplyFile:
     attachment = read_command_file(file)
     file_model = ClinicBotCommandFile
@@ -252,6 +270,7 @@ def upload_command_file(
     row = file_model(
         clinic_id=clinic, storage_key=key, content_type=attachment.content_type,
         byte_size=len(attachment.payload), attachment_kind=attachment.kind, file_name=attachment.file_name,
+        draft_id=draft_id,
     )
     try:
         db.add(row)
@@ -285,6 +304,49 @@ def _delete_unreferenced_files(db: Session, keys: set[str]) -> None:
             _delete_file(key)
 
 
+def sweep_draft_files(db: Session) -> None:
+    """Delete uploads of drafts that have had no new upload for the configured TTL."""
+    cutoff = utc_now() - timedelta(seconds=get_settings().BOT_COMMAND_DRAFT_FILE_TTL_SECONDS)
+    removed_keys = set()
+    for file_model, link in FILE_LINKS:
+        newer = aliased(file_model)
+        active_draft = exists().where(
+            newer.clinic_id == file_model.clinic_id, newer.draft_id == file_model.draft_id,
+            getattr(newer, link).is_(None), newer.created_at >= cutoff,
+        )
+        # A save attaching one of these rows holds its lock; skip it rather than wait.
+        for file in db.scalars(select(file_model).where(
+            getattr(file_model, link).is_(None), file_model.created_at < cutoff, ~active_draft,
+        ).with_for_update(skip_locked=True)):
+            removed_keys.add(file.storage_key)
+            db.delete(file)
+    db.commit()
+    if removed_keys:
+        logger.info("Removed {} abandoned command draft files", len(removed_keys))
+    _delete_unreferenced_files(db, removed_keys)
+
+
+def _sweep_draft_files_once() -> None:
+    try:
+        with get_session_factory()() as db:
+            sweep_draft_files(db)
+    except Exception as exc:
+        logger.warning("Command draft file sweep failed ({})", type(exc).__name__)
+
+
+@logger.catch
+async def run_draft_file_sweeper() -> None:
+    loop = asyncio.get_running_loop()
+    while True:
+        future = loop.run_in_executor(None, _sweep_draft_files_once)
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            await asyncio.gather(future, return_exceptions=True)
+            raise
+        await asyncio.sleep(min(DRAFT_FILE_SWEEP_SECONDS, get_settings().BOT_COMMAND_DRAFT_FILE_TTL_SECONDS))
+
+
 def _duplicate_command(source: BotCommand, reserved_names: set[str]) -> BotCommand:
     for index in range(2, len(reserved_names) + 3):
         suffix = f"_{index}"
@@ -300,12 +362,12 @@ def _duplicate_command(source: BotCommand, reserved_names: set[str]) -> BotComma
 
 def _store_commands(
     db: Session, clinic: UUID, commands: list[BotCommand], *,
-    duplicate_source: BotCommand | None, copied_keys: list[str],
+    duplicate_source: BotCommand | None, copied_keys: list[str], draft_id: UUID | None,
 ) -> set[str]:
     selected_ids = {file_id for command in commands for file_id in command.file_ids}
     files = {file.uuid: file for file in db.scalars(select(ClinicBotCommandFile).where(
         ClinicBotCommandFile.clinic_id == clinic,
-        or_(ClinicBotCommandFile.command_uuid.is_not(None), ClinicBotCommandFile.uuid.in_(selected_ids)),
+        _saved_file_scope(ClinicBotCommandFile, "command_uuid", selected_ids, draft_id),
     ).with_for_update())}
     if not selected_ids.issubset(files):
         raise HTTPException(422, "Файл не найден")
@@ -358,6 +420,7 @@ def _store_commands(
 
 def replace_commands(
     db: Session, clinic: UUID, drafts: list[BotCommandWrite], *, duplicate_command: str | None = None,
+    draft_id: UUID | None = None,
 ) -> BotCommandsRead:
     bot = db.get(ClinicBot, clinic, with_for_update=True)
     stored_names = list(db.scalars(select(ClinicBotCommand.name).where(
@@ -377,7 +440,8 @@ def replace_commands(
         raise HTTPException(409, "Remove the command from the bot flow first")
     copied_keys: list[str] = []
     try:
-        removed_keys = _store_commands(db, clinic, commands, duplicate_source=duplicate_source, copied_keys=copied_keys)
+        removed_keys = _store_commands(db, clinic, commands, duplicate_source=duplicate_source,
+                                       copied_keys=copied_keys, draft_id=draft_id)
         if bot:
             bot.command_menu_status = "unsent"
             bot.command_menu_error = None

@@ -1521,6 +1521,19 @@
       },
       "Body_upload_command_file_clinic_bot_commands_files_post": {
         "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
           "file": {
             "items": {
               "contentMediaType": "application/octet-stream",
@@ -1668,6 +1681,19 @@
       },
       "Body_upload_unknown_command_file_clinic_bot_unknown_command_files_post": {
         "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
           "file": {
             "items": {
               "contentMediaType": "application/octet-stream",
@@ -1687,6 +1713,19 @@
       },
       "Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post": {
         "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
           "file": {
             "items": {
               "contentMediaType": "application/octet-stream",
@@ -1706,6 +1745,19 @@
       },
       "Body_v1_upload_unknown_command_file_v1_staff_clinic_bot_unknown_command_files_post": {
         "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
           "file": {
             "items": {
               "contentMediaType": "application/octet-stream",
@@ -1916,6 +1968,19 @@
             },
             "title": "Commands",
             "type": "array"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft whose unused uploads the save discards",
+            "title": "Draft Id"
           },
           "duplicate_command": {
             "anyOf": [
@@ -8637,6 +8702,19 @@
             },
             "title": "Buttons",
             "type": "array"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft whose unused uploads the save discards",
+            "title": "Draft Id"
           },
           "enabled": {
             "default": false,

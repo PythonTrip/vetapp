@@ -3276,6 +3276,11 @@ export interface components {
         };
         /** Body_upload_command_file_clinic_bot_commands_files_post */
         Body_upload_command_file_clinic_bot_commands_files_post: {
+            /**
+             * Draft Id
+             * @description Editor draft that owns the upload until it is saved
+             */
+            draft_id?: string | null;
             /** File */
             file: Blob[];
         };
@@ -3311,16 +3316,31 @@ export interface components {
         };
         /** Body_upload_unknown_command_file_clinic_bot_unknown_command_files_post */
         Body_upload_unknown_command_file_clinic_bot_unknown_command_files_post: {
+            /**
+             * Draft Id
+             * @description Editor draft that owns the upload until it is saved
+             */
+            draft_id?: string | null;
             /** File */
             file: Blob[];
         };
         /** Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post */
         Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post: {
+            /**
+             * Draft Id
+             * @description Editor draft that owns the upload until it is saved
+             */
+            draft_id?: string | null;
             /** File */
             file: Blob[];
         };
         /** Body_v1_upload_unknown_command_file_v1_staff_clinic_bot_unknown_command_files_post */
         Body_v1_upload_unknown_command_file_v1_staff_clinic_bot_unknown_command_files_post: {
+            /**
+             * Draft Id
+             * @description Editor draft that owns the upload until it is saved
+             */
+            draft_id?: string | null;
             /** File */
             file: Blob[];
         };
@@ -3368,6 +3388,11 @@ export interface components {
         BotCommandsWrite: {
             /** Commands */
             commands: components["schemas"]["BotCommandWrite"][];
+            /**
+             * Draft Id
+             * @description Editor draft whose unused uploads the save discards
+             */
+            draft_id?: string | null;
             /** Duplicate Command */
             duplicate_command?: string | null;
         };
@@ -5623,6 +5648,11 @@ export interface components {
         UnknownCommandReplyWrite: {
             /** Buttons */
             buttons?: (components["schemas"]["CommandNavigationButton"] | components["schemas"]["CommandUrlButton"] | components["schemas"]["CommandContactButton"])[];
+            /**
+             * Draft Id
+             * @description Editor draft whose unused uploads the save discards
+             */
+            draft_id?: string | null;
             /**
              * Enabled
              * @default false

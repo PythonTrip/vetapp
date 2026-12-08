@@ -41,6 +41,7 @@ function UnknownReplyEditor({ clinic, editable }: { clinic: string; editable: bo
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [fileDraftId] = useState(() => crypto.randomUUID());
   const reply = (editable && draft) || query.data;
 
   function edit(patch: Partial<Reply>) {
@@ -54,6 +55,7 @@ function UnknownReplyEditor({ clinic, editable }: { clinic: string; editable: bo
     if (!reply || !editable || saving || uploading) return;
     const data = new FormData();
     data.append("file", file);
+    data.append("draft_id", fileDraftId);
     setUploading(true);
     setError("");
     setSaved(false);
@@ -75,7 +77,9 @@ function UnknownReplyEditor({ clinic, editable }: { clinic: string; editable: bo
     try {
       const { enabled, reply_document, buttons, files } = reply;
       const savedReply = await apiRequest<Reply>(path, {
-        method: "PUT", body: { enabled, reply_document, buttons, file_ids: (files ?? []).map(file => file.id) },
+        method: "PUT", body: {
+          enabled, reply_document, buttons, file_ids: (files ?? []).map(file => file.id), draft_id: fileDraftId,
+        },
       });
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, savedReply);

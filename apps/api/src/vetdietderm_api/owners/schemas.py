@@ -247,14 +247,18 @@ class BotCommand(BotCommandWrite):
     files: list[CommandReplyFile] = Field(default_factory=list)
 
 
-class UnknownCommandReplyWrite(BaseModel):
+class UnknownCommandReplyFields(BaseModel):
     enabled: bool = False
     reply_document: ReplyDocument
     buttons: list[CommandButton] = Field(default_factory=list)
     file_ids: list[UUID] = Field(default_factory=list)
 
 
-class UnknownCommandReply(UnknownCommandReplyWrite):
+class UnknownCommandReplyWrite(UnknownCommandReplyFields):
+    draft_id: UUID | None = Field(default=None, description="Editor draft whose unused uploads the save discards")
+
+
+class UnknownCommandReply(UnknownCommandReplyFields):
     reply_text: str
     files: list[CommandReplyFile] = Field(default_factory=list)
 
@@ -262,6 +266,7 @@ class UnknownCommandReply(UnknownCommandReplyWrite):
 class BotCommandsWrite(BaseModel):
     commands: list[BotCommandWrite]
     duplicate_command: str | None = None
+    draft_id: UUID | None = Field(default=None, description="Editor draft whose unused uploads the save discards")
 
 
 class BotCommandsRead(BaseModel):

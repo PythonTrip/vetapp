@@ -62,7 +62,9 @@ it("возвращает переключатель в выключенное п
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/unknown-command", {
     method: "PUT",
-    body: { enabled: true, reply_document: plain("Подсказка"), buttons: undefined, file_ids: [] },
+    body: {
+      enabled: true, reply_document: plain("Подсказка"), buttons: undefined, file_ids: [], draft_id: expect.any(String),
+    },
   });
 });
 
@@ -87,7 +89,7 @@ it("сохраняет новый ответ /help и позволяет пов�
   fireEvent.click(screen.getByRole("button", { name: "Сохранить команды" }));
   expect(await screen.findByText("Меню Telegram не обновлено")).toBeTruthy();
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/commands", {
-    method: "PUT", body: { commands: drafts(saved) },
+    method: "PUT", body: { commands: drafts(saved), draft_id: expect.any(String) },
   });
   expect(help.getByDisplayValue("Ждём вашего сообщения")).toBeTruthy();
   mock.request.mockResolvedValueOnce({ commands: saved, command_menu_status: "synced" });
@@ -134,7 +136,7 @@ it("форматирует выделенный текст и показывае
   fireEvent.click(screen.getByRole("button", { name: "Сохранить команды" }));
   expect(await screen.findByText("Команды сохранены")).toBeTruthy();
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/commands", {
-    method: "PUT", body: { commands: drafts(saved) },
+    method: "PUT", body: { commands: drafts(saved), draft_id: expect.any(String) },
   });
 });
 
@@ -170,6 +172,7 @@ it("загружает файл и сохраняет порядок остав�
   const [url, form] = mock.upload.mock.calls[0];
   expect(url).toBe("/clinic-bot/commands/files");
   expect(form.get("file")).toBe(file);
+  expect(form.get("draft_id")).toEqual(expect.any(String));
   fireEvent.click(start.getByRole("button", { name: "Выше: added.png" }));
   fireEvent.click(start.getByRole("button", { name: "Удалить: first.png" }));
   fireEvent.change(start.getByLabelText("Ответ бота"), { target: { value: "" } });
@@ -179,7 +182,7 @@ it("загружает файл и сохраняет порядок остав�
   fireEvent.click(screen.getByRole("button", { name: "Сохранить команды" }));
   await screen.findByText("Команды сохранены");
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/commands", {
-    method: "PUT", body: { commands: drafts(saved) },
+    method: "PUT", body: { commands: drafts(saved), draft_id: form.get("draft_id") },
   });
 });
 
@@ -216,7 +219,7 @@ it("сохраняет переход, ссылку и запрос, сохра�
   fireEvent.click(screen.getByRole("button", { name: "Сохранить команды" }));
   expect(await screen.findByText("Команды сохранены")).toBeTruthy();
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/commands", {
-    method: "PUT", body: { commands: drafts(saved) },
+    method: "PUT", body: { commands: drafts(saved), draft_id: expect.any(String) },
   });
 });
 
@@ -241,7 +244,7 @@ it("фильтрует отображение, но перемещает и со
   fireEvent.click(screen.getByRole("button", { name: "Сохранить команды" }));
   await screen.findByText("Команды сохранены");
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/commands", {
-    method: "PUT", body: { commands: drafts(moved) },
+    method: "PUT", body: { commands: drafts(moved), draft_id: expect.any(String) },
   });
 });
 
@@ -276,7 +279,7 @@ it("блокирует удаление цели и показывает сох�
   expect(copied.getByRole<HTMLInputElement>("checkbox", { name: "Команда включена" }).checked).toBe(false);
   expect(copied.getByRole<HTMLInputElement>("checkbox", { name: "Показывать в меню Telegram" }).checked).toBe(false);
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/commands", {
-    method: "PUT", body: { commands: drafts(saved), duplicate_command: "hours" },
+    method: "PUT", body: { commands: drafts(saved), draft_id: expect.any(String), duplicate_command: "hours" },
   });
 });
 

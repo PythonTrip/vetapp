@@ -2,7 +2,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, and_, text
-from sqlalchemy import false, true
+from sqlalchemy import false, func, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -176,6 +176,8 @@ class ClinicBotCommandFile(Base):
     byte_size: Mapped[int]
     attachment_kind: Mapped[str] = mapped_column(Text)
     file_name: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
+    draft_id: Mapped[UUID | None] = mapped_column(Uuid)
 
 
 class ClinicBotUnknownReply(Base):
@@ -212,6 +214,8 @@ class ClinicBotUnknownReplyFile(Base):
     byte_size: Mapped[int]
     attachment_kind: Mapped[str] = mapped_column(Text)
     file_name: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
+    draft_id: Mapped[UUID | None] = mapped_column(Uuid)
 
 
 class OwnerUpload(Base):
