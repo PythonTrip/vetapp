@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException, UploadFile
 from loguru import logger
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, joinedload
 
@@ -15,7 +16,9 @@ from vetdietderm_api.messaging.models import ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential, scrub_secrets
 from vetdietderm_api.owners.command_replies import plain_document, render_reply, validate_https_link
-from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommand, ClinicBotCommandFile
+from vetdietderm_api.owners.models import (
+    ClinicBot, ClinicBotCommand, ClinicBotCommandFile, ClinicBotUnknownReply, ClinicBotUnknownReplyFile,
+)
 from vetdietderm_api.owners.schemas import (
     BotCommand,
     BotCommandsRead,
@@ -24,6 +27,9 @@ from vetdietderm_api.owners.schemas import (
     CommandNavigationButton,
     CommandReplyFile,
     CommandUrlButton,
+    ReplyDocument,
+    UnknownCommandReply,
+    UnknownCommandReplyWrite,
 )
 from vetdietderm_api.settings import get_settings
 
@@ -38,7 +44,7 @@ BUILTINS = tuple(command.name for command in DEFAULTS)
 BOT_AUTHOR = "Бот клиники"
 NAME = r"[a-zA-Z0-9_]{1,32}"
 EXACT_COMMAND = re.compile(rf"/({NAME})(?:@([a-zA-Z0-9_]+))?")
-COMMAND_CALLBACK = re.compile(r"cmd:([0-9a-f]{32})")
+COMMAND_CALLBACK = re.compile(r"cmd:(unknown:)?([0-9a-f]{32})")
 CONTACT_ACKNOWLEDGEMENT = "Запрос передан клинике. Сотрудник ответит в этом чате."
 MAX_COMMANDS = 100
 COMMAND_LIMIT_ERROR = "Можно сохранить не более 100 команд"
@@ -59,11 +65,11 @@ def read_commands(db: Session, clinic: UUID) -> BotCommandsRead:
                            flow_running=bool(bot and bot.flow_running))
 
 
-def _callback_data(button_id: UUID) -> str:
-    return f"cmd:{button_id.hex}"
+def _callback_data(button_id: UUID, *, unknown_reply: bool = False) -> str:
+    return f"cmd:{'unknown:' if unknown_reply else ''}{button_id.hex}"
 
 
-def command_reply_markup(buttons: list[CommandButton]) -> dict | None:
+def command_reply_markup(buttons: list[CommandButton], *, unknown_reply: bool = False) -> dict | None:
     if not buttons:
         return None
     keyboard = []
@@ -75,13 +81,13 @@ def command_reply_markup(buttons: list[CommandButton]) -> dict | None:
                 keys.append({"text": button.label, "url": button.url})
             else:
                 assert button.id is not None
-                keys.append({"text": button.label, "callback_data": _callback_data(button.id)})
+                keys.append({"text": button.label, "callback_data": _callback_data(button.id, unknown_reply=unknown_reply)})
         keyboard.append(keys)
     return {"inline_keyboard": keyboard}
 
 
 def _validated_buttons(
-    buttons: list[CommandButton], command_names: set[str], used_ids: set[UUID],
+    buttons: list[CommandButton], command_names: set[str] | None, used_ids: set[UUID],
 ) -> list[CommandButton]:
     if len(buttons) > 15 or any(count > 3 for count in Counter(button.row for button in buttons).values()):
         raise HTTPException(422, "В ответе не больше 15 кнопок, не больше 3 в одном ряду")
@@ -90,7 +96,7 @@ def _validated_buttons(
         if not 1 <= len(button.label) <= 64 or "\x00" in button.label:
             raise HTTPException(422, "Текст кнопки должен содержать от 1 до 64 символов")
         button_id = button.id or uuid4()
-        if len(_callback_data(button_id).encode("utf-8")) > 64:
+        if len(_callback_data(button_id, unknown_reply=True).encode("utf-8")) > 64:
             raise HTTPException(422, "Идентификатор кнопки не помещается в Telegram")
         if button_id in used_ids:
             raise HTTPException(422, "Идентификатор кнопки указан дважды")
@@ -98,13 +104,24 @@ def _validated_buttons(
         updates = {"id": button_id}
         if isinstance(button, CommandNavigationButton):
             name = button.command_name.removeprefix("/").lower()
-            if name not in command_names:
+            if command_names is not None and name not in command_names:
                 raise HTTPException(422, "Кнопка ссылается на команду, которой нет")
             updates["command_name"] = name
         elif isinstance(button, CommandUrlButton):
             validate_https_link(button.url)
         validated.append(button.model_copy(update=updates))
     return validated
+
+
+def _validated_reply_text(document: ReplyDocument, file_ids: list[UUID], *, required: bool = True) -> str:
+    if len(file_ids) > 5:
+        raise HTTPException(422, "К ответу можно прикрепить не более 5 файлов")
+    if len(set(file_ids)) != len(file_ids):
+        raise HTTPException(422, "Файл указан дважды")
+    reply = render_reply(document, allow_empty=True)
+    if required and not reply.reply_text and not file_ids:
+        raise HTTPException(422, "Добавьте текст или файл")
+    return reply.reply_text
 
 
 def validated_commands(
@@ -126,17 +143,12 @@ def validated_commands(
             raise HTTPException(422, "Название в меню должно содержать от 1 до 256 символов")
         if "\x00" in command.menu_label:
             raise HTTPException(422, "Текст содержит недопустимый нулевой символ")
-        if len(command.file_ids) > 5:
-            raise HTTPException(422, "К ответу можно прикрепить не более 5 файлов")
-        file_ids = set(command.file_ids)
-        if len(file_ids) != len(command.file_ids) or not used_files.isdisjoint(file_ids):
+        if not used_files.isdisjoint(command.file_ids):
             raise HTTPException(422, "Файл указан дважды")
-        used_files.update(file_ids)
-        reply = render_reply(command.reply_document, allow_empty=True)
-        if not reply.reply_text and not command.file_ids:
-            raise HTTPException(422, "Добавьте текст или файл")
+        reply_text = _validated_reply_text(command.reply_document, command.file_ids)
+        used_files.update(command.file_ids)
         by_name[name] = BotCommand(name=name, menu_label=command.menu_label,
-                                   reply_document=command.reply_document, reply_text=reply.reply_text,
+                                   reply_document=command.reply_document, reply_text=reply_text,
                                    buttons=command.buttons, enabled=command.enabled, show_in_menu=command.show_in_menu,
                                    file_ids=command.file_ids)
     if not all(name in by_name for name in BUILTINS):
@@ -178,10 +190,66 @@ def _delete_file(key: str) -> None:
         logger.warning("Command attachment cleanup failed for {} ({})", key, type(exc).__name__)
 
 
-def upload_command_file(db: Session, clinic: UUID, file: UploadFile) -> CommandReplyFile:
+def read_unknown_reply(db: Session, clinic: UUID) -> UnknownCommandReply:
+    row = db.scalars(select(ClinicBotUnknownReply).where(ClinicBotUnknownReply.clinic_id == clinic)
+                     .options(joinedload(ClinicBotUnknownReply.files))).unique().one_or_none()
+    if row is None:
+        return UnknownCommandReply(reply_document=plain_document(""), reply_text="")
+    return UnknownCommandReply.model_validate(row, from_attributes=True)
+
+
+def _ensure_unknown_reply(db: Session, clinic: UUID) -> None:
+    db.execute(insert(ClinicBotUnknownReply).values(
+        clinic_id=clinic, reply_document=plain_document("").model_dump(mode="json"), reply_text="",
+    ).on_conflict_do_nothing(index_elements=[ClinicBotUnknownReply.clinic_id]))
+
+
+def save_unknown_reply(db: Session, clinic: UUID, draft: UnknownCommandReplyWrite) -> UnknownCommandReply:
+    reply_text = _validated_reply_text(draft.reply_document, draft.file_ids, required=draft.enabled)
+    # Use the command writer and intake's bot lock order.
+    db.get(ClinicBot, clinic, with_for_update=True)
+    _ensure_unknown_reply(db, clinic)
+    row = db.get_one(ClinicBotUnknownReply, clinic, with_for_update=True)
+    names = {command.name for command in active_commands(db, clinic)} if draft.enabled else None
+    buttons = _validated_buttons(draft.buttons, names, set())
+    files = {file.uuid: file for file in db.scalars(select(ClinicBotUnknownReplyFile).where(
+        ClinicBotUnknownReplyFile.clinic_id == clinic,
+        or_(ClinicBotUnknownReplyFile.position.is_not(None), ClinicBotUnknownReplyFile.uuid.in_(draft.file_ids)),
+    ).with_for_update())}
+    selected_ids = set(draft.file_ids)
+    if not selected_ids.issubset(files):
+        raise HTTPException(422, "Файл не найден")
+
+    row.enabled = draft.enabled
+    row.reply_document = draft.reply_document.model_dump(mode="json")
+    row.reply_text = reply_text
+    row.buttons = [button.model_dump(mode="json") for button in buttons]
+    for position, file_id in enumerate(draft.file_ids):
+        files[file_id].position = position
+    removed_keys = set()
+    for file_id in files.keys() - selected_ids:
+        removed_keys.add(files[file_id].storage_key)
+        db.delete(files[file_id])
+    result = UnknownCommandReply(
+        enabled=draft.enabled, reply_document=draft.reply_document, reply_text=reply_text,
+        buttons=buttons, file_ids=draft.file_ids,
+        files=[CommandReplyFile.model_validate(files[file_id]) for file_id in draft.file_ids],
+    )
+    db.commit()
+    _delete_unreferenced_files(db, removed_keys)
+    return result
+
+
+def upload_command_file(
+    db: Session, clinic: UUID, file: UploadFile, *, unknown_reply: bool = False,
+) -> CommandReplyFile:
     attachment = read_command_file(file)
+    file_model = ClinicBotCommandFile
+    if unknown_reply:
+        _ensure_unknown_reply(db, clinic)
+        file_model = ClinicBotUnknownReplyFile
     key = storage.write_bytes(attachment.content_type, attachment.payload, extension=attachment.extension)
-    row = ClinicBotCommandFile(
+    row = file_model(
         clinic_id=clinic, storage_key=key, content_type=attachment.content_type,
         byte_size=len(attachment.payload), attachment_kind=attachment.kind, file_name=attachment.file_name,
     )
@@ -199,6 +267,15 @@ def upload_command_file(db: Session, clinic: UUID, file: UploadFile) -> CommandR
             _delete_file(key)
         raise
     return result
+
+
+def _delete_unreferenced_files(db: Session, keys: set[str]) -> None:
+    if keys:
+        referenced_keys = set(db.scalars(select(ConversationMessage.attachment_storage_key).where(
+            ConversationMessage.attachment_storage_key.in_(keys),
+        )))
+        for key in keys - referenced_keys:
+            _delete_file(key)
 
 
 def _duplicate_command(source: BotCommand, reserved_names: set[str]) -> BotCommand:
@@ -308,12 +385,7 @@ def replace_commands(
             for key in copied_keys:
                 _delete_file(key)
         raise
-    if removed_keys:
-        referenced_keys = set(db.scalars(select(ConversationMessage.attachment_storage_key).where(
-            ConversationMessage.attachment_storage_key.in_(removed_keys),
-        )))
-        for key in removed_keys - referenced_keys:
-            _delete_file(key)
+    _delete_unreferenced_files(db, removed_keys)
     if bot and bot.status == "connected":
         token = decrypt_credential(bot.token, get_settings().CLINIC_BOT_ENCRYPTION_KEY)
         publish_menu(db, bot, token, commands)

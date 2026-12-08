@@ -11,7 +11,7 @@ from vetdietderm_api.owners.command_replies import render_reply
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.owners.schemas import (
     BotCommandsRead, BotCommandsWrite, ClinicBotRead, ClinicBotWrite, CommandReplyFile, CommandReplyPreview,
-    ReplyDocument,
+    ReplyDocument, UnknownCommandReply, UnknownCommandReplyWrite,
 )
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_api.settings import get_settings
@@ -55,6 +55,23 @@ def upload_command_file(
 ) -> CommandReplyFile:
     clinic_bots.require_bot_admin(request.state.user)
     return bot_commands.upload_command_file(db, clinic_uuid(request), file[0])
+
+
+@router.get("/clinic-bot/unknown-command", dependencies=[Depends(require_clinical_access)])
+def read_unknown_command(request: Request, db: DB) -> UnknownCommandReply:
+    return bot_commands.read_unknown_reply(db, clinic_uuid(request))
+
+
+@router.put("/clinic-bot/unknown-command", dependencies=[Depends(require_clinical_access)])
+def save_unknown_command(body: UnknownCommandReplyWrite, request: Request, db: DB) -> UnknownCommandReply:
+    return bot_commands.save_unknown_reply(db, clinic_uuid(request), body)
+
+
+@router.post("/clinic-bot/unknown-command/files", dependencies=[Depends(require_clinical_access)])
+def upload_unknown_command_file(
+    request: Request, db: DB, file: Annotated[list[UploadFile], File(min_length=1, max_length=1)],
+) -> CommandReplyFile:
+    return bot_commands.upload_command_file(db, clinic_uuid(request), file[0], unknown_reply=True)
 
 
 @router.post("/clinic-bot/verify", response_model=ClinicBotRead, dependencies=[Depends(require_clinical_access)])

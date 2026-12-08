@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Unknown-command reply
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 The clinic has one optional reply for an unknown exact command. It is off by default. When it is on, that reply uses the same formatted text, buttons, and files as a command, and only an exact `/command` that is not an enabled command of this clinic receives it.
@@ -49,12 +49,12 @@ The clinic has one optional reply for an unknown exact command. It is off by def
 - `packages/api-contract/src/generated.ts`
 
 ## Implementation Steps
-- [ ] Add `0065_unknown_command_reply.py` with `down_revision = "0064_command_list_flags"`. Create the unknown-reply row and its file table, with `enabled` default false. If that revision id is taken, use the next free id and chain from the current head.
-- [ ] Add `GET/PUT /clinic-bot/unknown-command` on the clinic-bot router. Reuse the document, button, and file validators. A disabled save may keep an incomplete draft only when `enabled` is false; an enabled save must satisfy the non-empty rule.
-- [ ] In the command intake path, after an exact command misses every enabled command, queue the unknown reply when it is enabled. Do not queue it for non-exact text, extra words, file-only messages, or the wrong bot username.
-- [ ] Add `unknown-command-settings.tsx` under the command card in `settings.tsx`, visible to every role that can open settings and editable only for owner and admin.
-- [ ] Run `pnpm api:generate` at the repo root.
-- [ ] Walk through the off default, a disabled command, an exact unknown command, and the three messages that must stay unanswered.
+- [x] Add `0065_unknown_command_reply.py` with `down_revision = "0064_command_list_flags"`. Create the unknown-reply row and its file table, with `enabled` default false. If that revision id is taken, use the next free id and chain from the current head.
+- [x] Add `GET/PUT /clinic-bot/unknown-command` on the clinic-bot router. Reuse the document, button, and file validators. A disabled save may keep an incomplete draft only when `enabled` is false; an enabled save must satisfy the non-empty rule.
+- [x] In the command intake path, after an exact command misses every enabled command, queue the unknown reply when it is enabled. Do not queue it for non-exact text, extra words, file-only messages, or the wrong bot username.
+- [x] Add `unknown-command-settings.tsx` under the command card in `settings.tsx`, visible to every role that can open settings and editable only for owner and admin.
+- [x] Run `pnpm api:generate` at the repo root.
+- [x] Walk through the off default, a disabled command, an exact unknown command, and the three messages that must stay unanswered.
 
 ## Verification
 - With the switch off, send `/unknown` and confirm there is no outbound bot row.

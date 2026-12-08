@@ -9,6 +9,7 @@ import { OrganizationSettings } from "@/features/authentication/organization-set
 import { ReplyTemplatesSettings } from "@/features/inbox/components/reply-templates-settings";
 import { ClinicBotSettings } from "@/features/owner-cabinet/components/clinic-bot-settings";
 import { BotCommandsSettings } from "@/features/owner-cabinet/components/bot-commands-settings";
+import { UnknownCommandSettings } from "@/features/owner-cabinet/components/unknown-command-settings";
 import { VisitQuestionnaireEditor } from "@/features/owner-cabinet/components/visit-questionnaire-editor";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
@@ -74,6 +75,7 @@ export function SettingsModule() {
         <TabsContent value="bot" forceMount className={panelClassName}>
           <ClinicBotSettings />
           <BotCommandsSettings />
+          <UnknownCommandSettings />
         </TabsContent>
 
         {canManageTemplates && (

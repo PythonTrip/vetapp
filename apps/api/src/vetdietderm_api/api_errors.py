@@ -84,12 +84,16 @@ def install_error_handlers(app: FastAPI, allowed_origins: list[str]) -> None:
             if is_v1(request):
                 return error_response(422, message)
             return JSONResponse(status_code=422, content={"detail": message})
-        if path in {"/clinic-bot/commands", "/clinic-bot/commands/preview"}:
+        if path in {"/clinic-bot/commands", "/clinic-bot/commands/preview", "/clinic-bot/unknown-command"}:
             document_error = path.endswith("/preview") or any(
                 error["loc"][:1] == ("body",) and "reply_document" in error["loc"] for error in exc.errors()
             )
-            message = (UNRENDERABLE_REPLY if document_error else
-                       "Укажите список команд. Для каждой команды нужны имя, название в меню и документ ответа.")
+            if document_error:
+                message = UNRENDERABLE_REPLY
+            elif path == "/clinic-bot/unknown-command":
+                message = "Укажите корректные настройки ответа на неизвестную команду"
+            else:
+                message = "Укажите список команд. Для каждой команды нужны имя, название в меню и документ ответа."
             if is_v1(request):
                 return error_response(422, message)
             return JSONResponse(status_code=422, content={"detail": message}, headers={"Cache-Control": "no-store"})

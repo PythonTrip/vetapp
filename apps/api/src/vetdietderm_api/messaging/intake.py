@@ -35,10 +35,13 @@ from vetdietderm_api.owners.bot_commands import (
     EXACT_COMMAND,
     active_commands,
     command_reply_markup,
+    read_unknown_reply,
 )
 from vetdietderm_api.owners.command_replies import reply_parse_mode
-from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommandFile
-from vetdietderm_api.owners.schemas import BotCommand, CommandContactButton, CommandNavigationButton, CommandUrlButton
+from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommandFile, ClinicBotUnknownReplyFile
+from vetdietderm_api.owners.schemas import (
+    BotCommand, CommandContactButton, CommandNavigationButton, CommandUrlButton, UnknownCommandReply,
+)
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.telegram.worker import pending_business_updates
 
@@ -156,13 +159,14 @@ def _queue_command_reply(
     name, username = match.groups()
     if username and username.lower() != (bot.username or "").lower():
         return
-    for command in active_commands(session, update.clinic_id):
-        if command.enabled and command.name == name.lower():
-            _queue_command_parts(
-                session, update, inbound.conversation_uuid, inbound.telegram_chat_id,
-                inbound.uuid, str(inbound.uuid), command,
-            )
-            return
+    command = next((cmd for cmd in active_commands(session, update.clinic_id)
+                    if cmd.enabled and cmd.name == name.lower()), None)
+    reply = command if command is not None else read_unknown_reply(session, update.clinic_id)
+    if reply.enabled:
+        _queue_command_parts(
+            session, update, inbound.conversation_uuid, inbound.telegram_chat_id,
+            inbound.uuid, str(inbound.uuid), reply,
+        )
 
 
 def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
@@ -180,10 +184,9 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
             action="command", label=FALLBACK_START_LABEL, row=0, order=0, command_name="start",
         )
     else:
-        button_id = UUID(hex=match[1])
-        button = next(
-            (button for command in commands.values() for button in command.buttons if button.id == button_id), None,
-        )
+        button_id = UUID(hex=match[2])
+        sources = (read_unknown_reply(session, update.clinic_id),) if match[1] else commands.values()
+        button = next((button for reply in sources for button in reply.buttons if button.id == button_id), None)
     if isinstance(button, CommandUrlButton):
         return
     chat_id = query["message"]["chat"]["id"]
@@ -236,20 +239,22 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
 
 def _queue_command_parts(
     session: Session, update: TelegramUpdate, conversation_uuid: UUID, chat_id: int | None,
-    group: UUID, key: str, command: BotCommand,
+    group: UUID, key: str, reply: BotCommand | UnknownCommandReply,
 ) -> None:
-    markup = command_reply_markup(command.buttons)
-    has_text = bool(command.reply_text)
-    if command.files:
-        files = {file.uuid: file for file in session.scalars(select(ClinicBotCommandFile).where(
-            ClinicBotCommandFile.clinic_id == update.clinic_id,
-            ClinicBotCommandFile.uuid.in_(command.file_ids),
+    unknown_reply = isinstance(reply, UnknownCommandReply)
+    markup = command_reply_markup(reply.buttons, unknown_reply=unknown_reply)
+    has_text = bool(reply.reply_text)
+    if reply.files:
+        file_model = ClinicBotUnknownReplyFile if unknown_reply else ClinicBotCommandFile
+        files = {file.uuid: file for file in session.scalars(select(file_model).where(
+            file_model.clinic_id == update.clinic_id,
+            file_model.uuid.in_(reply.file_ids),
         ))}
-        for index, file_id in enumerate(command.file_ids):
+        for index, file_id in enumerate(reply.file_ids):
             file = files[file_id]
             part = _queue_bot_reply(
                 session, update, conversation_uuid, chat_id, key, None,
-                reply_markup=markup if not has_text and index == len(command.files) - 1 else None,
+                reply_markup=markup if not has_text and index == len(reply.files) - 1 else None,
                 group=group, index=index,
             )
             attachment = message_file_from_storage(file.storage_key, file_name=file.file_name)
@@ -257,8 +262,8 @@ def _queue_command_parts(
             session.info.setdefault("queued_command_file_keys", []).append(new_key)
     if has_text:
         _queue_bot_reply(
-            session, update, conversation_uuid, chat_id, key, command.reply_text,
-            reply_parse_mode(command.reply_document), markup, group=group, index=len(command.files),
+            session, update, conversation_uuid, chat_id, key, reply.reply_text,
+            reply_parse_mode(reply.reply_document), markup, group=group, index=len(reply.files),
         )
 
 

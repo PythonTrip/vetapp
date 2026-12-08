@@ -681,6 +681,139 @@ def plain_reply(text):
     return {"version": 1, "blocks": [{"text": text, "quote": False, "marks": []}]}
 
 
+def test_unknown_command_reply_settings_and_delivery(
+    postgres_database, postgres_application, staff_client, monkeypatch,
+):
+    app, _ = postgres_application(postgres_database)
+    config = Config(str(API_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(API_ROOT / "alembic"))
+    command.upgrade(config, "0064_command_list_flags")
+    command.upgrade(config, "head")
+
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    menu_calls = []
+    monkeypatch.setattr(telegram, "set_my_commands", lambda _, menu: menu_calls.append(menu) or True)
+    monkeypatch.setattr(intake, "load_telegram_file", lambda *_: None)
+    clinic = UUID(CLINIC_ID)
+    factory = get_session_factory()
+    with factory.begin() as db:
+        db.add(ClinicBot(
+            clinic_id=clinic, status="connected", bot_id=4321, username="ThisBot",
+            token=encrypt_secret("4321:synthetic-token", key),
+            webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+        ))
+
+    def receive(update_id, body, **fields):
+        queue_update(update_id, 100 + update_id, body, **fields)
+        assert intake.process_next_business_update() is not None
+        with factory() as db:
+            inbound = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.source_update_id == update_id,
+                ConversationMessage.direction == "inbound",
+            )).one()
+            assert (inbound.body, inbound.telegram_message_id) == (body, 100 + update_id)
+            return list(db.scalars(select(ConversationMessage).where(
+                ConversationMessage.reply_group == inbound.uuid,
+            ).order_by(ConversationMessage.reply_index)))
+
+    path = "/clinic-bot/unknown-command"
+    empty = {"enabled": True, "reply_document": plain_reply("")}
+    with staff_client(app, "editor@example.test") as member:
+        assert member.get(path).json()["enabled"] is False
+        assert member.put(path, json=empty).status_code == 403
+
+    with staff_client(app) as staff:
+        assert staff.get("/v1/staff" + path).json()["enabled"] is False
+        assert receive(1, "/unknown") == []
+        response = staff.put(path, json=empty)
+        assert (response.status_code, response.json()["detail"]) == (422, "Добавьте текст или файл")
+        assert staff.get(path).json()["enabled"] is False
+        assert staff.put(path, json={**empty, "enabled": False}).status_code == 200
+
+        commands_path = "/clinic-bot/commands"
+        commands = staff.get(commands_path).json()["commands"]
+        commands.append(dict(name="archive", menu_label="Архив", enabled=False, reply_document=plain_reply("Архив")))
+        response = staff.put(commands_path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        assert [[entry["command"] for entry in menu] for menu in menu_calls] == [["start", "help"]]
+        file_ids = []
+        for name in ("first.png", "second.png"):
+            response = staff.post(path + "/files", files={"file": (name, b"\x89PNG\r\n\x1a\n", "image/png")})
+            assert response.status_code == 200, response.text
+            file_ids.append(response.json()["id"])
+        response = staff.put(path, json={
+            "enabled": True,
+            "reply_document": {"version": 1, "blocks": [{"text": "Подсказка", "quote": True, "marks": []}]},
+            "buttons": [{"action": "command", "label": "Помощь", "command_name": "help", "row": 0, "order": 0}],
+            "file_ids": file_ids[::-1],
+        })
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        callback = "cmd:unknown:" + UUID(saved["buttons"][0]["id"]).hex
+        for update_id, body in ((2, "/unknown"), (3, "/archive"), (11, "/unknown@tHiSbOt")):
+            parts = receive(update_id, body)
+            assert [(part.attachment_file_name, part.body) for part in parts] == [
+                ("second.png", None), ("first.png", None), (None, "<blockquote>Подсказка</blockquote>"),
+            ]
+            assert [(p.reply_index, p.author_label, p.delivery_status) for p in parts] == [
+                (index, "Бот клиники", "queued") for index in range(3)
+            ]
+            assert parts[-1].reply_markup == {"inline_keyboard": [[{"text": "Помощь", "callback_data": callback}]]}
+            assert parts[-1].body_parse_mode == "HTML"
+        assert receive(4, "здравствуйте") == []
+        assert receive(5, "/unknown подробности") == []
+        assert receive(6, None, photo=[{"file_id": "synthetic"}]) == []
+        assert receive(7, "/unknown@AnotherBot") == []
+        assert [part.body for part in receive(8, "/help")] == [commands[1]["reply_text"]]
+
+        with factory.begin() as db:
+            db.add(TelegramUpdate(
+                clinic_id=clinic, integration_id=uuid4(), bot_id=4321, update_id=12,
+                update_kind="callback_query", transport_status="complete",
+                payload={"callback_query": {
+                    "id": "12", "data": callback, "from": {"id": 42},
+                    "message": {"message_id": 500, "chat": {"id": 42, "type": "private"}},
+                }},
+            ))
+        assert intake.process_next_business_update() is not None
+        with factory() as db:
+            assert db.scalar(select(ConversationMessage.body).where(
+                ConversationMessage.idempotency_key == "callback-reply:4321:12",
+            )) == commands[1]["reply_text"]
+
+        disabled = {**saved, "enabled": False}
+        assert staff.put(path, json=disabled).json() == disabled
+        assert receive(9, "/unknown") == []
+        assert staff.get(path).json() == disabled
+        assert staff.put(path, json=saved).json() == saved
+        with factory.begin() as db:
+            db.get(ClinicBot, clinic).status = "disconnected"
+        assert receive(10, "/unknown") == []
+        assert len(menu_calls) == 1
+
+    upstream = auth.upstream
+
+    def viewer(method, url, body=None, token=None):
+        response = upstream(method, url, body, token)
+        if url != "/me":
+            return response
+        payload = response.json()
+        payload["organization"]["org_role"] = "viewer"
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(auth, "upstream", viewer)
+    with staff_client(app, "editor@example.test") as staff:
+        assert staff.get(path).json() == saved
+        assert staff.put(path, json=disabled).status_code == 403
+
+
 def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monkeypatch):
     from vetdietderm_api.messaging.delivery import process_next_delivery
     from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists

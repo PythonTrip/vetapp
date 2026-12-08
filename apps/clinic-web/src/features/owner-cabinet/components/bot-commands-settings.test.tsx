@@ -4,9 +4,14 @@ import type { components } from "@vetdietderm/api-contract";
 import { expect, it, vi } from "vitest";
 import { BotCommandsSettings } from "./bot-commands-settings";
 import type { ReplyDocument } from "./command-reply-editor";
+import { UnknownCommandSettings } from "./unknown-command-settings";
 
 const mock = vi.hoisted(() => ({ request: vi.fn(), upload: vi.fn(), role: "owner" }));
-vi.mock("@/shared/api/client", () => ({ apiRequest: mock.request, apiUpload: mock.upload }));
+vi.mock("@/shared/api/client", async importOriginal => ({
+  ...await importOriginal<typeof import("@/shared/api/client")>(),
+  apiRequest: mock.request,
+  apiUpload: mock.upload,
+}));
 vi.mock("@/features/authentication/auth-provider", () => ({
   useAuth: () => ({ user: { organization: { org_id: "clinic", org_role: mock.role } } }),
 }));
@@ -30,6 +35,45 @@ function open(role: string, saved = commands, flowRunning = false) {
   });
   render(<QueryClientProvider client={new QueryClient()}><BotCommandsSettings /></QueryClientProvider>);
 }
+
+function openUnknownReply(role: string, replyText = "") {
+  mock.role = role;
+  mock.request.mockReset().mockImplementation(async path => path === "/clinic-bot/commands"
+    ? { commands }
+    : { enabled: Boolean(replyText), reply_document: plain(replyText), reply_text: replyText });
+  render(<QueryClientProvider client={new QueryClient()}><UnknownCommandSettings /></QueryClientProvider>);
+}
+
+it("возвращает переключатель в выключенное положение, если API отклоняет пустой ответ", async () => {
+  openUnknownReply("owner");
+  const toggle = await screen.findByRole("switch", { name: "Включить автоматический ответ" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  mock.request.mockRejectedValueOnce(new Error("Добавьте текст или файл"));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ответ" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Добавьте текст или файл");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Ответ бота" }), { target: { value: "Подсказка" } });
+  fireEvent.click(toggle);
+  mock.request.mockResolvedValueOnce({ enabled: true, reply_document: plain("Подсказка"), reply_text: "Подсказка" });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ответ" }));
+  expect(await screen.findByText("Ответ сохранён")).toBeTruthy();
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/unknown-command", {
+    method: "PUT",
+    body: { enabled: true, reply_document: plain("Подсказка"), buttons: undefined, file_ids: [] },
+  });
+});
+
+it.each(["member", "viewer"])("показывает ответ на неизвестную команду роли %s только для чтения", async role => {
+  openUnknownReply(role, "Подсказка");
+  const toggle = await screen.findByRole<HTMLButtonElement>("switch", { name: "Включить автоматический ответ" });
+  expect(toggle.disabled).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("group", { name: "Ответ бота" }).textContent).toBe("Подсказка");
+  expect(screen.queryByRole("button", { name: "Сохранить ответ" })).toBeNull();
+});
 
 it("сохраняет новый ответ /help и позволяет повторить публикацию меню", async () => {
   open("owner");

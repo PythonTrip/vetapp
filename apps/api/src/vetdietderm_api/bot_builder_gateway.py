@@ -33,7 +33,9 @@ class BuilderGateway(BaseHTTPMiddleware):
         if any(segment in (".", "..") for segment in path.split("/")) or any(c in path for c in r"\?#%"):
             return failure(404, "Route not found")
         command_path = local.rstrip("/")
-        command_upload = command_path == "/clinic-bot/commands/files" and request.method == "POST"
+        command_upload = request.method == "POST" and command_path in {
+            "/clinic-bot/commands/files", "/clinic-bot/unknown-command/files",
+        }
         max_body = _REQUEST_LIMIT
         if command_upload:
             max_body = CONVERSATION_MAX_BYTES + _REQUEST_LIMIT

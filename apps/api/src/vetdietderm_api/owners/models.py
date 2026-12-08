@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, text
+from sqlalchemy import BigInteger, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, String, Text, UniqueConstraint, Uuid, and_, text
 from sqlalchemy import false, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -169,6 +169,42 @@ class ClinicBotCommandFile(Base):
     clinic_id: Mapped[UUID] = mapped_column(Uuid, index=True)
     command_uuid: Mapped[UUID | None] = mapped_column(
         ForeignKey("clinic_bot_commands.uuid", ondelete="CASCADE"), index=True,
+    )
+    position: Mapped[int | None]
+    storage_key: Mapped[str] = mapped_column(Text, unique=True)
+    content_type: Mapped[str] = mapped_column(Text)
+    byte_size: Mapped[int]
+    attachment_kind: Mapped[str] = mapped_column(Text)
+    file_name: Mapped[str] = mapped_column(Text)
+
+
+class ClinicBotUnknownReply(Base):
+    __tablename__ = "clinic_bot_unknown_replies"
+
+    clinic_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(server_default=false())
+    reply_document: Mapped[dict] = mapped_column(JSONB)
+    reply_text: Mapped[str] = mapped_column(Text)
+    buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    files: Mapped[list["ClinicBotUnknownReplyFile"]] = relationship(
+        primaryjoin=lambda: and_(
+            ClinicBotUnknownReply.clinic_id == ClinicBotUnknownReplyFile.clinic_id,
+            ClinicBotUnknownReplyFile.position.is_not(None),
+        ),
+        order_by="ClinicBotUnknownReplyFile.position", viewonly=True,
+    )
+
+    @property
+    def file_ids(self) -> list[UUID]:
+        return [file.uuid for file in self.files]
+
+
+class ClinicBotUnknownReplyFile(Base):
+    __tablename__ = "clinic_bot_unknown_reply_files"
+
+    uuid: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID] = mapped_column(
+        ForeignKey("clinic_bot_unknown_replies.clinic_id", ondelete="CASCADE"), index=True,
     )
     position: Mapped[int | None]
     storage_key: Mapped[str] = mapped_column(Text, unique=True)

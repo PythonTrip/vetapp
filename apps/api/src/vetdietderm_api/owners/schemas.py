@@ -247,6 +247,18 @@ class BotCommand(BotCommandWrite):
     files: list[CommandReplyFile] = Field(default_factory=list)
 
 
+class UnknownCommandReplyWrite(BaseModel):
+    enabled: bool = False
+    reply_document: ReplyDocument
+    buttons: list[CommandButton] = Field(default_factory=list)
+    file_ids: list[UUID] = Field(default_factory=list)
+
+
+class UnknownCommandReply(UnknownCommandReplyWrite):
+    reply_text: str
+    files: list[CommandReplyFile] = Field(default_factory=list)
+
+
 class BotCommandsWrite(BaseModel):
     commands: list[BotCommandWrite]
     duplicate_command: str | None = None
