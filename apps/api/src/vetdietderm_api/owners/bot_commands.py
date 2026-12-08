@@ -270,10 +270,17 @@ def upload_command_file(
 
 
 def _delete_unreferenced_files(db: Session, keys: set[str]) -> None:
+    # Runs after the commit that removed the file rows. Intake reads file rows under the bot
+    # share lock, so every message that reuses one of these keys is already committed.
     if keys:
-        referenced_keys = set(db.scalars(select(ConversationMessage.attachment_storage_key).where(
-            ConversationMessage.attachment_storage_key.in_(keys),
-        )))
+        referenced_keys = set(db.scalars(
+            select(ConversationMessage.attachment_storage_key)
+            .where(ConversationMessage.attachment_storage_key.in_(keys))
+            .union(
+                select(ClinicBotCommandFile.storage_key).where(ClinicBotCommandFile.storage_key.in_(keys)),
+                select(ClinicBotUnknownReplyFile.storage_key).where(ClinicBotUnknownReplyFile.storage_key.in_(keys)),
+            )
+        ))
         for key in keys - referenced_keys:
             _delete_file(key)
 

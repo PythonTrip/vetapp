@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from threading import Event
@@ -1422,10 +1422,8 @@ def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_
             advance_read_cursor(db, clinic, user, inbound.conversation_uuid, inbound)
             contact_uuid = db.scalars(select(ClinicContact.uuid)).one()
             assert {row.reply_group for row in first} == {first[0].reply_group}
-            source_keys = set(db.scalars(select(ClinicBotCommandFile.storage_key).where(
-                ClinicBotCommandFile.uuid.in_([UUID(file_id) for file_id in start_ids]),
-            )))
-            assert source_keys.isdisjoint(row.attachment_storage_key for row in first)
+            source_keys = [db.get_one(ClinicBotCommandFile, UUID(file_id)).storage_key for file_id in start_ids]
+            assert [row.attachment_storage_key for row in first[:5]] == source_keys
 
         for _ in range(3):
             assert process_next_delivery(factory)
@@ -1437,7 +1435,7 @@ def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_
         assert response.status_code == 200, response.text
         assert response.json()["commands"][0]["files"] == []
         for storage_key in source_keys:
-            assert not (attachment_root() / storage_key).exists()
+            assert (attachment_root() / storage_key).exists()
         assert [(row.body, row.attachment_storage_key, row.reply_markup) for row in parts()] == [
             (row.body, row.attachment_storage_key, row.reply_markup) for row in first
         ]
@@ -1493,6 +1491,8 @@ def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_
         sent = [(row.uuid, row.body, row.attachment_storage_key, row.delivery_status) for row in parts()]
         assert staff.put(path, json={"commands": [cmd for cmd in saved if cmd["name"] != copy["name"]]}).status_code == 200
         assert [(row.uuid, row.body, row.attachment_storage_key, row.delivery_status) for row in parts()] == sent
+        for copied_file in copied_files:
+            assert not (attachment_root() / copied_file.storage_key).exists()
 
         # The callback opens the current file-only reply.
         commands[1] = dict(saved[-3], name="help", buttons=[link], enabled=True)
@@ -1530,6 +1530,130 @@ def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_
         queue_update(4, 102, "/help")
         assert intake.process_next_business_update() is not None
         assert len(parts()) == 8
+
+
+def test_command_reply_files_share_storage_and_replies_are_rate_limited(api_app, staff_client, monkeypatch):
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    monkeypatch.setenv("BOT_COMMAND_REPLY_LIMIT", "2")
+    monkeypatch.setenv("BOT_COMMAND_REPLY_WINDOW_SECONDS", "60")
+    get_settings.cache_clear()
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_: True)
+    factory = get_session_factory()
+    clinic = UUID(CLINIC_ID)
+    with factory.begin() as db:
+        bot = ClinicBot(
+            clinic_id=clinic, status="connected", bot_id=4321,
+            token=encrypt_secret("4321:synthetic-token", key),
+            webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+        )
+        db.add(bot)
+        db.flush()
+        integration = str(bot.integration_id)
+
+    def press(update_id, data):
+        payload = {"update_id": update_id, "callback_query": {
+            "id": str(update_id), "data": data, "from": {"id": 42},
+            "message": {"message_id": 500, "chat": {"type": "private", "id": 42}},
+        }}
+        assert receive_update(integration, "test-hook", json.dumps(payload).encode()) == str(update_id)
+        with factory.begin() as db:
+            db.execute(update(TelegramUpdate).where(TelegramUpdate.update_id == update_id)
+                       .values(transport_status="complete"))
+        assert intake.process_next_business_update() is not None
+
+    def reply_groups(chat_id=42):
+        with factory() as db:
+            return db.scalars(select(ConversationMessage.reply_group).where(
+                ConversationMessage.reply_group.is_not(None), ConversationMessage.telegram_chat_id == chat_id,
+            ).distinct()).all()
+
+    def stored_files():
+        return {path.name for path in attachment_root().iterdir()}
+
+    path = "/clinic-bot/commands"
+    png = b"\x89PNG\r\n\x1a\n"
+    with staff_client(api_app) as staff:
+        uploaded = [
+            staff.post(path + "/files", files={"file": (f"{name}.png", png + name.encode(), "image/png")}).json()
+            for name in ("start", "help", "draft")
+        ]
+        start_file, help_file, draft_file = uploaded
+        commands = staff.get(path).json()["commands"]
+        navigation = dict(label="Помощь", row=0, order=0, action="command", command_name="help")
+        commands[0].update(file_ids=[start_file["id"]], buttons=[navigation])
+        commands[1].update(file_ids=[help_file["id"]])
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        commands = response.json()["commands"]
+        with factory() as db:
+            start_key, help_key = (db.get_one(ClinicBotCommandFile, UUID(file["id"])).storage_key
+                                   for file in (start_file, help_file))
+        files_before = stored_files()
+
+        # Repeated commands reuse the command file and stop at the per-contact limit.
+        for update_id in range(1, 4):
+            queue_update(update_id, 100 + update_id, "/start")
+            assert intake.process_next_business_update() is not None
+        assert len(reply_groups()) == 2
+        assert stored_files() == files_before
+        with factory() as db:
+            file_parts = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.attachment_storage_key.is_not(None),
+            )).all()
+            assert [(row.attachment_storage_key, row.attachment_file_name, row.attachment_byte_size)
+                    for row in file_parts] == [(start_key, "start.png", len(png) + 5)] * 2
+
+        # Another contact of the clinic keeps its own allowance.
+        queue_update(4, 104, "/start", sender_id=43, chat_id=43)
+        assert intake.process_next_business_update() is not None
+        assert len(reply_groups(43)) == 1
+
+        # A navigation press counts against the same limit, but its system line is still recorded.
+        button_data = "cmd:" + UUID(commands[0]["buttons"][0]["id"]).hex
+        press(5, button_data)
+        assert len(reply_groups()) == 2
+        with factory() as db:
+            assert db.scalar(select(ConversationMessage.body).where(
+                ConversationMessage.idempotency_key == "callback-line:4321:5",
+            )) == "Кнопка «Помощь»: открыта команда /help"
+        with factory.begin() as db:
+            db.execute(update(ConversationMessage).values(
+                created_at=ConversationMessage.created_at - timedelta(seconds=61),
+            ))
+        press(6, button_data)
+        assert len(reply_groups()) == 3
+        with factory() as db:
+            assert db.scalar(select(ConversationMessage.attachment_storage_key).where(
+                ConversationMessage.idempotency_key == "callback-reply:4321:6",
+            )) == help_key
+
+        # A rolled-back reply must not remove the shared command file.
+        queue_update(7, 107, "/help")
+        stopping = Event()
+        stopping.set()
+        assert intake.process_next_business_update(stopping=stopping) is not None
+        assert len(reply_groups()) == 3
+        assert resolve_file(help_key).read_bytes() == png + b"help"
+
+        # Replacing command files keeps referenced keys and deletes only unreferenced ones.
+        commands[0]["file_ids"] = [draft_file["id"]]
+        assert staff.put(path, json={"commands": commands}).status_code == 200
+        with factory() as db:
+            draft_key = db.get_one(ClinicBotCommandFile, UUID(draft_file["id"])).storage_key
+            assert db.get(ClinicBotCommandFile, UUID(start_file["id"])) is None
+        assert resolve_file(start_key).read_bytes() == png + b"start"
+        commands[0]["file_ids"] = []
+        commands[1]["file_ids"] = []
+        assert staff.put(path, json={"commands": commands}).status_code == 200
+        assert not (attachment_root() / draft_key).exists()
+        assert resolve_file(help_key).read_bytes() == png + b"help"
+        assert resolve_file(start_key).read_bytes() == png + b"start"
 
 
 def test_command_reply_migration_preserves_plain_text(postgres_database, configure_postgres_app):

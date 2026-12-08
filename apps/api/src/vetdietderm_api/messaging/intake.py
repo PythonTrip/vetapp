@@ -1,13 +1,13 @@
 """Consume stored private Telegram updates into clinic conversations."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event
 from typing import Literal
 from uuid import UUID
 
 from loguru import logger
-from sqlalchemy import and_, or_, select, tuple_
+from sqlalchemy import and_, distinct, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -16,15 +16,11 @@ from vetdietderm_api.attachments import storage
 from vetdietderm_bot_builder.dialog import consume_callback, transition
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
-from vetdietderm_api.messaging.content import (
-    has_telegram_file,
-    load_telegram_file,
-    message_file_from_storage,
-    store_message_file,
-)
+from vetdietderm_api.messaging.content import has_telegram_file, load_telegram_file, store_message_file
 from vetdietderm_api.messaging.models import (
     EXTERNAL_MESSAGE_IDENTITY,
     EXTERNAL_MESSAGE_PREDICATE,
+    ClinicConversation,
     ConversationMessage,
 )
 from vetdietderm_api.messaging.repository import find_callback_conversation, open_contact
@@ -42,6 +38,7 @@ from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommandFile, Clini
 from vetdietderm_api.owners.schemas import (
     BotCommand, CommandContactButton, CommandNavigationButton, CommandUrlButton, UnknownCommandReply,
 )
+from vetdietderm_api.settings import get_settings
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.telegram.worker import pending_business_updates
 
@@ -237,10 +234,28 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
         )
 
 
+def _reply_limit_reached(session: Session, conversation_uuid: UUID) -> bool:
+    settings = get_settings()
+    # Typed commands and button presses both lock the conversation before counting.
+    session.execute(select(ClinicConversation.uuid).where(
+        ClinicConversation.uuid == conversation_uuid,
+    ).with_for_update())
+    since = utc_now() - timedelta(seconds=settings.BOT_COMMAND_REPLY_WINDOW_SECONDS)
+    replies = session.scalar(select(func.count(distinct(ConversationMessage.reply_group))).where(
+        ConversationMessage.conversation_uuid == conversation_uuid,
+        ConversationMessage.reply_group.is_not(None),
+        ConversationMessage.created_at >= since,
+    ))
+    return replies >= settings.BOT_COMMAND_REPLY_LIMIT
+
+
 def _queue_command_parts(
     session: Session, update: TelegramUpdate, conversation_uuid: UUID, chat_id: int | None,
     group: UUID, key: str, reply: BotCommand | UnknownCommandReply,
 ) -> None:
+    if _reply_limit_reached(session, conversation_uuid):
+        logger.info("Telegram command reply rate limited for update {}", update.uuid)
+        return
     unknown_reply = isinstance(reply, UnknownCommandReply)
     markup = command_reply_markup(reply.buttons, unknown_reply=unknown_reply)
     has_text = bool(reply.reply_text)
@@ -257,9 +272,12 @@ def _queue_command_parts(
                 reply_markup=markup if not has_text and index == len(reply.files) - 1 else None,
                 group=group, index=index,
             )
-            attachment = message_file_from_storage(file.storage_key, file_name=file.file_name)
-            new_key = store_message_file(part, attachment)
-            session.info.setdefault("queued_command_file_keys", []).append(new_key)
+            # Command saves delete a stored file only after no message references its key.
+            part.attachment_storage_key = file.storage_key
+            part.attachment_content_type = file.content_type
+            part.attachment_byte_size = file.byte_size
+            part.attachment_kind = file.attachment_kind
+            part.attachment_file_name = file.file_name
     if has_text:
         _queue_bot_reply(
             session, update, conversation_uuid, chat_id, key, reply.reply_text,
@@ -329,13 +347,9 @@ def process_next_business_update(
             finally:
                 previous_key, new_key = session.info.pop("message_attachment_change", (None, None))
                 obsolete_key = previous_key if committed else new_key
-                command_keys = session.info.pop("queued_command_file_keys", [])
-                obsolete_keys = [] if committed else command_keys
-                if obsolete_key is not None:
-                    obsolete_keys.append(obsolete_key)
-                for key in obsolete_keys if not commit_uncertain else ():
+                if obsolete_key is not None and not commit_uncertain:
                     try:
-                        storage.delete_file(key)
+                        storage.delete_file(obsolete_key)
                     except OSError as exc:
                         logger.warning("Telegram attachment cleanup failed for update {} ({})",
                                        update.uuid, type(exc).__name__)
