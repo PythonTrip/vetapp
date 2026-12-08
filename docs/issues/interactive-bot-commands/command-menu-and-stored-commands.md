@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: S
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Command menu and stored commands
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 The command ceiling is 100, and the previous command guarantees stay in force on the new reply path. Exact matching, the «Бот клиники» label, unread behavior, edited updates, and a disconnected bot do not change. Owner and admin remain the only people who can edit commands, the unknown-command reply, and the simulator draft.
@@ -52,13 +52,13 @@ The command ceiling is 100, and the previous command guarantees stay in force on
 - `apps/clinic-web/src/features/inbox/components/message-bubble.tsx`
 
 ## Implementation Steps
-- [ ] Read `validated_commands` and confirm the cap is 100 including builtins, hidden, and disabled commands. Remove a remaining extra-10 cap if one is still there.
-- [ ] Read `_queue_command_reply` and the callback reply path. Confirm exact `fullmatch`, case-insensitive names, this-bot username, no reply on `edited_message`, and no reply when `ClinicBot.status` is not `connected` or `bot_id` differs. Confirm a consumed update is not answered after reconnect.
-- [ ] Confirm automatic parts use `author_label` `Бот клиники` and that `_unread_conversations` still excludes those rows and still includes `Запрос клиента`.
-- [ ] Confirm `require_clinical_access` still calls `require_bot_admin` for every non-read `/clinic-bot/` path, including file upload and unknown-command save. Confirm the simulator draft controls stay disabled unless the role is owner or admin.
-- [ ] Confirm a failed `setMyCommands` does not roll back saved commands and the existing alert `Меню Telegram не обновлено` still renders.
-- [ ] Repair only the check that failed. Do not add a new menu publisher or a second unread rule.
-- [ ] Walk through the acceptance cases as owner, member, and viewer.
+- [x] Read `validated_commands` and confirm the cap is 100 including builtins, hidden, and disabled commands. Remove a remaining extra-10 cap if one is still there.
+- [x] Read `_queue_command_reply` and the callback reply path. Confirm exact `fullmatch`, case-insensitive names, this-bot username, no reply on `edited_message`, and no reply when `ClinicBot.status` is not `connected` or `bot_id` differs. Confirm a consumed update is not answered after reconnect.
+- [x] Confirm automatic parts use `author_label` `Бот клиники` and that `_unread_conversations` still excludes those rows and still includes `Запрос клиента`.
+- [x] Confirm `require_clinical_access` still calls `require_bot_admin` for every non-read `/clinic-bot/` path, including file upload and unknown-command save. Confirm the simulator draft controls stay disabled unless the role is owner or admin.
+- [x] Confirm a failed `setMyCommands` does not roll back saved commands and the existing alert `Меню Telegram не обновлено` still renders.
+- [x] Repair only the check that failed. Do not add a new menu publisher or a second unread rule.
+- [x] Walk through the acceptance cases as owner, member, and viewer.
 
 ## Verification
 - Save 100 commands and confirm the 101st is rejected in Russian. Type a migrated plain `/help` and confirm the characters match the pre-migration text.

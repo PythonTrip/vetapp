@@ -990,7 +990,9 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
         hours.update(name="hours", enabled=False, show_in_menu=True)
         full = [hours, dict(start, show_in_menu=False, menu_label=""), help_command]
         full.extend(dict(hours, name=f"extra_{i}") for i in range(97))
-        full.insert(0, dict(full.pop(), enabled=True))
+        full.insert(0, dict(full.pop(), enabled=True, buttons=[{
+            "action": "contact_clinic", "label": "Связаться", "row": 0, "order": 0,
+        }]))
         saved_full = staff.put(path, json={"commands": full})
         assert saved_full.status_code == 200, saved_full.text
         assert [cmd["name"] for cmd in saved_full.json()["commands"]] == [cmd["name"] for cmd in full]
@@ -1010,21 +1012,87 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
             assert (response.status_code, response.json()["detail"]) == (
                 422, "Команды /start и /help всегда включены и их нельзя удалить",
             )
+        # Rejected saves leave the full set stored: builtins, hidden, and disabled commands included.
+        assert len(staff.get(path).json()["commands"]) == 100
+        button_id = UUID(saved_full.json()["commands"][0]["buttons"][0]["id"]).hex
+        contact_line = "Кнопка «Связаться»: запрос передан клинике"
+        for update_id, message_id, body in (
+            (14, 112, "/EXTRA_96"),
+            (15, 113, "/extra_96@tHiSbOt"),
+            (16, 114, "/extra_96"),
+        ):
+            receive(update_id, message_id, body)
+        for update_id, message_id, body, fields in (
+            (17, 115, "/extra_96@OtherBot", {}),
+            (18, 116, "/extra_96 please", {}),
+            (19, 114, "/EXTRA_96", {"edited": True, "edit_date": SENT_AT + 1}),
+            (20, 117, "/hours", {}),
+        ):
+            receive(update_id, message_id, body, **fields)
+        with factory.begin() as db:
+            assert count(db, ClinicContact) == count(db, ClinicConversation) == 1
+            contact_uuid = db.scalars(select(ClinicContact.uuid)).one()
+            conversation_uuid = db.scalars(select(ClinicConversation.uuid)).one()
+            outbound = list(db.scalars(select(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ).order_by(ConversationMessage.uuid)))
+            assert [row.body for row in outbound[-3:]] == [unformatted, unformatted, unformatted]
+            assert {row.author_label for row in outbound[-3:]} == {"Бот клиники"}
+            inbound = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.direction == "inbound",
+            ).order_by(ConversationMessage.uuid.desc())).first()
+            advance_read_cursor(db, clinic, user, conversation_uuid, inbound)
+            assert not unread_message_exists(db, clinic, user, conversation_uuid)
+            db.add(TelegramUpdate(
+                clinic_id=clinic, integration_id=uuid4(), bot_id=4321, update_id=21,
+                update_kind="callback_query", transport_status="complete",
+                payload={"callback_query": {
+                    "id": "21", "data": f"cmd:{button_id}", "from": {"id": 42},
+                    "message": {"message_id": 500, "chat": {"id": 42, "type": "private"}},
+                }},
+            ))
+        assert intake.process_next_business_update() is not None
+        assert intake.process_next_business_update() is None
+        with factory() as db:
+            assert unread_message_exists(db, clinic, user, conversation_uuid)
+            assert db.scalar(select(ConversationMessage.body).where(
+                ConversationMessage.idempotency_key == "callback-line:4321:21",
+            )) == contact_line
+            quiet = db.scalar(select(func.count()).select_from(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ))
+        assert staff.post("/clinic-bot/disconnect").status_code == 200
+        receive(22, 118, "/EXTRA_96")
+        assert staff.put("/clinic-bot", json={"token": token}).status_code == 200
+        with factory() as db:
+            assert db.scalar(select(func.count()).select_from(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            )) == quiet
         hidden = [dict(cmd, show_in_menu=False, menu_label="") for cmd in full[1:4]]
         assert staff.put(path, json={"commands": hidden}).json()["command_menu_status"] == "synced"
         assert menu_calls[-1] == []
+        with factory() as db:
+            before_hidden_reply = db.scalar(select(func.count()).select_from(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ))
         receive(12, 110, "/start")
         receive(13, 111, "/hours")
         with factory() as db:
             replies = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")
                                  .order_by(ConversationMessage.uuid)).all()
-            assert len(replies) == 5 and replies[-1].body == html
+            assert len(replies) == before_hidden_reply + 1 and replies[-1].body == html
 
     def assert_read_only():
         with staff_client(api_app, "editor@example.test") as staff:
             for prefix in ("", "/v1/staff"):
                 assert staff.put(prefix + path, json={"commands": commands}).status_code == 403
                 assert staff.post(prefix + preview_path, json=formatted).status_code == 403
+                assert staff.put(prefix + "/clinic-bot/unknown-command", json={
+                    "enabled": False, "reply_document": plain_reply(""),
+                }).status_code == 403
+                assert staff.post(prefix + "/clinic-bot/commands/files", files={
+                    "file": ("a.png", b"\x89PNG\r\n\x1a\n", "image/png"),
+                }).status_code == 403
 
     assert_read_only()
     upstream = auth.upstream
@@ -1039,6 +1107,12 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
 
     monkeypatch.setattr(auth, "upstream", viewer)
     assert_read_only()
+    with staff_client(api_app, "editor@example.test") as staff:
+        response = staff.get(f"/contacts/{contact_uuid}/messages/page")
+        assert response.status_code == 200, response.text
+        messages = response.json()["messages"]
+        assert any(row["body"] == unformatted and row["author_label"] == "Бот клиники" for row in messages)
+        assert any(row["body"] == contact_line and row["author_label"] == "Запрос клиента" for row in messages)
 
 
 def test_command_keyboards_and_callbacks(api_app, staff_client, monkeypatch):
