@@ -1855,12 +1855,17 @@
             },
             "title": "Commands",
             "type": "array"
+          },
+          "flow_running": {
+            "title": "Flow Running",
+            "type": "boolean"
           }
         },
         "required": [
           "commands",
           "command_menu_status",
-          "command_menu_error"
+          "command_menu_error",
+          "flow_running"
         ],
         "title": "BotCommandsRead",
         "type": "object"

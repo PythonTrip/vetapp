@@ -55,7 +55,8 @@ def read_commands(db: Session, clinic: UUID) -> BotCommandsRead:
     bot = db.get(ClinicBot, clinic)
     return BotCommandsRead(commands=active_commands(db, clinic),
                            command_menu_status=bot.command_menu_status if bot else "unsent",
-                           command_menu_error=bot.command_menu_error if bot else None)
+                           command_menu_error=bot.command_menu_error if bot else None,
+                           flow_running=bool(bot and bot.flow_running))
 
 
 def _callback_data(button_id: UUID) -> str:

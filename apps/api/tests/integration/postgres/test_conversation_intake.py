@@ -35,6 +35,7 @@ from vetdietderm_api.settings import get_settings
 from vetdietderm_api.telegram.intake import receive_update
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.visits.models import VisitRequest
+from vetdietderm_bot_builder.models import BotDialog
 
 pytestmark = pytest.mark.integration
 API_ROOT = Path(__file__).resolve().parents[3]
@@ -1354,6 +1355,168 @@ def test_command_reply_migration_preserves_plain_text(postgres_database, configu
     command.downgrade(config, previous)
     with engine.connect() as db:
         assert db.scalar(text("SELECT reply_text FROM clinic_bot_commands")) == original
+
+
+def test_running_scenario_claims_only_its_entries_and_buttons(api_app, staff_client, monkeypatch):
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_args: True)
+    clinic = UUID(CLINIC_ID)
+    factory = get_session_factory()
+    flow = {
+        "entries": {"hours": "open"},
+        "states": {
+            "open": {
+                "text": "Открыто",
+                "transitions": {},
+                "keyboard": [[{"text": "Дальше", "target": "closed"}]],
+            },
+            "closed": {"text": "Закрыто", "transitions": {}, "keyboard": []},
+        },
+    }
+
+    def queue_callback(update_id, data):
+        update = TelegramUpdate(
+            clinic_id=clinic, integration_id=uuid4(), bot_id=4321, update_id=update_id,
+            update_kind="callback_query", transport_status="complete",
+            payload={"callback_query": {
+                "id": str(update_id), "data": data, "from": {"id": 42},
+                "message": {"message_id": 500, "chat": {"id": 42, "type": "private"}},
+            }},
+        )
+        with factory.begin() as db:
+            db.add(update)
+
+    def consume():
+        assert intake.process_next_business_update() is not None
+        assert intake.process_next_business_update() is None
+
+    def stored():
+        with factory() as db:
+            rows = list(db.scalars(select(ConversationMessage).order_by(ConversationMessage.uuid)))
+            dialog = db.scalars(select(BotDialog)).one_or_none()
+        return rows, dialog
+
+    with staff_client(api_app) as staff:
+        assert staff.get("/clinic-bot/commands").json()["flow_running"] is False
+        with factory.begin() as db:
+            db.add(ClinicBot(
+                clinic_id=clinic, status="connected", bot_id=4321, username="ClinicBot",
+                token=encrypt_secret("4321:synthetic-token", key),
+                webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+                flow=flow, flow_revision=4, flow_running=True,
+            ))
+        loaded = staff.get("/clinic-bot/flow")
+        assert loaded.status_code == 200, loaded.text
+        assert loaded.headers["etag"] == '"4"'
+        assert loaded.json() == {"revision": 4, "running": True, "definition": flow}
+        same = staff.put("/clinic-bot/runtime", json={"running": True})
+        assert same.status_code == 200, same.text
+        assert same.json() == loaded.json()
+        blocked = staff.put("/clinic-bot/flow", headers={"If-Match": '"4"'}, json=flow)
+        assert blocked.status_code == 409
+        assert staff.get("/clinic-bot/flow").json() == loaded.json()
+
+        commands = staff.get("/clinic-bot/commands").json()
+        assert commands["flow_running"] is True
+        start, help_command = commands["commands"]
+        start["buttons"] = [{
+            "label": "Цены", "row": 0, "order": 0, "action": "command", "command_name": "prices",
+        }]
+        drafts = [
+            start,
+            help_command,
+            {"name": "hours", "menu_label": "Часы работы", "enabled": True, "show_in_menu": True,
+             "reply_document": plain_reply("Командный ответ часов")},
+            {"name": "prices", "menu_label": "", "enabled": True, "show_in_menu": False,
+             "reply_document": plain_reply("Цены клиники")},
+            {"name": "archive", "menu_label": "Архив", "enabled": False, "show_in_menu": True,
+             "reply_document": plain_reply("Архив")},
+        ]
+        saved = staff.put("/clinic-bot/commands", json={"commands": drafts})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["flow_running"] is True
+        kept = saved.json()["commands"]
+        refused = staff.put("/clinic-bot/commands", json={"commands": [cmd for cmd in kept if cmd["name"] != "hours"]})
+        assert (refused.status_code, refused.json()["detail"]) == (409, "Remove the command from the bot flow first")
+        assert any(cmd["name"] == "hours" for cmd in staff.get("/clinic-bot/commands").json()["commands"])
+        price_button = next(button for button in kept[0]["buttons"] if button["label"] == "Цены")
+
+        queue_update(1, 100, "/hours")
+        consume()
+        rows, dialog = stored()
+        scenario = [row for row in rows if row.direction == "outbound"]
+        assert len(scenario) == 1
+        assert (scenario[0].body, scenario[0].delivery_status, scenario[0].idempotency_key.startswith("flow:4321:")) == (
+            "Открыто", "queued", True,
+        )
+        assert scenario[0].body != "Командный ответ часов"
+        callback = scenario[0].reply_markup["inline_keyboard"][0][0]["callback_data"]
+        assert callback == f"{dialog.cursor}:0:0"
+        assert dialog.state == "open"
+        open_cursor = dialog.cursor
+
+        queue_update(2, 101, "/prices")
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert [row.body for row in outbound] == ["Открыто", "Цены клиники"]
+        assert outbound[1].idempotency_key.startswith("flow:") is False
+        assert outbound[1].delivery_status == "queued"
+        assert (dialog.state, dialog.cursor) == ("open", open_cursor)
+
+        queue_update(3, 102, "/archive")
+        consume()
+        rows, dialog = stored()
+        assert [row.body for row in rows if row.direction == "outbound"] == ["Открыто", "Цены клиники"]
+        assert (dialog.state, dialog.cursor) == ("open", open_cursor)
+
+        queue_callback(4, callback)
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert [row.body for row in outbound] == ["Открыто", "Цены клиники", "Закрыто"]
+        assert outbound[-1].idempotency_key.startswith("flow:4321:")
+        assert outbound[-1].delivery_status == "queued"
+        assert not any(row.idempotency_key and row.idempotency_key.startswith("callback-") for row in rows)
+        assert dialog.state == "closed"
+        closed_cursor = dialog.cursor
+        assert closed_cursor != open_cursor
+
+        queue_callback(5, "cmd:" + UUID(price_button["id"]).hex)
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert [row.body for row in outbound] == [
+            "Открыто", "Цены клиники", "Закрыто",
+            "Кнопка «Цены»: открыта команда /prices", "Цены клиники",
+        ]
+        assert [row.idempotency_key for row in outbound[-2:]] == [
+            "callback-line:4321:5", "callback-reply:4321:5",
+        ]
+        assert sum(row.idempotency_key.startswith("flow:") for row in outbound) == 2
+        assert (dialog.state, dialog.cursor) == ("closed", closed_cursor)
+
+        stopped = staff.put("/clinic-bot/runtime", json={"running": False})
+        assert stopped.status_code == 200, stopped.text
+        assert stopped.json()["running"] is False
+        assert stopped.json()["revision"] == 5
+        assert stopped.json()["definition"] == flow
+        assert staff.get("/clinic-bot/commands").json()["flow_running"] is False
+        queue_update(6, 103, "/hours")
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert outbound[-1].body == "Командный ответ часов"
+        assert outbound[-1].idempotency_key.startswith("flow:") is False
+        assert sum(row.body == "Открыто" for row in outbound) == 1
+        assert (dialog.state, dialog.cursor) == ("closed", closed_cursor)
 
 
 def test_staff_composition_requires_text_or_a_supported_file():

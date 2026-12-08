@@ -3281,6 +3281,8 @@ export interface components {
             command_menu_status: "unsent" | "synced" | "failed";
             /** Commands */
             commands: components["schemas"]["BotCommand"][];
+            /** Flow Running */
+            flow_running: boolean;
         };
         /** BotCommandsWrite */
         BotCommandsWrite: {

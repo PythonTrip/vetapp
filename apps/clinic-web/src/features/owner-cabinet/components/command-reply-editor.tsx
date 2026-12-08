@@ -65,7 +65,7 @@ function applyMark(block: Paragraph, range: Range, mark?: Mark, onlyType?: Mark[
   return { ...block, marks: marks.sort((left, right) => left.start - right.start) };
 }
 
-function ReplyPreview({ reply_text, parse_mode }: Preview) {
+export function ReplyPreview({ reply_text, parse_mode }: Preview) {
   const style = "whitespace-pre-wrap break-words [&_a]:text-primary [&_a]:underline [&_blockquote]:border-s-2 [&_blockquote]:ps-3";
   // HTML comes from the server's Telegram renderer, which escapes all user content.
   return parse_mode === "HTML"

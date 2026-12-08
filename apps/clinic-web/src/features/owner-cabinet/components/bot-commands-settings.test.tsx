@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { components } from "@vetdietderm/api-contract";
 import { expect, it, vi } from "vitest";
 import { BotCommandsSettings } from "./bot-commands-settings";
@@ -21,9 +21,13 @@ const drafts = (saved: Command[]) => saved.map(({ name, menu_label, reply_docume
   name, menu_label, reply_document, enabled, show_in_menu, buttons, file_ids: (files ?? []).map(file => file.id),
 }));
 
-function open(role: string, saved = commands) {
+const scenarioNotice = "Часть команд может сначала отвечать по запущенному сценарию.";
+
+function open(role: string, saved = commands, flowRunning = false) {
   mock.role = role;
-  mock.request.mockReset().mockResolvedValue({ commands: saved, command_menu_status: "unsent" });
+  mock.request.mockReset().mockResolvedValue({
+    commands: saved, command_menu_status: "unsent", flow_running: flowRunning,
+  });
   render(<QueryClientProvider client={new QueryClient()}><BotCommandsSettings /></QueryClientProvider>);
 }
 
@@ -97,6 +101,13 @@ it.each(["member", "viewer"])("показывает команды роли %s �
   expect(help.queryByRole("button", { name: "Предпросмотр" })).toBeNull();
   expect(help.queryByLabelText(/Добавить файл/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Сохранить команды" })).toBeNull();
+  const panel = within(screen.getByRole("region", { name: "Проверка команд" }));
+  expect(panel.getByRole("heading", { name: "Проверка команд" })).toBeTruthy();
+  expect(panel.getByText("Здравствуйте")).toBeTruthy();
+  expect(panel.queryByRole("textbox")).toBeNull();
+  expect((help.getByLabelText("Название в меню") as HTMLInputElement).readOnly).toBe(true);
+  expect((help.getByRole("checkbox", { name: "Показывать в меню Telegram" }) as HTMLInputElement).disabled).toBe(true);
+  expect(mock.request.mock.calls.map(([url]) => url)).toEqual(["/clinic-bot/commands"]);
 });
 
 it("загружает файл и сохраняет порядок оставшихся вложений", async () => {
@@ -190,6 +201,20 @@ it("фильтрует отображение, но перемещает и со
   });
 });
 
+it("показывает предупреждение о сценарии без запуска и остановки", async () => {
+  open("owner");
+  await screen.findByRole("group", { name: "/start" });
+  expect(screen.queryByText(scenarioNotice)).toBeNull();
+  cleanup();
+  open("owner", commands, true);
+  const notice = await screen.findByText(scenarioNotice);
+  expect(notice.textContent).toBe(scenarioNotice);
+  expect(notice.querySelector("button, a")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Запустить" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Остановить" })).toBeNull();
+  expect(mock.request.mock.calls.map(([url]) => url)).toEqual(["/clinic-bot/commands"]);
+});
+
 it("блокирует удаление цели и показывает сохранённую выключенную копию", async () => {
   const hours = { ...commands[1], name: "hours", menu_label: "Часы работы" };
   const start: Command = {
@@ -209,4 +234,159 @@ it("блокирует удаление цели и показывает сох�
   expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/commands", {
     method: "PUT", body: { commands: drafts(saved), duplicate_command: "hours" },
   });
+});
+
+function simulator() {
+  return within(screen.getByRole("region", { name: "Проверка команд" }));
+}
+
+const forbiddenRequest = /telegram|\/inbox|\/contacts\/|\/messages|\/read/i;
+
+it("показывает несохранённый ответ и не пишет в переписку", async () => {
+  const start: Command = {
+    ...commands[0],
+    buttons: [
+      { label: "Помощь", row: 0, order: 0, action: "command", command_name: "help" },
+      { label: "Сайт", row: 0, order: 1, action: "url", url: "https://clinic.example/help" },
+      { label: "В клинику", row: 1, order: 0, action: "contact_clinic" },
+      { label: "Архив", row: 1, order: 1, action: "command", command_name: "gone" },
+    ],
+  };
+  const help: Command = {
+    ...commands[1],
+    buttons: [{ label: "К началу", row: 0, order: 0, action: "command", command_name: "start" }],
+  };
+  open("owner", [start, help]);
+  await screen.findByRole("group", { name: "/start" });
+  const helpEditor = within(screen.getByRole("group", { name: "/help" }));
+  fireEvent.change(helpEditor.getByLabelText("Ответ бота"), { target: { value: "Черновик помощи" } });
+  fireEvent.click(simulator().getByRole("button", { name: "Помощь" }));
+  expect(simulator().getByText("/help")).toBeTruthy();
+  expect(simulator().getByText("Черновик помощи")).toBeTruthy();
+  expect(helpEditor.getByDisplayValue("Черновик помощи")).toBeTruthy();
+  fireEvent.click(simulator().getByRole("button", { name: "К началу" }));
+  expect(simulator().getByText("/start")).toBeTruthy();
+  expect(simulator().getByText("Здравствуйте")).toBeTruthy();
+  fireEvent.click(simulator().getByRole("button", { name: "Помощь" }));
+  expect(simulator().getByText("Черновик помощи")).toBeTruthy();
+  fireEvent.click(simulator().getByRole("button", { name: "К началу" }));
+
+  fireEvent.click(simulator().getByRole("button", { name: "В клинику" }));
+  expect(simulator().getByRole("status").textContent).toBe("Запрос передан клинике. Сотрудник ответит в этом чате.");
+  expect(simulator().getByText("/start")).toBeTruthy();
+  expect(simulator().getByText("Здравствуйте")).toBeTruthy();
+
+  fireEvent.click(simulator().getByRole("button", { name: "Сайт" }));
+  expect(simulator().getByRole("status").textContent).toBe("https://clinic.example/help");
+  expect(simulator().getByText("Здравствуйте")).toBeTruthy();
+  expect(simulator().queryByText("Запрос передан клинике. Сотрудник ответит в этом чате.")).toBeNull();
+
+  fireEvent.click(simulator().getByRole("button", { name: "Архив" }));
+  expect(simulator().getByText("Этот раздел больше недоступен.")).toBeTruthy();
+  expect(simulator().queryByText("Здравствуйте")).toBeNull();
+  fireEvent.click(simulator().getByRole("button", { name: "/start" }));
+  expect(simulator().getByText("Здравствуйте")).toBeTruthy();
+  expect(simulator().queryByText("Этот раздел больше недоступен.")).toBeNull();
+
+  const urls = mock.request.mock.calls.map(([url]) => String(url));
+  expect(urls).toEqual(["/clinic-bot/commands"]);
+  expect(urls.some(url => forbiddenRequest.test(url))).toBe(false);
+});
+
+it("показывает формат черновика, ряды кнопок и имена файлов", async () => {
+  const savedHtml = '<blockquote><b>Жирный</b> <i>курсив</i> <u>черта</u> <a href="https://example.test/">ссылка</a></blockquote>';
+  const document: ReplyDocument = { version: 1, blocks: [{
+    text: "Жирный курсив черта ссылка", quote: true, marks: [
+      { type: "bold", start: 0, end: 6 },
+      { type: "italic", start: 7, end: 13 },
+      { type: "underline", start: 14, end: 19 },
+      { type: "link", start: 20, end: 26, href: "https://example.test/" },
+    ],
+  }] };
+  const attachment = (id: string, fileName: string) => ({
+    id, file_name: fileName, content_type: "image/png", byte_size: 8, attachment_kind: "image" as const,
+  });
+  const start: Command = {
+    ...commands[0], reply_text: savedHtml, reply_document: document,
+    files: [attachment("second", "second.png"), attachment("first", "first.png")],
+    buttons: [
+      { label: "Нижний", row: 1, order: 0, action: "contact_clinic" },
+      { label: "Сайт", row: 0, order: 1, action: "url", url: "https://clinic.example/help" },
+      { label: "Помощь", row: 0, order: 0, action: "command", command_name: "help" },
+    ],
+  };
+  open("admin", [start, commands[1]]);
+  const region = await screen.findByRole("region", { name: "Проверка команд" });
+  const panel = within(region);
+  expect(region.querySelector("blockquote b")?.textContent).toBe("Жирный");
+  expect(region.querySelector("i")?.textContent).toBe("курсив");
+  expect(region.querySelector("u")?.textContent).toBe("черта");
+  expect(panel.getByRole("link", { name: "ссылка" }).getAttribute("href")).toBe("https://example.test/");
+  expect(panel.getAllByRole("listitem").map(item => item.textContent)).toEqual(["second.png", "first.png"]);
+  expect(panel.getAllByRole("button").map(button => button.textContent)).toEqual(["Помощь", "Сайт", "Нижний"]);
+  expect(mock.request.mock.calls.map(([url]) => url)).toEqual(["/clinic-bot/commands"]);
+
+  mock.request.mockImplementation((url: string, init?: { method?: string; body?: ReplyDocument }) => {
+    if (url === "/clinic-bot/commands/preview") {
+      const text = init?.body?.blocks.map(block => block.text).join("\n") ?? "";
+      return Promise.resolve({
+        reply_text: `<blockquote><b>${text}</b> <i>курсив</i> <u>черта</u> <a href="https://draft.example/new">ссылка</a></blockquote>`,
+        parse_mode: "HTML",
+      });
+    }
+    return Promise.resolve({ commands: [start, commands[1]], command_menu_status: "unsent", flow_running: false });
+  });
+  const field = within(screen.getByRole("group", { name: "/start" })).getByLabelText("Ответ бота");
+  fireEvent.change(field, { target: { value: "Черновик старта" } });
+  const link = await panel.findByRole("link", { name: "ссылка" });
+  expect(link.getAttribute("href")).toBe("https://draft.example/new");
+  expect(region.querySelector("blockquote b")?.textContent).toBe("Черновик старта");
+  expect(region.querySelector("i")?.textContent).toBe("курсив");
+  expect(region.querySelector("u")?.textContent).toBe("черта");
+  expect((field as HTMLTextAreaElement).value).toBe("Черновик старта");
+  const previewCall = [...mock.request.mock.calls].reverse().find(([url]) => url === "/clinic-bot/commands/preview");
+  expect(previewCall?.[1]).toMatchObject({ method: "POST" });
+  expect(JSON.stringify(previewCall?.[1]?.body)).toContain("Черновик старта");
+  expect(mock.request.mock.calls.map(([url]) => String(url)).some(url => forbiddenRequest.test(url))).toBe(false);
+});
+
+it("открывает скрытую, выключенную и ещё не сохранённую команду", async () => {
+  const hours: Command = {
+    ...commands[1], name: "hours", menu_label: "Часы работы", reply_text: "Мы закрыты",
+    reply_document: plain("Мы закрыты"), enabled: false, show_in_menu: false,
+    buttons: [{ label: "Назад", row: 0, order: 0, action: "command", command_name: "start" }],
+  };
+  const start: Command = {
+    ...commands[0],
+    buttons: [{ label: "Часы", row: 0, order: 0, action: "command", command_name: "hours" }],
+  };
+  open("owner", [start, hours, commands[1]]);
+  const row = within(await screen.findByRole("group", { name: "/hours" }));
+  expect((row.getByRole("checkbox", { name: "Команда включена" }) as HTMLInputElement).checked).toBe(false);
+  expect((row.getByRole("checkbox", { name: "Показывать в меню Telegram" }) as HTMLInputElement).checked).toBe(false);
+  fireEvent.change(screen.getByLabelText("Фильтр команд"), { target: { value: "menu" } });
+  expect(screen.queryByRole("group", { name: "/hours" })).toBeNull();
+  fireEvent.click(simulator().getByRole("button", { name: "Часы" }));
+  expect(simulator().getByText("Мы закрыты")).toBeTruthy();
+  fireEvent.click(simulator().getByRole("button", { name: "Назад" }));
+  expect(simulator().getByText("Здравствуйте")).toBeTruthy();
+  fireEvent.click(simulator().getByRole("button", { name: "Часы" }));
+  expect(simulator().getByText("Мы закрыты")).toBeTruthy();
+  fireEvent.click(simulator().getByRole("button", { name: "Назад" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Добавить команду" }));
+  const created = within(screen.getByRole("group", { name: "Новая команда" }));
+  fireEvent.change(created.getByLabelText("Имя команды"), { target: { value: "prices" } });
+  fireEvent.change(created.getByLabelText("Название в меню"), { target: { value: "Цены" } });
+  fireEvent.change(created.getByLabelText("Ответ бота"), { target: { value: "Черновик цен" } });
+  const startGroup = within(screen.getByRole("group", { name: "/start" }));
+  fireEvent.click(startGroup.getByRole("button", { name: "Добавить кнопку" }));
+  const added = within(startGroup.getByRole("group", { name: "Кнопка 2" }));
+  fireEvent.change(added.getByLabelText("Текст кнопки"), { target: { value: "Цены" } });
+  fireEvent.change(added.getByLabelText("Команда"), { target: { value: "prices" } });
+  fireEvent.click(simulator().getByRole("button", { name: "Цены" }));
+  expect(simulator().getByText("/prices")).toBeTruthy();
+  expect(simulator().getByText("Черновик цен")).toBeTruthy();
+  expect(screen.queryByText("Команды сохранены")).toBeNull();
+  expect(mock.request.mock.calls.map(([url]) => url)).toEqual(["/clinic-bot/commands"]);
 });

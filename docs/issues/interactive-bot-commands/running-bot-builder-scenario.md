@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Running Bot Builder scenario
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 `GET/PUT /clinic-bot/flow` and `PUT /clinic-bot/runtime` stay in place. While a scenario is running, it still handles the command entries and callback values it already recognizes. Every other exact command, and every command-button callback, uses the command path. The command settings screen only explains that some commands may be answered by the scenario first.
@@ -59,3 +59,9 @@ Status: Not Started
 - Press a scenario button and a command button. Confirm each press follows only its own path.
 - Load the command screen while `flow_running` is true and confirm the Russian notice. Load it while false and confirm the notice is gone.
 - Run `pnpm api:check` at the repo root.
+
+## Attempt evidence
+- Attempt 0, quality profile `standard`, fixes 0/2, reformat not used. Named profile `mega-implementer` returned `DONE_WITH_CONCERNS`.
+- Developer verification `limited` at HEAD `457888ba92473cc617ba4198afb7279284ab20d8`, worktree dirty. Flow routes, `/hours`, a non-entry command, both callback paths, the Russian notice, and `pnpm api:check` passed. Signed-in browser walkthrough of «Настройки» was skipped; Vitest loaded the command card.
+- Review attempt 0 PASS. Spec PASS, Standards PASS, findings none. Fixes 0/2. Reformat not used. Reviewer model was a faster session tier; named profile `mega-reviewer`.
+- Signed-in browser walkthrough remains an explicit skip. Next action: none for this issue. Cycle stays In Progress.

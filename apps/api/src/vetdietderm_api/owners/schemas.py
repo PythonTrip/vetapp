@@ -256,6 +256,7 @@ class BotCommandsRead(BaseModel):
     commands: list[BotCommand]
     command_menu_status: Literal["unsent", "synced", "failed"]
     command_menu_error: str | None
+    flow_running: bool
 
 
 class ClinicBotStatus(StrEnum):

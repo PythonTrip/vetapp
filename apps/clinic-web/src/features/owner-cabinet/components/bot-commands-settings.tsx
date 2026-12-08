@@ -12,6 +12,7 @@ import { Input } from "@/shared/ui/input";
 import { CommandFileList, type CommandFile } from "./command-file-list";
 import { CommandKeyboardEditor } from "./command-keyboard-editor";
 import { CommandReplyEditor, newReplyDocument } from "./command-reply-editor";
+import { CommandSimulator } from "./command-simulator";
 
 type Command = components["schemas"]["BotCommand"];
 type CommandSet = components["schemas"]["BotCommandsRead"];
@@ -143,6 +144,8 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
         {query.isPending && <p role="status">Загрузка команд…</p>}
         {query.isError && <div role="alert">{apiErrorMessage(query.error)} <Button variant="outline" onClick={() => void query.refetch()}>Повторить загрузку</Button></div>}
         {query.data && <form onSubmit={event => { event.preventDefault(); void save(); }} className="space-y-4">
+          {query.data.flow_running && <p>Часть команд может сначала отвечать по запущенному сценарию.</p>}
+          <CommandSimulator commands={commands} savedCommands={query.data.commands} />
           <div className="flex flex-wrap gap-3">
             <label className="min-w-0 flex-1">Поиск команд
               <Input type="search" value={search} onChange={event => setSearch(event.target.value)} />
