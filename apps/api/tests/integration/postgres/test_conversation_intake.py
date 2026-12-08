@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
-from tests.postgres_auth_stub import CLINIC_ID
+from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
 from vetdietderm_api import auth, main
 from vetdietderm_api.attachments.models import Attachment, GalleryMessageSource
 from vetdietderm_api.attachments.storage import MAX_ATTACHMENT_BYTES, attachment_root, resolve_file
@@ -909,6 +909,7 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
 
 def test_command_keyboards_and_callbacks(api_app, staff_client, monkeypatch):
     from vetdietderm_api.messaging.delivery import process_next_delivery
+    from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists
 
     async def idle_worker():
         await asyncio.Event().wait()
@@ -1008,17 +1009,24 @@ def test_command_keyboards_and_callbacks(api_app, staff_client, monkeypatch):
             {"text": "Помощь", "callback_data": old_help_callback},
             {"text": "Связаться", "callback_data": "cmd:" + UUID(saved_buttons[2]["id"]).hex},
         ]
-        with factory() as db:
+        user = UUID(STAFF_IDS["owner@example.test"])
+        with factory.begin() as db:
             initial_message = db.scalars(select(ConversationMessage)
                                          .where(ConversationMessage.direction == "outbound")).one()
             assert count(db, ConversationMessage) == 2
+            advance_read_cursor(db, clinic, user, initial_message.conversation_uuid, initial_message)
         # A URL button has no callback. Even if its UUID appears in a callback, it queues nothing.
         press(2, "cmd:" + UUID(saved_buttons[1]["id"]).hex)
-        press(3, "cmd:" + UUID(saved_buttons[3]["id"]).hex)
         press(4, f"{uuid4().hex}:0:0")
         with factory() as db:
             assert count(db, ConversationMessage) == 2
 
+        old_archive_callback = "cmd:" + UUID(saved_buttons[3]["id"]).hex
+        press(3, old_archive_callback)
+        assert process_next_delivery(factory)
+        fallback_keyboard = sends[-1][2]["reply_markup"]["inline_keyboard"]
+        assert sends[-1][:2] == (42, "Этот раздел больше недоступен.")
+        assert len(fallback_keyboard) == len(fallback_keyboard[0]) == 1
         saved_buttons[0].update(row=5, order=0)
         commands[1]["reply_document"] = plain_reply("Обновлённая помощь")
         commands = save(commands)
@@ -1027,33 +1035,84 @@ def test_command_keyboards_and_callbacks(api_app, staff_client, monkeypatch):
         press(5, old_help_callback)
         press(5, old_help_callback)
         press(6, "cmd:" + UUID(commands[1]["buttons"][0]["id"]).hex)
+        with factory() as db:
+            assert not unread_message_exists(db, clinic, user, initial_message.conversation_uuid)
         press(7, sent_keyboard[0][2]["callback_data"])
         press(7, sent_keyboard[0][2]["callback_data"])
+        with factory.begin() as db:
+            assert unread_message_exists(db, clinic, user, initial_message.conversation_uuid)
+            db.execute(update(TelegramUpdate).where(TelegramUpdate.update_id == 7)
+                       .values(business_consumed_at=None))
+        assert intake.process_next_business_update() is not None
+        assert intake.process_next_business_update() is None
+
+        commands[0]["buttons"] = [button for button in commands[0]["buttons"] if button["action"] != "command"
+                                  or button["command_name"] != "archive"]
+        save(commands[:2])
+        press(8, old_archive_callback)
+        press(9, sent_keyboard[0][2]["callback_data"])
+        press(10, fallback_keyboard[0][0]["callback_data"])
 
     with factory() as db:
-        replies = db.scalars(select(ConversationMessage).where(ConversationMessage.delivery_status == "queued")
-                             .order_by(ConversationMessage.idempotency_key)).all()
-        assert [(reply.body, reply.author_label, reply.idempotency_key) for reply in replies] == [
-            ("Обновлённая помощь", "Бот клиники", "callback-reply:4321:5"),
-            ("Начало", "Бот клиники", "callback-reply:4321:6"),
-            ("Запрос передан клинике. Сотрудник ответит в этом чате.", "Бот клиники", "callback-reply:4321:7"),
-        ]
-        assert replies[1].reply_markup["inline_keyboard"][-1] == [
+        rows = db.scalars(select(ConversationMessage).where(ConversationMessage.idempotency_key.startswith("callback-")))
+        callbacks = {row.idempotency_key: row for row in rows}
+        acknowledgement = "Запрос передан клинике. Сотрудник ответит в этом чате."
+        contact_line = "Кнопка «Связаться»: запрос передан клинике"
+        assert {key: (row.body, row.author_label) for key, row in callbacks.items()} == {
+            "callback-line:4321:3": ("Кнопка «Архив»: открыта команда /archive", "Бот клиники"),
+            "callback-reply:4321:3": ("Этот раздел больше недоступен.", "Бот клиники"),
+            "callback-line:4321:5": ("Кнопка «Помощь»: открыта команда /help", "Бот клиники"),
+            "callback-reply:4321:5": ("Обновлённая помощь", "Бот клиники"),
+            "callback-line:4321:6": ("Кнопка «Назад»: открыта команда /start", "Бот клиники"),
+            "callback-reply:4321:6": ("Начало", "Бот клиники"),
+            "callback-line:4321:7": (contact_line, "Запрос клиента"),
+            "callback-reply:4321:7": (acknowledgement, "Бот клиники"),
+            "callback-line:4321:8": ("Кнопка: раздел больше недоступен", "Бот клиники"),
+            "callback-reply:4321:8": ("Этот раздел больше недоступен.", "Бот клиники"),
+            "callback-line:4321:9": (contact_line, "Запрос клиента"),
+            "callback-reply:4321:9": (acknowledgement, "Бот клиники"),
+            "callback-line:4321:10": ("Кнопка «Главное меню»: открыта команда /start", "Бот клиники"),
+            "callback-reply:4321:10": ("Начало", "Бот клиники"),
+        }
+        assert callbacks["callback-reply:4321:6"].reply_markup["inline_keyboard"][-1] == [
             {"text": "Помощь", "callback_data": old_help_callback},
         ]
-        assert replies[2].reply_markup is None
-        assert {reply.conversation_uuid for reply in replies} == {initial_message.conversation_uuid}
-        assert count(db, TelegramUpdate) == 7
+        assert callbacks["callback-reply:4321:7"].reply_markup is None
+        assert callbacks["callback-reply:4321:8"].reply_markup == {"inline_keyboard": fallback_keyboard}
+        assert {row.conversation_uuid for row in callbacks.values()} == {initial_message.conversation_uuid}
+        assert {(row.direction, row.origin, row.delivery_status) for key, row in callbacks.items()
+                if key.startswith("callback-line:")} == {("outbound", "telegram", None)}
+        assert count(db, TelegramUpdate) == 10
         assert count(db, ClinicContact) == count(db, ClinicConversation) == 1
+        contact_uuid = db.scalars(select(ClinicContact.uuid)).one()
         assert count(db, VisitRequest) == 0
         unchanged = db.get(ConversationMessage, initial_message.uuid)
         assert (unchanged.body, unchanged.reply_markup, unchanged.edited_at) == (
             initial_message.body, initial_message.reply_markup, None,
         )
 
+    upstream = auth.upstream
+
+    def viewer(method, url, body=None, token=None):
+        response = upstream(method, url, body, token)
+        if url != "/me":
+            return response
+        payload = response.json()
+        payload["organization"]["org_role"] = "viewer"
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(auth, "upstream", viewer)
+    with staff_client(api_app, "editor@example.test") as staff:
+        response = staff.get(f"/contacts/{contact_uuid}/messages/page")
+        assert response.status_code == 200, response.text
+        messages = response.json()["messages"]
+        assert sum(row["body"] == contact_line and row["author_label"] == "Запрос клиента" for row in messages) == 2
+        assert any(row["body"] == "Начало" and row["delivery_status"] == "sent" for row in messages)
+
 
 def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_app, staff_client, monkeypatch):
     from vetdietderm_api.messaging.delivery import process_next_delivery
+    from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists
 
     async def idle_worker():
         await asyncio.Event().wait()
@@ -1094,7 +1153,7 @@ def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_
     def parts():
         with factory() as db:
             return db.scalars(select(ConversationMessage).where(
-                ConversationMessage.direction == "outbound",
+                ConversationMessage.reply_group.is_not(None),
             ).order_by(ConversationMessage.created_at, ConversationMessage.reply_index)).all()
 
     with staff_client(api_app) as staff:
@@ -1146,10 +1205,14 @@ def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_
         assert [row.attachment_file_name for row in first] == [f"{i}.png" for i in reversed(range(5))] + [None]
         assert all(row.author_label == "Бот клиники" for row in first)
         assert not any(row.reply_markup for row in first[:-1])
-        with factory() as db:
-            assert first[0].reply_group == db.scalar(select(ConversationMessage.uuid).where(
+        with factory.begin() as db:
+            inbound = db.scalars(select(ConversationMessage).where(
                 ConversationMessage.direction == "inbound",
-            ))
+            )).one()
+            assert first[0].reply_group == inbound.uuid
+            user = UUID(STAFF_IDS["owner@example.test"])
+            advance_read_cursor(db, clinic, user, inbound.conversation_uuid, inbound)
+            contact_uuid = db.scalars(select(ClinicContact.uuid)).one()
             assert {row.reply_group for row in first} == {first[0].reply_group}
             source_keys = set(db.scalars(select(ClinicBotCommandFile.storage_key).where(
                 ClinicBotCommandFile.uuid.in_([UUID(file_id) for file_id in start_ids]),
@@ -1181,6 +1244,14 @@ def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_
             "4.png", "3.png", "2.png", "2.png", "1.png", "0.png",
         ]
         assert calls[-1][1]["json"] == {"chat_id": 42, "text": first[-1].body, "reply_markup": first[-1].reply_markup}
+        messages = staff.get(f"/contacts/{contact_uuid}/messages").json()
+        assert [(row["author_label"], row["delivery_status"]) for row in messages[1:]] == [
+            ("Бот клиники", "sent"),
+        ] * 6
+        assert messages[1]["attachment_file_name"] == "4.png"
+        assert messages[-1]["body"] == "Старый ответ"
+        with factory() as db:
+            assert not unread_message_exists(db, clinic, user, first[0].conversation_uuid)
 
         long_name = "x" * 32
         hours = dict(commands[1], name="hours", reply_document=plain_reply("Часы работы"), buttons=[], file_ids=[])

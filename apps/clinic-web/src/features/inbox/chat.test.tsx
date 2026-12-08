@@ -974,6 +974,40 @@ it("lets a viewer read a tag without sending, attaching, tagging, or retrying", 
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
 });
 
+it("shows button presses as muted lines and keeps bot replies as bubbles for viewers", async () => {
+  auth.role = "viewer";
+  const lineBodies = [
+    "Кнопка «Помощь»: открыта команда /help",
+    "Кнопка «Связаться»: запрос передан клинике",
+    "Кнопка: раздел больше недоступен",
+  ];
+  state.messages = lineBodies.map((body, index) => message({
+    uuid: `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa1${index}`,
+    direction: "outbound",
+    author_label: index === 1 ? "Запрос клиента" : "Бот клиники",
+    body,
+  }));
+  state.messages.push(message({
+    uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa13",
+    direction: "outbound",
+    author_label: "Бот клиники",
+    delivery_status: "sent",
+    body: "Этот раздел больше недоступен.",
+  }));
+
+  await openChat();
+  for (const body of lineBodies) {
+    const line = await screen.findByText(body);
+    expect(line.tagName).toBe("P");
+    expect(line).toHaveClass("text-muted-foreground");
+    expect(line.closest("article")).toBeNull();
+  }
+  const reply = screen.getByText("Этот раздел больше недоступен.").closest("article");
+  expect(reply).toHaveTextContent("Бот клиники");
+  expect(reply).toHaveTextContent("Отправлено");
+  expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
+});
+
 it("marks pinned messages and preserves the draft and cursor while scrolled up during refresh", async () => {
   const first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa40";
   const newest = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa41";

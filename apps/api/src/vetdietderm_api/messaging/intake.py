@@ -38,11 +38,14 @@ from vetdietderm_api.owners.bot_commands import (
 )
 from vetdietderm_api.owners.command_replies import reply_parse_mode
 from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommandFile
-from vetdietderm_api.owners.schemas import BotCommand, CommandContactButton, CommandNavigationButton
+from vetdietderm_api.owners.schemas import BotCommand, CommandContactButton, CommandNavigationButton, CommandUrlButton
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.telegram.worker import pending_business_updates
 
 type QueuePosition = tuple[datetime, UUID]
+
+FALLBACK_START_CALLBACK = "cmd:start"
+FALLBACK_START_LABEL = "Главное меню"
 
 
 def _telegram_id(value: object) -> int | None:
@@ -164,26 +167,71 @@ def _queue_command_reply(
 
 def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
     query = update.payload["callback_query"]
-    match = COMMAND_CALLBACK.fullmatch(query["data"])
-    if match is None:
+    data = query["data"]
+    match = COMMAND_CALLBACK.fullmatch(data)
+    if match is None and data != FALLBACK_START_CALLBACK:
         return
     bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
     if bot is None or bot.status != "connected" or bot.bot_id != update.bot_id:
         return
     commands = {command.name: command for command in active_commands(session, update.clinic_id)}
-    button_id = UUID(hex=match[1])
-    button = next((button for command in commands.values() for button in command.buttons if button.id == button_id), None)
-    if not isinstance(button, (CommandNavigationButton, CommandContactButton)):
+    if match is None:
+        button = CommandNavigationButton(
+            action="command", label=FALLBACK_START_LABEL, row=0, order=0, command_name="start",
+        )
+    else:
+        button_id = UUID(hex=match[1])
+        button = next(
+            (button for command in commands.values() for button in command.buttons if button.id == button_id), None,
+        )
+    if isinstance(button, CommandUrlButton):
         return
     chat_id = query["message"]["chat"]["id"]
     conversation = find_callback_conversation(session, update.clinic_id, chat_id, query["from"]["id"])
     if conversation is None:
         return
-    key = f"callback-reply:{update.bot_id}:{update.update_id}"
+    callback_id = f"{update.bot_id}:{update.update_id}"
+    author = BOT_AUTHOR
+    if isinstance(button, CommandContactButton):
+        author = "Запрос клиента"
+        body = f"Кнопка «{button.label}»: запрос передан клинике"
+    elif isinstance(button, CommandNavigationButton):
+        body = f"Кнопка «{button.label}»: открыта команда /{button.command_name}"
+    else:
+        body = "Кнопка: раздел больше недоступен"
+
+    messages = ConversationMessage.__table__
+    line = insert(messages).values(
+        clinic_id=update.clinic_id, conversation_uuid=conversation.uuid,
+        direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
+        telegram_chat_id=chat_id, source_update_id=update.update_id, body=body, author_label=author,
+        idempotency_key=f"callback-line:{callback_id}",
+    ).on_conflict_do_nothing(
+        index_elements=[messages.c.conversation_uuid, messages.c.idempotency_key],
+        index_where=messages.c.idempotency_key.is_not(None),
+    ).returning(messages.c.uuid)
+    if session.scalar(line) is None:
+        return
+
+    key = f"callback-reply:{callback_id}"
+    # A callback processed before system lines existed may already have a reply.
+    if session.scalar(select(messages.c.uuid).where(
+        messages.c.conversation_uuid == conversation.uuid, messages.c.idempotency_key == key,
+    )) is not None:
+        return
+
     if isinstance(button, CommandContactButton):
         _queue_bot_reply(session, update, conversation.uuid, chat_id, key, CONTACT_ACKNOWLEDGEMENT)
-    elif (target := commands.get(button.command_name)) is not None and target.enabled:
+        return
+
+    target = commands.get(button.command_name) if isinstance(button, CommandNavigationButton) else None
+    if target is not None and target.enabled:
         _queue_command_parts(session, update, conversation.uuid, chat_id, update.uuid, key, target)
+    else:
+        _queue_bot_reply(
+            session, update, conversation.uuid, chat_id, key, "Этот раздел больше недоступен.",
+            reply_markup={"inline_keyboard": [[{"text": FALLBACK_START_LABEL, "callback_data": FALLBACK_START_CALLBACK}]]},
+        )
 
 
 def _queue_command_parts(

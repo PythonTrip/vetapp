@@ -4,7 +4,7 @@ prd_id: 2026-12-07-interactive-bot-commands
 cycle_id: 2026-12-07-interactive-bot-commands
 cycle_slug: interactive-bot-commands
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: M
 criticality: Blocker
 ---
@@ -12,7 +12,7 @@ criticality: Blocker
 # Inbox record of replies and presses
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 «Сообщения» shows the command reply that delivery accepted and a compact line for each command or clinic-request press. Navigation does not ask staff to answer. A clinic-request press makes the conversation unread with the existing unread rule. A press whose target is gone still leaves a line and a short fallback to `/start`.
