@@ -118,7 +118,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const activeSection = sectionFromPathname(pathname);
 
   return (
-    <div className={cn("grid h-dvh grid-rows-[minmax(0,1fr)] overflow-hidden bg-background md:grid-cols-[clamp(10rem,14vw,14rem)_minmax(0,1fr)]", activeSection === "encounter" && "fixed inset-0")}>
+    <div className="fixed inset-0 grid grid-rows-[minmax(0,1fr)] overflow-hidden bg-background md:grid-cols-[clamp(10rem,14vw,14rem)_minmax(0,1fr)]">
         <aside className="hidden h-full min-h-0 min-w-0 flex-col overflow-hidden border-r bg-sidebar row-start-1 col-start-1 md:flex">
           <Link href="/" className="flex h-[4.25rem] shrink-0 items-center gap-2.5 px-4">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground">
@@ -166,8 +166,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               );
             })}
           </nav>
-          <div className="flex items-center justify-end border-t p-3">
-            {user?.display_name ? <span className="mr-auto truncate px-2 text-sm font-medium">{user.display_name}</span> : null}
+          <div className="flex shrink-0 items-center gap-1 border-t p-3">
+            {user?.display_name ? <span className="min-w-0 flex-1 truncate text-sm font-medium">{user.display_name}</span> : null}
             <ThemeToggle />
           </div>
         </aside>

@@ -66,8 +66,17 @@ def set_webhook(token: str, url: str, secret: str) -> bool:
     }))
 
 
+def set_chat_menu_button(token: str) -> bool:
+    """Open the command list from the menu button instead of a leftover web app."""
+    return _webhook_changed(_call_bot_api(
+        token, "setChatMenuButton", {"menu_button": {"type": "commands"}},
+    ))
+
+
 def set_my_commands(token: str, commands: list[dict[str, str]]) -> bool:
-    return _webhook_changed(_call_bot_api(token, "setMyCommands", {"commands": commands}))
+    published = _webhook_changed(_call_bot_api(token, "setMyCommands", {"commands": commands}))
+    set_chat_menu_button(token)
+    return published
 
 
 def delete_webhook(token: str) -> bool:

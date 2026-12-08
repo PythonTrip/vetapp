@@ -16,6 +16,7 @@ from vetdietderm_api.messaging.delivery import run_delivery_worker
 from vetdietderm_api.messaging.intake import run_business_worker
 from vetdietderm_api.orm import load_models
 from vetdietderm_api.owners.bot_commands import run_draft_file_sweeper
+from vetdietderm_api.owners.clinic_bots import repair_callback_subscriptions
 from vetdietderm_api.settings import get_settings
 from vetdietderm_bot_builder.webhook import router as webhook_router
 from vetdietderm_api.telegram.worker import run_worker
@@ -37,6 +38,7 @@ def acquire_lease():
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lease = await run_in_threadpool(acquire_lease)
+    await run_in_threadpool(repair_callback_subscriptions)
     workers = [asyncio.create_task(run()) for run in (
         run_worker, run_business_worker, run_delivery_worker, run_draft_file_sweeper,
     )]

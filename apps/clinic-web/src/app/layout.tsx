@@ -22,7 +22,7 @@ export default function RootLayout({
   return (
     <html lang="ru" suppressHydrationWarning>
       <body
-        className={`${GeistSans.variable} ${GeistMono.variable} antialiased bg-background text-foreground`}
+        className={`${GeistSans.variable} ${GeistMono.variable} h-dvh overflow-hidden antialiased bg-background text-foreground`}
       >
         <ThemeProvider
           attribute="class"

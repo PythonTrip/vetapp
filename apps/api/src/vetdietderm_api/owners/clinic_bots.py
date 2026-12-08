@@ -6,10 +6,12 @@ from uuid import UUID
 from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
+from loguru import logger
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.delivery import BOT_CHANGED
 from vetdietderm_api.messaging.models import ConversationMessage
 from vetdietderm_api.owners import bot_commands, telegram
@@ -201,7 +203,11 @@ def verify_clinic_bot(user: dict, tenant_id: str, db: Session) -> ClinicBotRead:
                 row.webhook_status = ClinicBotWebhookStatus.error
                 row.last_error = scrub_secrets("Не удалось прочитать секрет вебхука.", (token,))
             elif reported_url == expected_url and row.webhook_status == ClinicBotWebhookStatus.active:
-                row.last_error = None
+                # The URL can stay the same while allowed updates omit callback_query.
+                if not telegram.set_webhook(token, expected_url, secret):
+                    row.last_error = scrub_secrets(WEBHOOK_REGISTRATION_ERROR, (token, secret))
+                else:
+                    row.last_error = None
             else:
                 _register_webhook(row, token, secret, expected_url)
     db.commit()
@@ -257,3 +263,33 @@ def _disconnect_clinic_bot(clinic: UUID, db: Session) -> ClinicBotRead:
 
 def read_clinic_bot(db: Session, clinic_id: UUID) -> ClinicBotRead:
     return clinic_bot_read(db.get(ClinicBot, clinic_id))
+
+
+def repair_callback_subscriptions() -> None:
+    """Re-register webhooks so an already connected bot receives inline-button presses."""
+    settings = get_settings()
+    key = settings.CLINIC_BOT_ENCRYPTION_KEY
+    base_url = settings.TELEGRAM_PUBLIC_BASE_URL
+    if not key or not base_url:
+        return
+    try:
+        with get_session_factory()() as db:
+            subscriptions = [
+                (row.clinic_id, row.integration_id, decrypt_credential(row.token, key),
+                 decrypt_credential(row.webhook_secret_ciphertext, key))
+                for row in db.scalars(select(ClinicBot).where(
+                    ClinicBot.status == ClinicBotStatus.connected,
+                    ClinicBot.token.is_not(None),
+                    ClinicBot.webhook_secret_ciphertext.is_not(None),
+                ))
+            ]
+    except Exception as exc:
+        logger.warning("Telegram webhook refresh skipped ({})", type(exc).__name__)
+        return
+    for clinic_id, integration_id, token, secret in subscriptions:
+        if not token or not secret:
+            continue
+        if not telegram.set_webhook(token, f"{base_url}{WEBHOOK_PATH}{integration_id}", secret):
+            logger.warning("Telegram webhook refresh failed for clinic {}", clinic_id)
+        elif not telegram.set_chat_menu_button(token):
+            logger.warning("Telegram menu button refresh failed for clinic {}", clinic_id)

@@ -181,10 +181,27 @@ def validated_commands(
     return list(by_name.values())
 
 
+def _refresh_callback_subscription(bot: ClinicBot, token: str) -> None:
+    """Ask Telegram to deliver inline-button presses to the current webhook."""
+    from vetdietderm_api.owners.clinic_bots import WEBHOOK_PATH
+
+    settings = get_settings()
+    base_url = settings.TELEGRAM_PUBLIC_BASE_URL
+    key = settings.CLINIC_BOT_ENCRYPTION_KEY
+    if not base_url or not key:
+        return
+    secret = decrypt_credential(bot.webhook_secret_ciphertext, key)
+    if secret:
+        telegram.set_webhook(token, f"{base_url}{WEBHOOK_PATH}{bot.integration_id}", secret)
+
+
 def publish_menu(db: Session, bot: ClinicBot, token: str | None, commands: list[BotCommand]) -> None:
     menu = [{"command": cmd.name, "description": cmd.menu_label}
             for cmd in commands if cmd.enabled and cmd.show_in_menu]
-    synced = token and telegram.set_my_commands(token, menu)
+    synced = False
+    if token:
+        synced = telegram.set_my_commands(token, menu)
+        _refresh_callback_subscription(bot, token)
     bot.command_menu_status = "synced" if synced else "failed"
     bot.command_menu_error = None if synced else scrub_secrets("Меню Telegram не обновлено", (token,))
     db.commit()

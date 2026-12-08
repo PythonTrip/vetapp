@@ -34,6 +34,7 @@ def test_bot_builder_gateway_flow_and_restart(api_app, monkeypatch):
     delivered = Event()
     monkeypatch.setattr(telegram, "fetch_bot_identity", lambda token: (8921, "ClinicBot"))
     monkeypatch.setattr(telegram, "set_webhook", lambda token, target, secret: url.append(target) or True)
+    monkeypatch.setattr(telegram, "set_chat_menu_button", lambda *args: True)
     monkeypatch.setattr(telegram, "get_webhook_info", lambda token: url[-1])
     monkeypatch.setattr(telegram, "set_my_commands", lambda *args: True)
 
@@ -118,8 +119,11 @@ def test_bot_builder_gateway_flow_and_restart(api_app, monkeypatch):
 
 
 def test_builder_stops_workers_after_lease_connection_loss(api_app, postgres_admin, monkeypatch):
+    from vetdietderm_api.owners import telegram
     from vetdietderm_bot_builder import main
 
+    monkeypatch.setattr(telegram, "set_webhook", lambda *args: True)
+    monkeypatch.setattr(telegram, "set_chat_menu_button", lambda *args: True)
     acquire = main.acquire_lease
     owners = []
 

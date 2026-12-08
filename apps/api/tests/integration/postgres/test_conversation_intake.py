@@ -831,7 +831,11 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
     menu_ok = True
 
     def publish(value, method, body):
-        assert (value, method) == (token, "setMyCommands")
+        assert value == token
+        if method == "setChatMenuButton":
+            assert body == {"menu_button": {"type": "commands"}}
+            return {"ok": True, "result": True}
+        assert method == "setMyCommands"
         menu_calls.append(body["commands"])
         return {"ok": True, "result": True} if menu_ok else {"ok": False, "description": token}
 
