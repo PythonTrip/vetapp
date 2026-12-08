@@ -1,5 +1,6 @@
 import asyncio
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from threading import Event
@@ -11,11 +12,11 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers
 
-from tests.postgres_auth_stub import CLINIC_ID
+from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
 from vetdietderm_api import auth, main
 from vetdietderm_api.attachments.models import Attachment, GalleryMessageSource
 from vetdietderm_api.attachments.storage import MAX_ATTACHMENT_BYTES, attachment_root, resolve_file
@@ -26,10 +27,15 @@ from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES, MessageFil
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
-from vetdietderm_api.owners.models import ClinicBot
+from vetdietderm_api.owners.bot_commands import active_commands
+from vetdietderm_api.owners.command_replies import reply_parse_mode
+from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommand, ClinicBotCommandFile
 from vetdietderm_api.patients.models import Client, Patient
 from vetdietderm_api.settings import get_settings
+from vetdietderm_api.telegram.intake import receive_update
 from vetdietderm_api.telegram.models import TelegramUpdate
+from vetdietderm_api.visits.models import VisitRequest
+from vetdietderm_bot_builder.models import BotDialog
 
 pytestmark = pytest.mark.integration
 API_ROOT = Path(__file__).resolve().parents[3]
@@ -671,6 +677,143 @@ def test_new_inbound_files_are_stored_once_and_previewed(api_app, staff_client, 
             assert previews[str(contact)] == preview
 
 
+def plain_reply(text):
+    return {"version": 1, "blocks": [{"text": text, "quote": False, "marks": []}]}
+
+
+def test_unknown_command_reply_settings_and_delivery(
+    postgres_database, postgres_application, staff_client, monkeypatch,
+):
+    app, _ = postgres_application(postgres_database)
+    config = Config(str(API_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(API_ROOT / "alembic"))
+    command.upgrade(config, "0064_command_list_flags")
+    command.upgrade(config, "head")
+
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    menu_calls = []
+    monkeypatch.setattr(telegram, "set_my_commands", lambda _, menu: menu_calls.append(menu) or True)
+    monkeypatch.setattr(intake, "load_telegram_file", lambda *_: None)
+    clinic = UUID(CLINIC_ID)
+    factory = get_session_factory()
+    with factory.begin() as db:
+        db.add(ClinicBot(
+            clinic_id=clinic, status="connected", bot_id=4321, username="ThisBot",
+            token=encrypt_secret("4321:synthetic-token", key),
+            webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+        ))
+
+    def receive(update_id, body, **fields):
+        queue_update(update_id, 100 + update_id, body, **fields)
+        assert intake.process_next_business_update() is not None
+        with factory() as db:
+            inbound = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.source_update_id == update_id,
+                ConversationMessage.direction == "inbound",
+            )).one()
+            assert (inbound.body, inbound.telegram_message_id) == (body, 100 + update_id)
+            return list(db.scalars(select(ConversationMessage).where(
+                ConversationMessage.reply_group == inbound.uuid,
+            ).order_by(ConversationMessage.reply_index)))
+
+    path = "/clinic-bot/unknown-command"
+    empty = {"enabled": True, "reply_document": plain_reply("")}
+    with staff_client(app, "editor@example.test") as member:
+        assert member.get(path).json()["enabled"] is False
+        assert member.put(path, json=empty).status_code == 403
+
+    with staff_client(app) as staff:
+        assert staff.get("/v1/staff" + path).json()["enabled"] is False
+        assert receive(1, "/unknown") == []
+        response = staff.put(path, json=empty)
+        assert (response.status_code, response.json()["detail"]) == (422, "Добавьте текст или файл")
+        assert staff.get(path).json()["enabled"] is False
+        assert staff.put(path, json={**empty, "enabled": False}).status_code == 200
+
+        commands_path = "/clinic-bot/commands"
+        commands = staff.get(commands_path).json()["commands"]
+        commands.append(dict(name="archive", menu_label="Архив", enabled=False, reply_document=plain_reply("Архив")))
+        response = staff.put(commands_path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        assert [[entry["command"] for entry in menu] for menu in menu_calls] == [["start", "help"]]
+        file_ids = []
+        for name in ("first.png", "second.png"):
+            response = staff.post(path + "/files", files={"file": (name, b"\x89PNG\r\n\x1a\n", "image/png")})
+            assert response.status_code == 200, response.text
+            file_ids.append(response.json()["id"])
+        response = staff.put(path, json={
+            "enabled": True,
+            "reply_document": {"version": 1, "blocks": [{"text": "Подсказка", "quote": True, "marks": []}]},
+            "buttons": [{"action": "command", "label": "Помощь", "command_name": "help", "row": 0, "order": 0}],
+            "file_ids": file_ids[::-1],
+        })
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        callback = "cmd:unknown:" + UUID(saved["buttons"][0]["id"]).hex
+        for update_id, body in ((2, "/unknown"), (3, "/archive"), (11, "/unknown@tHiSbOt")):
+            parts = receive(update_id, body)
+            assert [(part.attachment_file_name, part.body) for part in parts] == [
+                ("second.png", None), ("first.png", None), (None, "<blockquote>Подсказка</blockquote>"),
+            ]
+            assert [(p.reply_index, p.author_label, p.delivery_status) for p in parts] == [
+                (index, "Бот клиники", "queued") for index in range(3)
+            ]
+            assert parts[-1].reply_markup == {"inline_keyboard": [[{"text": "Помощь", "callback_data": callback}]]}
+            assert parts[-1].body_parse_mode == "HTML"
+        assert receive(4, "здравствуйте") == []
+        assert receive(5, "/unknown подробности") == []
+        assert receive(6, None, photo=[{"file_id": "synthetic"}]) == []
+        assert receive(7, "/unknown@AnotherBot") == []
+        assert [part.body for part in receive(8, "/help")] == [commands[1]["reply_text"]]
+
+        with factory.begin() as db:
+            db.add(TelegramUpdate(
+                clinic_id=clinic, integration_id=uuid4(), bot_id=4321, update_id=12,
+                update_kind="callback_query", transport_status="complete",
+                payload={"callback_query": {
+                    "id": "12", "data": callback, "from": {"id": 42},
+                    "message": {"message_id": 500, "chat": {"id": 42, "type": "private"}},
+                }},
+            ))
+        assert intake.process_next_business_update() is not None
+        with factory() as db:
+            assert db.scalar(select(ConversationMessage.body).where(
+                ConversationMessage.idempotency_key == "callback-reply:4321:12",
+            )) == commands[1]["reply_text"]
+
+        disabled = {**saved, "enabled": False}
+        assert staff.put(path, json=disabled).json() == disabled
+        assert receive(9, "/unknown") == []
+        assert staff.get(path).json() == disabled
+        assert staff.put(path, json=saved).json() == saved
+        with factory.begin() as db:
+            db.get(ClinicBot, clinic).status = "disconnected"
+        assert receive(10, "/unknown") == []
+        assert len(menu_calls) == 1
+
+    upstream = auth.upstream
+
+    def viewer(method, url, body=None, token=None):
+        response = upstream(method, url, body, token)
+        if url != "/me":
+            return response
+        payload = response.json()
+        payload["organization"]["org_role"] = "viewer"
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(auth, "upstream", viewer)
+    with staff_client(app, "editor@example.test") as staff:
+        assert staff.get(path).json() == saved
+        assert staff.put(path, json=disabled).status_code == 403
+
+
 def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monkeypatch):
     from vetdietderm_api.messaging.delivery import process_next_delivery
     from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists
@@ -698,8 +841,21 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
     monkeypatch.setattr(telegram, "get_webhook_info", lambda _: None)
     monkeypatch.setattr(telegram, "delete_webhook", lambda _: True)
     path = "/clinic-bot/commands"
+    preview_path = f"{path}/preview"
     clinic, user = UUID(CLINIC_ID), uuid4()
     factory = get_session_factory()
+    formatted = {"version": 1, "blocks": [
+        {"text": "🐾 <А> Б & В Г", "quote": True, "marks": [
+            {"start": 10, "end": 11, "type": "underline"},
+            {"start": 2, "end": 5, "type": "bold"},
+            {"start": 6, "end": 7, "type": "italic"},
+            {"start": 12, "end": 13, "type": "link", "href": 'https://example.test/?a=1&b="2"'},
+        ]},
+        {"text": "• Пункт", "quote": False, "marks": []},
+    ]}
+    html = ('<blockquote>🐾 <b>&lt;А&gt;</b> <i>Б</i> &amp; <u>В</u> '
+            '<a href="https://example.test/?a=1&amp;b=&quot;2&quot;">Г</a></blockquote>\n• Пункт')
+    unformatted = "  С девяти <10 & >8\r\n🐾  "
 
     def receive(update, message, body, **fields):
         queue_update(update, message, body, **fields)
@@ -713,22 +869,62 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
         commands = staff.get(path).json()["commands"]
         receive(1, 101, "/Start")
         receive(2, 102, "/HELP@tHiSbOt")
-        commands[0]["reply_text"] = "Текст клиники"
-        commands.append(dict(name="Hours", menu_label="Часы работы", reply_text="С девяти"))
+        commands[0]["reply_document"] = formatted
+        commands[0]["reply_text"] = "Подменённый текст"
+        commands.append(dict(name="Hours", menu_label="Часы работы", reply_document=plain_reply(unformatted)))
+        for prefix in ("", "/v1/staff"):
+            response = staff.post(prefix + preview_path, json=formatted)
+            assert response.status_code == 200, response.text
+            assert response.json() == {"reply_text": html, "parse_mode": "HTML"}
+        assert staff.post(preview_path, json=plain_reply(unformatted)).json() == {
+            "reply_text": unformatted, "parse_mode": None,
+        }
+        with factory() as db:
+            assert count(db, ClinicBotCommand) == 0
+            assert count(db, ConversationMessage) == 4
         menu_ok = False
         saved = staff.put(path, json={"commands": commands})
         assert saved.status_code == 200, saved.text
         assert saved.json()["command_menu_error"] == "Меню Telegram не обновлено"
         assert saved.json()["commands"][-1]["name"] == "hours"
+        assert saved.json()["commands"][0]["reply_text"] == html
         assert token not in saved.text
         for invalid in (
-            commands[:1], commands + [commands[0]], commands + [dict(commands[-1], name=str(i)) for i in range(10)],
+            commands[:1], commands + [commands[0]],
             *[[dict(commands[0], **change), *commands[1:]] for change in (
                 {"name": "x" * 33}, {"name": "ё"}, {"menu_label": ""}, {"menu_label": "я" * 257},
-                {"reply_text": " "}, {"reply_text": "я" * 4097},
             )],
         ):
             assert staff.put(path, json={"commands": invalid}).status_code == 422
+
+        def marked_reply(*marks, body="Текст"):
+            return {"version": 1, "blocks": [{"text": body, "quote": False, "marks": list(marks)}]}
+
+        bold = {"start": 0, "end": 3, "type": "bold"}
+        link = {"start": 0, "end": 3, "type": "link"}
+        invalid_document = "Ответ не удаётся показать в Telegram"
+        invalid_link = "Ссылка должна быть https и без логина в адресе"
+        for document, detail in (
+            (plain_reply(" \n "), "Ответ не может быть пустым"),
+            (marked_reply(dict(link, href="http://example.test/")), invalid_link),
+            (marked_reply(dict(link, href=f"https://{token}@example.test/")), invalid_link),
+            (dict(formatted, version=2), invalid_document),
+            (marked_reply(dict(bold, type=token)), invalid_document),
+            (marked_reply(dict(bold, start=4)), invalid_document),
+            (marked_reply(bold, dict(bold, start=2, end=4, type="italic")), invalid_document),
+            (plain_reply("я" * 4097), "Ответ не помещается в одно сообщение Telegram"),
+            (marked_reply(bold, body="я" * 4096), "Ответ не помещается в одно сообщение Telegram"),
+        ):
+            invalid = [dict(commands[0], reply_document=document), *commands[1:]]
+            validation = (
+                (staff.put(path, json={"commands": invalid}),
+                 "Добавьте текст или файл" if detail == "Ответ не может быть пустым" else detail),
+                (staff.post(preview_path, json=document), detail),
+            )
+            for response, expected in validation:
+                assert response.status_code == 422, response.text
+                assert response.json() == {"detail": expected}
+                assert token not in response.text
         assert staff.get(path).json() == saved.json()
         receive(3, 103, "/start")
         receive(4, 104, "/HOURS")
@@ -750,18 +946,31 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
                                  .order_by(ConversationMessage.uuid)).all()
             assert [r.body for r in replies] == [
                 "Здравствуйте. Напишите, что случилось с питомцем, и клиника ответит в этом чате.",
-                "Напишите сообщение в этот чат. Клиника увидит его и ответит здесь.", "Текст клиники", "С девяти",
+                "Напишите сообщение в этот чат. Клиника увидит его и ответит здесь.", html, unformatted,
             ]
+            assert [r.body_parse_mode for r in replies] == [None, None, "HTML", None]
             for r in replies:
                 assert (r.author_user_id, r.author_label, r.target_bot_id, r.delivery_status) == (
                     None, "Бот клиники", 4321, "queued",
                 )
                 assert db.get(ConversationMessage, UUID(r.idempotency_key)).conversation_uuid == convo.uuid
-        monkeypatch.setattr(telegram, "send_bot_message", lambda *_: telegram.BotSendResult("failed", error="Ошибка"))
+        def reject_send(url, **kwargs):
+            return httpx.Response(400, json={"ok": False, "description": "Ошибка"})
+
+        monkeypatch.setattr(telegram.httpx, "post", reject_send)
         assert process_next_delivery(factory)
         assert staff.post(f"/messages/{replies[0].uuid}/retry").json()["delivery_status"] == "queued"
-        monkeypatch.setattr(telegram, "send_bot_message", lambda *_: telegram.BotSendResult("sent", message_id=300))
-        assert process_next_delivery(factory)
+        sends = []
+
+        def accept_send(url, *, json, **kwargs):
+            assert str(url).endswith("/sendMessage")
+            sends.append(json)
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 300 + len(sends)}})
+
+        monkeypatch.setattr(telegram.httpx, "post", accept_send)
+        for _ in replies:
+            assert process_next_delivery(factory)
+        assert sends[2:] == [{"chat_id": 42, "text": html, "parse_mode": "HTML"}, {"chat_id": 42, "text": unformatted}]
         with factory() as db:
             assert db.get(ConversationMessage, replies[0].uuid).delivery_status == "sent"
 
@@ -773,14 +982,872 @@ def test_clinic_commands_menu_and_automatic_replies(api_app, staff_client, monke
         assert len(menu_calls) == 3
         assert staff.put("/clinic-bot", json={"token": token}).status_code == 200
         assert len(menu_calls) == 4 and menu_calls[-1][-1]["command"] == "hours"
-        full = commands + [dict(commands[-1], name=f"extra_{i}") for i in range(9)]
-        assert len(staff.put(path, json={"commands": full}).json()["commands"]) == 12
         with factory() as db:
             assert db.scalar(select(func.count()).select_from(ConversationMessage)
                              .where(ConversationMessage.direction == "outbound")) == 4
 
+        start, help_command, hours = commands
+        hours.update(name="hours", enabled=False, show_in_menu=True)
+        full = [hours, dict(start, show_in_menu=False, menu_label=""), help_command]
+        full.extend(dict(hours, name=f"extra_{i}") for i in range(97))
+        full.insert(0, dict(full.pop(), enabled=True, buttons=[{
+            "action": "contact_clinic", "label": "Связаться", "row": 0, "order": 0,
+        }]))
+        saved_full = staff.put(path, json={"commands": full})
+        assert saved_full.status_code == 200, saved_full.text
+        assert [cmd["name"] for cmd in saved_full.json()["commands"]] == [cmd["name"] for cmd in full]
+        assert menu_calls[-1] == [
+            {"command": "extra_96", "description": hours["menu_label"]},
+            {"command": "help", "description": help_command["menu_label"]},
+        ]
+        extra = dict(hours, name="one_more")
+        for body in ({"commands": [*full, extra]}, {"commands": full, "duplicate_command": "start"}):
+            over_limit = staff.put(path, json=body)
+            assert (over_limit.status_code, over_limit.json()["detail"]) == (
+                422, "Можно сохранить не более 100 команд",
+            )
+        for invalid in ([cmd for cmd in full if cmd["name"] != "start"],
+                        [dict(cmd, enabled=False) if cmd["name"] == "start" else cmd for cmd in full]):
+            response = staff.put(path, json={"commands": invalid})
+            assert (response.status_code, response.json()["detail"]) == (
+                422, "Команды /start и /help всегда включены и их нельзя удалить",
+            )
+        # Rejected saves leave the full set stored: builtins, hidden, and disabled commands included.
+        assert len(staff.get(path).json()["commands"]) == 100
+        button_id = UUID(saved_full.json()["commands"][0]["buttons"][0]["id"]).hex
+        contact_line = "Кнопка «Связаться»: запрос передан клинике"
+        for update_id, message_id, body in (
+            (14, 112, "/EXTRA_96"),
+            (15, 113, "/extra_96@tHiSbOt"),
+            (16, 114, "/extra_96"),
+        ):
+            receive(update_id, message_id, body)
+        for update_id, message_id, body, fields in (
+            (17, 115, "/extra_96@OtherBot", {}),
+            (18, 116, "/extra_96 please", {}),
+            (19, 114, "/EXTRA_96", {"edited": True, "edit_date": SENT_AT + 1}),
+            (20, 117, "/hours", {}),
+        ):
+            receive(update_id, message_id, body, **fields)
+        with factory.begin() as db:
+            assert count(db, ClinicContact) == count(db, ClinicConversation) == 1
+            contact_uuid = db.scalars(select(ClinicContact.uuid)).one()
+            conversation_uuid = db.scalars(select(ClinicConversation.uuid)).one()
+            outbound = list(db.scalars(select(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ).order_by(ConversationMessage.uuid)))
+            assert [row.body for row in outbound[-3:]] == [unformatted, unformatted, unformatted]
+            assert {row.author_label for row in outbound[-3:]} == {"Бот клиники"}
+            inbound = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.direction == "inbound",
+            ).order_by(ConversationMessage.uuid.desc())).first()
+            advance_read_cursor(db, clinic, user, conversation_uuid, inbound)
+            assert not unread_message_exists(db, clinic, user, conversation_uuid)
+            db.add(TelegramUpdate(
+                clinic_id=clinic, integration_id=uuid4(), bot_id=4321, update_id=21,
+                update_kind="callback_query", transport_status="complete",
+                payload={"callback_query": {
+                    "id": "21", "data": f"cmd:{button_id}", "from": {"id": 42},
+                    "message": {"message_id": 500, "chat": {"id": 42, "type": "private"}},
+                }},
+            ))
+        assert intake.process_next_business_update() is not None
+        assert intake.process_next_business_update() is None
+        with factory() as db:
+            assert unread_message_exists(db, clinic, user, conversation_uuid)
+            assert db.scalar(select(ConversationMessage.body).where(
+                ConversationMessage.idempotency_key == "callback-line:4321:21",
+            )) == contact_line
+            quiet = db.scalar(select(func.count()).select_from(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ))
+        assert staff.post("/clinic-bot/disconnect").status_code == 200
+        receive(22, 118, "/EXTRA_96")
+        assert staff.put("/clinic-bot", json={"token": token}).status_code == 200
+        with factory() as db:
+            assert db.scalar(select(func.count()).select_from(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            )) == quiet
+        hidden = [dict(cmd, show_in_menu=False, menu_label="") for cmd in full[1:4]]
+        assert staff.put(path, json={"commands": hidden}).json()["command_menu_status"] == "synced"
+        assert menu_calls[-1] == []
+        with factory() as db:
+            before_hidden_reply = db.scalar(select(func.count()).select_from(ConversationMessage).where(
+                ConversationMessage.direction == "outbound",
+            ))
+        receive(12, 110, "/start")
+        receive(13, 111, "/hours")
+        with factory() as db:
+            replies = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")
+                                 .order_by(ConversationMessage.uuid)).all()
+            assert len(replies) == before_hidden_reply + 1 and replies[-1].body == html
+
+    def assert_read_only():
+        with staff_client(api_app, "editor@example.test") as staff:
+            for prefix in ("", "/v1/staff"):
+                assert staff.put(prefix + path, json={"commands": commands}).status_code == 403
+                assert staff.post(prefix + preview_path, json=formatted).status_code == 403
+                assert staff.put(prefix + "/clinic-bot/unknown-command", json={
+                    "enabled": False, "reply_document": plain_reply(""),
+                }).status_code == 403
+                assert staff.post(prefix + "/clinic-bot/commands/files", files={
+                    "file": ("a.png", b"\x89PNG\r\n\x1a\n", "image/png"),
+                }).status_code == 403
+
+    assert_read_only()
+    upstream = auth.upstream
+
+    def viewer(method, url, body=None, token=None):
+        response = upstream(method, url, body, token)
+        if url == "/me":
+            payload = response.json()
+            payload["organization"]["org_role"] = "viewer"
+            return httpx.Response(200, json=payload)
+        return response
+
+    monkeypatch.setattr(auth, "upstream", viewer)
+    assert_read_only()
     with staff_client(api_app, "editor@example.test") as staff:
-        assert staff.put(path, json={"commands": commands}).status_code == 403
+        response = staff.get(f"/contacts/{contact_uuid}/messages/page")
+        assert response.status_code == 200, response.text
+        messages = response.json()["messages"]
+        assert any(row["body"] == unformatted and row["author_label"] == "Бот клиники" for row in messages)
+        assert any(row["body"] == contact_line and row["author_label"] == "Запрос клиента" for row in messages)
+
+
+def test_command_keyboards_and_callbacks(api_app, staff_client, monkeypatch):
+    from vetdietderm_api.messaging.delivery import process_next_delivery
+    from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists
+
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    clinic = UUID(CLINIC_ID)
+    factory = get_session_factory()
+    with factory.begin() as db:
+        bot = ClinicBot(
+            clinic_id=clinic, status="connected", bot_id=4321,
+            token=encrypt_secret("4321:synthetic-token", key),
+            webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+            flow={"entries": {"help": "idle"}, "states": {"idle": {"text": "Scenario"}}},
+            flow_running=True,
+        )
+        db.add(bot)
+        db.flush()
+        integration = str(bot.integration_id)
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_: True)
+
+    def press(update_id, data):
+        payload = {"update_id": update_id, "callback_query": {
+            "id": str(update_id), "data": data, "from": {"id": 42},
+            "message": {"message_id": 500, "chat": {"type": "private", "id": 42}},
+        }}
+        assert receive_update(integration, "test-hook", json.dumps(payload).encode()) == str(update_id)
+        with factory.begin() as db:
+            db.execute(update(TelegramUpdate).where(TelegramUpdate.update_id == update_id)
+                       .values(transport_status="complete"))
+        intake.process_next_business_update()
+        assert intake.process_next_business_update() is None
+
+    path = "/clinic-bot/commands"
+    open_help = dict(id=str(uuid4()), label="Помощь", row=0, order=1, action="command", command_name="help")
+    open_start = dict(label="Назад", row=0, order=0, action="command", command_name="/start")
+    open_url = dict(label="Сайт", row=0, order=0, action="url", url="https://example.test/?a=1&b=2")
+    contact = dict(label="Связаться", row=0, order=2, action="contact_clinic")
+    disabled = dict(label="Архив", row=1, order=0, action="command", command_name="archive")
+    keyboard = [open_help, open_url, contact, disabled] + [
+        dict(contact, row=i // 3, order=i % 3) for i in range(4, 15)
+    ]
+    with staff_client(api_app) as staff:
+        commands = staff.get(path).json()["commands"]
+        commands[0].update(reply_document=plain_reply("Начало"), buttons=keyboard)
+        commands[1].update(reply_document=plain_reply("Помощь"), buttons=[open_start])
+        commands.append(dict(name="archive", menu_label="Архив", enabled=False, reply_document=plain_reply("Архив")))
+
+        def save(drafts):
+            response = staff.put(path, json={"commands": drafts})
+            assert response.status_code == 200, response.text
+            return response.json()["commands"]
+
+        commands = save(commands)
+        assert staff.get(path).json()["commands"] == commands
+        saved_buttons = commands[0]["buttons"]
+        assert len({UUID(button["id"]) for button in saved_buttons}) == 15
+        assert [{k: button[k] for k in ("label", "row", "order", "action")} for button in saved_buttons] == [
+            {k: button[k] for k in ("label", "row", "order", "action")} for button in keyboard
+        ]
+        assert saved_buttons[0]["id"] == open_help["id"]
+        assert saved_buttons[3]["command_name"] == "archive" and not commands[2]["enabled"]
+
+        limit = "В ответе не больше 15 кнопок, не больше 3 в одном ряду"
+        bad_label = "Текст кнопки должен содержать от 1 до 64 символов"
+        bad_url = "Ссылка должна быть https и без логина в адресе"
+        for buttons, detail in (
+            (keyboard + [dict(contact, row=5)], limit),
+            (keyboard[:3] + [dict(contact, order=3)], limit),
+            *[([dict(contact, label=label)], bad_label) for label in ("", "я" * 65, "a\x00b")],
+            ([dict(open_help, command_name="absent")], "Кнопка ссылается на команду, которой нет"),
+            ([dict(open_url, url="http://example.test/")], bad_url),
+            ([dict(open_url, url="https://user@example.test/")], bad_url),
+            ([open_help, dict(open_help, row=1)], "Идентификатор кнопки указан дважды"),
+        ):
+            response = staff.put(path, json={"commands": [dict(commands[0], buttons=buttons), *commands[1:]]})
+            assert response.status_code == 422, response.text
+            assert response.json() == {"detail": detail}
+
+        queue_update(1, 100, "/start")
+        assert intake.process_next_business_update() is not None
+        sends = []
+
+        def send(_token, _secret, chat_id, body, *_args, **options):
+            sends.append((chat_id, body, options))
+            return telegram.BotSendResult("sent", message_id=500 + len(sends) - 1)
+
+        monkeypatch.setattr(telegram, "send_bot_message", send)
+        assert process_next_delivery(factory)
+        sent_keyboard = sends[0][2]["reply_markup"]["inline_keyboard"]
+        old_help_callback = "cmd:" + UUID(open_help["id"]).hex
+        assert sent_keyboard[0] == [
+            {"text": "Сайт", "url": open_url["url"]},
+            {"text": "Помощь", "callback_data": old_help_callback},
+            {"text": "Связаться", "callback_data": "cmd:" + UUID(saved_buttons[2]["id"]).hex},
+        ]
+        user = UUID(STAFF_IDS["owner@example.test"])
+        with factory.begin() as db:
+            initial_message = db.scalars(select(ConversationMessage)
+                                         .where(ConversationMessage.direction == "outbound")).one()
+            assert count(db, ConversationMessage) == 2
+            advance_read_cursor(db, clinic, user, initial_message.conversation_uuid, initial_message)
+        # A URL button has no callback. Even if its UUID appears in a callback, it queues nothing.
+        press(2, "cmd:" + UUID(saved_buttons[1]["id"]).hex)
+        press(4, f"{uuid4().hex}:0:0")
+        with factory() as db:
+            assert count(db, ConversationMessage) == 2
+
+        old_archive_callback = "cmd:" + UUID(saved_buttons[3]["id"]).hex
+        press(3, old_archive_callback)
+        assert process_next_delivery(factory)
+        fallback_keyboard = sends[-1][2]["reply_markup"]["inline_keyboard"]
+        assert sends[-1][:2] == (42, "Этот раздел больше недоступен.")
+        assert len(fallback_keyboard) == len(fallback_keyboard[0]) == 1
+        saved_buttons[0].update(row=5, order=0)
+        commands[1]["reply_document"] = plain_reply("Обновлённая помощь")
+        commands = save(commands)
+        assert commands[0]["buttons"][0]["id"] == open_help["id"]
+        assert commands[0]["buttons"][0]["row"] == 5
+        press(5, old_help_callback)
+        press(5, old_help_callback)
+        press(6, "cmd:" + UUID(commands[1]["buttons"][0]["id"]).hex)
+        with factory() as db:
+            assert not unread_message_exists(db, clinic, user, initial_message.conversation_uuid)
+        press(7, sent_keyboard[0][2]["callback_data"])
+        press(7, sent_keyboard[0][2]["callback_data"])
+        with factory.begin() as db:
+            assert unread_message_exists(db, clinic, user, initial_message.conversation_uuid)
+            db.execute(update(TelegramUpdate).where(TelegramUpdate.update_id == 7)
+                       .values(business_consumed_at=None))
+        assert intake.process_next_business_update() is not None
+        assert intake.process_next_business_update() is None
+
+        commands[0]["buttons"] = [button for button in commands[0]["buttons"] if button["action"] != "command"
+                                  or button["command_name"] != "archive"]
+        save(commands[:2])
+        press(8, old_archive_callback)
+        press(9, sent_keyboard[0][2]["callback_data"])
+        press(10, fallback_keyboard[0][0]["callback_data"])
+
+    with factory() as db:
+        rows = db.scalars(select(ConversationMessage).where(ConversationMessage.idempotency_key.startswith("callback-")))
+        callbacks = {row.idempotency_key: row for row in rows}
+        acknowledgement = "Запрос передан клинике. Сотрудник ответит в этом чате."
+        contact_line = "Кнопка «Связаться»: запрос передан клинике"
+        assert {key: (row.body, row.author_label) for key, row in callbacks.items()} == {
+            "callback-line:4321:3": ("Кнопка «Архив»: открыта команда /archive", "Бот клиники"),
+            "callback-reply:4321:3": ("Этот раздел больше недоступен.", "Бот клиники"),
+            "callback-line:4321:5": ("Кнопка «Помощь»: открыта команда /help", "Бот клиники"),
+            "callback-reply:4321:5": ("Обновлённая помощь", "Бот клиники"),
+            "callback-line:4321:6": ("Кнопка «Назад»: открыта команда /start", "Бот клиники"),
+            "callback-reply:4321:6": ("Начало", "Бот клиники"),
+            "callback-line:4321:7": (contact_line, "Запрос клиента"),
+            "callback-reply:4321:7": (acknowledgement, "Бот клиники"),
+            "callback-line:4321:8": ("Кнопка: раздел больше недоступен", "Бот клиники"),
+            "callback-reply:4321:8": ("Этот раздел больше недоступен.", "Бот клиники"),
+            "callback-line:4321:9": (contact_line, "Запрос клиента"),
+            "callback-reply:4321:9": (acknowledgement, "Бот клиники"),
+            "callback-line:4321:10": ("Кнопка «Главное меню»: открыта команда /start", "Бот клиники"),
+            "callback-reply:4321:10": ("Начало", "Бот клиники"),
+        }
+        assert callbacks["callback-reply:4321:6"].reply_markup["inline_keyboard"][-1] == [
+            {"text": "Помощь", "callback_data": old_help_callback},
+        ]
+        assert callbacks["callback-reply:4321:7"].reply_markup is None
+        assert callbacks["callback-reply:4321:8"].reply_markup == {"inline_keyboard": fallback_keyboard}
+        assert {row.conversation_uuid for row in callbacks.values()} == {initial_message.conversation_uuid}
+        assert {(row.direction, row.origin, row.delivery_status) for key, row in callbacks.items()
+                if key.startswith("callback-line:")} == {("outbound", "telegram", None)}
+        assert count(db, TelegramUpdate) == 10
+        assert count(db, ClinicContact) == count(db, ClinicConversation) == 1
+        contact_uuid = db.scalars(select(ClinicContact.uuid)).one()
+        assert count(db, VisitRequest) == 0
+        unchanged = db.get(ConversationMessage, initial_message.uuid)
+        assert (unchanged.body, unchanged.reply_markup, unchanged.edited_at) == (
+            initial_message.body, initial_message.reply_markup, None,
+        )
+
+    upstream = auth.upstream
+
+    def viewer(method, url, body=None, token=None):
+        response = upstream(method, url, body, token)
+        if url != "/me":
+            return response
+        payload = response.json()
+        payload["organization"]["org_role"] = "viewer"
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(auth, "upstream", viewer)
+    with staff_client(api_app, "editor@example.test") as staff:
+        response = staff.get(f"/contacts/{contact_uuid}/messages/page")
+        assert response.status_code == 200, response.text
+        messages = response.json()["messages"]
+        assert sum(row["body"] == contact_line and row["author_label"] == "Запрос клиента" for row in messages) == 2
+        assert any(row["body"] == "Начало" and row["delivery_status"] == "sent" for row in messages)
+
+
+def test_command_reply_files_are_queued_in_order_and_survive_retry_and_edit(api_app, staff_client, monkeypatch):
+    from vetdietderm_api.messaging.delivery import process_next_delivery
+    from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_message_exists
+
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_: True)
+    factory = get_session_factory()
+    clinic = UUID(CLINIC_ID)
+    with factory.begin() as db:
+        bot = ClinicBot(
+            clinic_id=clinic, status="connected", bot_id=4321,
+            token=encrypt_secret("4321:synthetic-token", key),
+            webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+        )
+        db.add(bot)
+        db.flush()
+        integration = str(bot.integration_id)
+
+    calls = []
+
+    def send(url, **kwargs):
+        method = url.rsplit("/", 1)[-1]
+        calls.append((method, kwargs))
+        if len(calls) == 3:
+            return httpx.Response(400, json={"ok": False, "description": "Не удалось отправить"})
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 200 + len(calls)}})
+
+    monkeypatch.setattr(telegram.httpx, "post", send)
+    path = "/clinic-bot/commands"
+    png = b"\x89PNG\r\n\x1a\n"
+    with staff_client(api_app, "editor@example.test") as member:
+        assert member.post(path + "/files", files={"file": ("a.png", png, "image/png")}).status_code == 403
+
+    def parts():
+        with factory() as db:
+            return db.scalars(select(ConversationMessage).where(
+                ConversationMessage.reply_group.is_not(None),
+            ).order_by(ConversationMessage.created_at, ConversationMessage.reply_index)).all()
+
+    with staff_client(api_app) as staff:
+        commands = staff.get(path).json()["commands"]
+        upload = ("file", ("a.png", png, "image/png"))
+        assert staff.post(path + "/files", files=[upload, upload]).status_code == 422
+        files = []
+        for index in range(7):
+            name = f"{index}.png"
+            response = staff.post(path + "/files", files={"file": (name, png + bytes([index]), "image/png")})
+            assert response.status_code == 200, response.text
+            file = response.json()
+            assert file == {
+                "id": file["id"], "file_name": name, "content_type": "image/png",
+                "byte_size": len(png) + 1, "attachment_kind": "image",
+            }
+            files.append(file)
+        start_ids = [file["id"] for file in reversed(files[:5])]
+        help_ids = [file["id"] for file in files[5:]]
+        navigation = dict(label="Помощь", row=0, order=0, action="command", command_name="help")
+        link = dict(label="Сайт", row=0, order=0, action="url", url="https://example.test/")
+        commands[0].update(reply_document=plain_reply("Старый ответ"), buttons=[navigation], file_ids=start_ids)
+        commands[1].update(reply_document=plain_reply(" "), buttons=[link], file_ids=help_ids, show_in_menu=False)
+        for draft, detail in (
+            (dict(commands[0], file_ids=[], reply_document=plain_reply(" ")), "Добавьте текст или файл"),
+            (dict(commands[0], file_ids=[*start_ids, help_ids[0]]), "К ответу можно прикрепить не более 5 файлов"),
+            (dict(commands[0], file_ids=[str(uuid4())]), "Файл не найден"),
+        ):
+            response = staff.put(path, json={"commands": [draft, commands[1]]})
+            assert response.status_code == 422 and response.json()["detail"] == detail
+        for name, payload, status, detail in (
+            ("large.png", png.ljust(CONVERSATION_MAX_BYTES + 1), 413, "Файл больше 20 МБ"),
+            ("voice.ogg", b"OggS", 422,
+             "Допустимы изображения JPEG, PNG, WebP и GIF, PDF, документы Word и Excel, TXT, CSV, MP4 и WebM"),
+        ):
+            response = staff.post(path + "/files", files={"file": (name, payload)})
+            assert (response.status_code, response.json()["detail"]) == (status, detail)
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        commands = response.json()["commands"]
+        assert commands[0]["files"] == list(reversed(files[:5]))
+        assert commands[1]["reply_text"] == ""
+
+        queue_update(1, 100, "/start")
+        assert intake.process_next_business_update() is not None
+        first = parts()
+        assert [row.reply_index for row in first] == list(range(6))
+        assert [row.body for row in first] == [None] * 5 + ["Старый ответ"]
+        assert [row.attachment_file_name for row in first] == [f"{i}.png" for i in reversed(range(5))] + [None]
+        assert all(row.author_label == "Бот клиники" for row in first)
+        assert not any(row.reply_markup for row in first[:-1])
+        with factory.begin() as db:
+            inbound = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.direction == "inbound",
+            )).one()
+            assert first[0].reply_group == inbound.uuid
+            user = UUID(STAFF_IDS["owner@example.test"])
+            advance_read_cursor(db, clinic, user, inbound.conversation_uuid, inbound)
+            contact_uuid = db.scalars(select(ClinicContact.uuid)).one()
+            assert {row.reply_group for row in first} == {first[0].reply_group}
+            source_keys = [db.get_one(ClinicBotCommandFile, UUID(file_id)).storage_key for file_id in start_ids]
+            assert [row.attachment_storage_key for row in first[:5]] == source_keys
+
+        for _ in range(3):
+            assert process_next_delivery(factory)
+        assert [row.delivery_status for row in parts()] == ["sent", "sent", "failed", "queued", "queued", "queued"]
+        assert not process_next_delivery(factory)
+
+        commands[0].update(reply_document=plain_reply("Новый ответ"), buttons=[], file_ids=[])
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        assert response.json()["commands"][0]["files"] == []
+        for storage_key in source_keys:
+            assert (attachment_root() / storage_key).exists()
+        assert [(row.body, row.attachment_storage_key, row.reply_markup) for row in parts()] == [
+            (row.body, row.attachment_storage_key, row.reply_markup) for row in first
+        ]
+        assert resolve_file(first[0].attachment_storage_key).read_bytes() == png + b"\x04"
+
+        response = staff.post(f"/messages/{first[2].uuid}/retry")
+        assert response.status_code == 200, response.text
+        for _ in range(4):
+            assert process_next_delivery(factory)
+        assert not process_next_delivery(factory)
+        assert [kwargs["files"]["photo"][0] for _, kwargs in calls[:-1]] == [
+            "4.png", "3.png", "2.png", "2.png", "1.png", "0.png",
+        ]
+        assert calls[-1][1]["json"] == {"chat_id": 42, "text": first[-1].body, "reply_markup": first[-1].reply_markup}
+        messages = staff.get(f"/contacts/{contact_uuid}/messages").json()
+        assert [(row["author_label"], row["delivery_status"]) for row in messages[1:]] == [
+            ("Бот клиники", "sent"),
+        ] * 6
+        assert messages[1]["attachment_file_name"] == "4.png"
+        assert messages[-1]["body"] == "Старый ответ"
+        with factory() as db:
+            assert not unread_message_exists(db, clinic, user, first[0].conversation_uuid)
+
+        long_name = "x" * 32
+        hours = dict(commands[1], name="hours", reply_document=plain_reply("Часы работы"), buttons=[], file_ids=[])
+        source = dict(commands[1], name=long_name, buttons=[dict(navigation, command_name="hours")])
+        occupied = dict(hours, name=long_name[:30] + "_2")
+        commands[1]["file_ids"] = []
+        commands[1]["reply_document"] = plain_reply("Помощь")
+        commands[1]["buttons"] = [dict(navigation, command_name="hours")]
+        response = staff.put(path, json={
+            "commands": [*commands, hours, source, occupied], "duplicate_command": long_name,
+        })
+        assert response.status_code == 200, response.text
+        saved = response.json()["commands"]
+        original, copy = saved[-3], saved[-1]
+        assert (copy["name"], copy["enabled"], copy["show_in_menu"]) == (long_name[:30] + "_3", False, False)
+        assert copy["reply_document"] == original["reply_document"]
+        assert copy["file_ids"] != original["file_ids"]
+        assert copy["buttons"][0]["id"] != original["buttons"][0]["id"]
+        assert dict(copy["buttons"][0], id=None) == dict(original["buttons"][0], id=None)
+        with factory() as db:
+            original_files = [db.get(ClinicBotCommandFile, UUID(file_id)) for file_id in original["file_ids"]]
+            copied_files = [db.get(ClinicBotCommandFile, UUID(file_id)) for file_id in copy["file_ids"]]
+            assert len(copied_files) == len(original_files) == 2
+            for original_file, copied_file in zip(original_files, copied_files, strict=True):
+                assert original_file.storage_key != copied_file.storage_key
+                assert resolve_file(original_file.storage_key).read_bytes() == resolve_file(copied_file.storage_key).read_bytes()
+        blocked = staff.put(path, json={"commands": [cmd for cmd in reversed(saved) if cmd["name"] != "hours"]})
+        assert (blocked.status_code, blocked.json()["detail"]) == (
+            422, f"Команду нельзя удалить: на неё ссылаются /help, /{long_name}, /{copy['name']}",
+        )
+        sent = [(row.uuid, row.body, row.attachment_storage_key, row.delivery_status) for row in parts()]
+        assert staff.put(path, json={"commands": [cmd for cmd in saved if cmd["name"] != copy["name"]]}).status_code == 200
+        assert [(row.uuid, row.body, row.attachment_storage_key, row.delivery_status) for row in parts()] == sent
+        for copied_file in copied_files:
+            assert not (attachment_root() / copied_file.storage_key).exists()
+
+        # The callback opens the current file-only reply.
+        commands[1] = dict(saved[-3], name="help", buttons=[link], enabled=True)
+        commands[0]["buttons"] = [navigation]
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        button_id = UUID(response.json()["commands"][0]["buttons"][0]["id"])
+        payload = {"update_id": 2, "callback_query": {
+            "id": "2", "data": f"cmd:{button_id.hex}", "from": {"id": 42},
+            "message": {"message_id": 207, "chat": {"type": "private", "id": 42}},
+        }}
+        for _ in range(2):
+            assert receive_update(integration, "test-hook", json.dumps(payload).encode()) == "2"
+            with factory.begin() as db:
+                db.execute(update(TelegramUpdate).where(TelegramUpdate.update_id == 2)
+                           .values(transport_status="complete"))
+            intake.process_next_business_update()
+        callback = parts()[6:]
+        assert [row.reply_index for row in callback] == [0, 1]
+        assert [row.body for row in callback] == [None, None]
+        assert [row.attachment_file_name for row in callback] == ["5.png", "6.png"]
+        assert callback[0].reply_markup is None and callback[1].reply_markup is not None
+        assert process_next_delivery(factory) and process_next_delivery(factory)
+        assert calls[-2][1]["data"] == {"chat_id": "42"}
+        assert "caption" not in calls[-1][1]["data"]
+        assert json.loads(calls[-1][1]["data"]["reply_markup"]) == callback[1].reply_markup
+
+        with factory.begin() as db:
+            db.get(ClinicBot, clinic).bot_id = 7777
+        queue_update(3, 101, "/help")
+        assert intake.process_next_business_update() is not None
+        with factory.begin() as db:
+            bot = db.get(ClinicBot, clinic)
+            bot.bot_id, bot.status = 4321, "disconnected"
+        queue_update(4, 102, "/help")
+        assert intake.process_next_business_update() is not None
+        assert len(parts()) == 8
+
+
+def test_command_reply_files_share_storage_and_replies_are_rate_limited(api_app, staff_client, monkeypatch):
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    monkeypatch.setenv("BOT_COMMAND_REPLY_LIMIT", "2")
+    monkeypatch.setenv("BOT_COMMAND_REPLY_WINDOW_SECONDS", "60")
+    get_settings.cache_clear()
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_: True)
+    factory = get_session_factory()
+    clinic = UUID(CLINIC_ID)
+    with factory.begin() as db:
+        bot = ClinicBot(
+            clinic_id=clinic, status="connected", bot_id=4321,
+            token=encrypt_secret("4321:synthetic-token", key),
+            webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+        )
+        db.add(bot)
+        db.flush()
+        integration = str(bot.integration_id)
+
+    def press(update_id, data):
+        payload = {"update_id": update_id, "callback_query": {
+            "id": str(update_id), "data": data, "from": {"id": 42},
+            "message": {"message_id": 500, "chat": {"type": "private", "id": 42}},
+        }}
+        assert receive_update(integration, "test-hook", json.dumps(payload).encode()) == str(update_id)
+        with factory.begin() as db:
+            db.execute(update(TelegramUpdate).where(TelegramUpdate.update_id == update_id)
+                       .values(transport_status="complete"))
+        assert intake.process_next_business_update() is not None
+
+    def reply_groups(chat_id=42):
+        with factory() as db:
+            return db.scalars(select(ConversationMessage.reply_group).where(
+                ConversationMessage.reply_group.is_not(None), ConversationMessage.telegram_chat_id == chat_id,
+            ).distinct()).all()
+
+    def stored_files():
+        return {path.name for path in attachment_root().iterdir()}
+
+    path = "/clinic-bot/commands"
+    png = b"\x89PNG\r\n\x1a\n"
+    with staff_client(api_app) as staff:
+        uploaded = [
+            staff.post(path + "/files", files={"file": (f"{name}.png", png + name.encode(), "image/png")}).json()
+            for name in ("start", "help", "draft")
+        ]
+        start_file, help_file, draft_file = uploaded
+        commands = staff.get(path).json()["commands"]
+        navigation = dict(label="Помощь", row=0, order=0, action="command", command_name="help")
+        commands[0].update(file_ids=[start_file["id"]], buttons=[navigation])
+        commands[1].update(file_ids=[help_file["id"]])
+        response = staff.put(path, json={"commands": commands})
+        assert response.status_code == 200, response.text
+        commands = response.json()["commands"]
+        with factory() as db:
+            start_key, help_key = (db.get_one(ClinicBotCommandFile, UUID(file["id"])).storage_key
+                                   for file in (start_file, help_file))
+        files_before = stored_files()
+
+        # Repeated commands reuse the command file and stop at the per-contact limit.
+        for update_id in range(1, 4):
+            queue_update(update_id, 100 + update_id, "/start")
+            assert intake.process_next_business_update() is not None
+        assert len(reply_groups()) == 2
+        assert stored_files() == files_before
+        with factory() as db:
+            file_parts = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.attachment_storage_key.is_not(None),
+            )).all()
+            assert [(row.attachment_storage_key, row.attachment_file_name, row.attachment_byte_size)
+                    for row in file_parts] == [(start_key, "start.png", len(png) + 5)] * 2
+
+        # Another contact of the clinic keeps its own allowance.
+        queue_update(4, 104, "/start", sender_id=43, chat_id=43)
+        assert intake.process_next_business_update() is not None
+        assert len(reply_groups(43)) == 1
+
+        # A navigation press counts against the same limit, but its system line is still recorded.
+        button_data = "cmd:" + UUID(commands[0]["buttons"][0]["id"]).hex
+        press(5, button_data)
+        assert len(reply_groups()) == 2
+        with factory() as db:
+            assert db.scalar(select(ConversationMessage.body).where(
+                ConversationMessage.idempotency_key == "callback-line:4321:5",
+            )) == "Кнопка «Помощь»: открыта команда /help"
+        with factory.begin() as db:
+            db.execute(update(ConversationMessage).values(
+                created_at=ConversationMessage.created_at - timedelta(seconds=61),
+            ))
+        press(6, button_data)
+        assert len(reply_groups()) == 3
+        with factory() as db:
+            assert db.scalar(select(ConversationMessage.attachment_storage_key).where(
+                ConversationMessage.idempotency_key == "callback-reply:4321:6",
+            )) == help_key
+
+        # A rolled-back reply must not remove the shared command file.
+        queue_update(7, 107, "/help")
+        stopping = Event()
+        stopping.set()
+        assert intake.process_next_business_update(stopping=stopping) is not None
+        assert len(reply_groups()) == 3
+        assert resolve_file(help_key).read_bytes() == png + b"help"
+
+        # Replacing command files keeps referenced keys and deletes only unreferenced ones.
+        commands[0]["file_ids"] = [draft_file["id"]]
+        assert staff.put(path, json={"commands": commands}).status_code == 200
+        with factory() as db:
+            draft_key = db.get_one(ClinicBotCommandFile, UUID(draft_file["id"])).storage_key
+            assert db.get(ClinicBotCommandFile, UUID(start_file["id"])) is None
+        assert resolve_file(start_key).read_bytes() == png + b"start"
+        commands[0]["file_ids"] = []
+        commands[1]["file_ids"] = []
+        assert staff.put(path, json={"commands": commands}).status_code == 200
+        assert not (attachment_root() / draft_key).exists()
+        assert resolve_file(help_key).read_bytes() == png + b"help"
+        assert resolve_file(start_key).read_bytes() == png + b"start"
+
+
+def test_command_reply_migration_preserves_plain_text(postgres_database, configure_postgres_app):
+    engine = configure_postgres_app(postgres_database)
+    config = Config(str(API_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(API_ROOT / "alembic"))
+    previous = "0060_clinic_bot_flows"
+    command.upgrade(config, previous)
+    clinic = UUID(CLINIC_ID)
+    original = '  Привет! 🐾\r\n<b> & "цитата"\n  '
+    with engine.begin() as db:
+        db.execute(text("""
+            INSERT INTO clinic_bot_commands (uuid, clinic_id, name, menu_label, reply_text, sort_order, is_builtin)
+            VALUES (:uuid, :clinic, 'start', 'Начать разговор', :reply, 0, true)
+        """), {"uuid": uuid4(), "clinic": clinic, "reply": original})
+    command.upgrade(config, "head")
+    factory = get_session_factory()
+    with factory.begin() as db:
+        migrated, = active_commands(db, clinic)
+        assert migrated.reply_text == original
+        assert migrated.reply_document.model_dump() == plain_reply(original)
+        assert reply_parse_mode(migrated.reply_document) is None
+        assert migrated.buttons == [] and migrated.enabled and migrated.show_in_menu
+        db.add(ClinicBot(clinic_id=clinic, bot_id=4321, status="connected"))
+    queue_update(1, 100, "/start")
+    assert intake.process_next_business_update() is not None
+    with factory() as db:
+        reply = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")).one()
+        assert (reply.body, reply.body_parse_mode) == (original, None)
+    command.downgrade(config, previous)
+    with engine.connect() as db:
+        assert db.scalar(text("SELECT reply_text FROM clinic_bot_commands")) == original
+
+
+def test_running_scenario_claims_only_its_entries_and_buttons(api_app, staff_client, monkeypatch):
+    async def idle_worker():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle_worker)
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_args: True)
+    clinic = UUID(CLINIC_ID)
+    factory = get_session_factory()
+    flow = {
+        "entries": {"hours": "open"},
+        "states": {
+            "open": {
+                "text": "Открыто",
+                "transitions": {},
+                "keyboard": [[{"text": "Дальше", "target": "closed"}]],
+            },
+            "closed": {"text": "Закрыто", "transitions": {}, "keyboard": []},
+        },
+    }
+
+    def queue_callback(update_id, data):
+        update = TelegramUpdate(
+            clinic_id=clinic, integration_id=uuid4(), bot_id=4321, update_id=update_id,
+            update_kind="callback_query", transport_status="complete",
+            payload={"callback_query": {
+                "id": str(update_id), "data": data, "from": {"id": 42},
+                "message": {"message_id": 500, "chat": {"id": 42, "type": "private"}},
+            }},
+        )
+        with factory.begin() as db:
+            db.add(update)
+
+    def consume():
+        assert intake.process_next_business_update() is not None
+        assert intake.process_next_business_update() is None
+
+    def stored():
+        with factory() as db:
+            rows = list(db.scalars(select(ConversationMessage).order_by(ConversationMessage.uuid)))
+            dialog = db.scalars(select(BotDialog)).one_or_none()
+        return rows, dialog
+
+    with staff_client(api_app) as staff:
+        assert staff.get("/clinic-bot/commands").json()["flow_running"] is False
+        with factory.begin() as db:
+            db.add(ClinicBot(
+                clinic_id=clinic, status="connected", bot_id=4321, username="ClinicBot",
+                token=encrypt_secret("4321:synthetic-token", key),
+                webhook_secret_ciphertext=encrypt_secret("test-hook", key),
+                flow=flow, flow_revision=4, flow_running=True,
+            ))
+        loaded = staff.get("/clinic-bot/flow")
+        assert loaded.status_code == 200, loaded.text
+        assert loaded.headers["etag"] == '"4"'
+        assert loaded.json() == {"revision": 4, "running": True, "definition": flow}
+        same = staff.put("/clinic-bot/runtime", json={"running": True})
+        assert same.status_code == 200, same.text
+        assert same.json() == loaded.json()
+        blocked = staff.put("/clinic-bot/flow", headers={"If-Match": '"4"'}, json=flow)
+        assert blocked.status_code == 409
+        assert staff.get("/clinic-bot/flow").json() == loaded.json()
+
+        commands = staff.get("/clinic-bot/commands").json()
+        assert commands["flow_running"] is True
+        start, help_command = commands["commands"]
+        start["buttons"] = [{
+            "label": "Цены", "row": 0, "order": 0, "action": "command", "command_name": "prices",
+        }]
+        drafts = [
+            start,
+            help_command,
+            {"name": "hours", "menu_label": "Часы работы", "enabled": True, "show_in_menu": True,
+             "reply_document": plain_reply("Командный ответ часов")},
+            {"name": "prices", "menu_label": "", "enabled": True, "show_in_menu": False,
+             "reply_document": plain_reply("Цены клиники")},
+            {"name": "archive", "menu_label": "Архив", "enabled": False, "show_in_menu": True,
+             "reply_document": plain_reply("Архив")},
+        ]
+        saved = staff.put("/clinic-bot/commands", json={"commands": drafts})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["flow_running"] is True
+        kept = saved.json()["commands"]
+        refused = staff.put("/clinic-bot/commands", json={"commands": [cmd for cmd in kept if cmd["name"] != "hours"]})
+        assert (refused.status_code, refused.json()["detail"]) == (409, "Remove the command from the bot flow first")
+        assert any(cmd["name"] == "hours" for cmd in staff.get("/clinic-bot/commands").json()["commands"])
+        price_button = next(button for button in kept[0]["buttons"] if button["label"] == "Цены")
+
+        queue_update(1, 100, "/hours")
+        consume()
+        rows, dialog = stored()
+        scenario = [row for row in rows if row.direction == "outbound"]
+        assert len(scenario) == 1
+        assert (scenario[0].body, scenario[0].delivery_status, scenario[0].idempotency_key.startswith("flow:4321:")) == (
+            "Открыто", "queued", True,
+        )
+        assert scenario[0].body != "Командный ответ часов"
+        callback = scenario[0].reply_markup["inline_keyboard"][0][0]["callback_data"]
+        assert callback == f"{dialog.cursor}:0:0"
+        assert dialog.state == "open"
+        open_cursor = dialog.cursor
+
+        queue_update(2, 101, "/prices")
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert [row.body for row in outbound] == ["Открыто", "Цены клиники"]
+        assert outbound[1].idempotency_key.startswith("flow:") is False
+        assert outbound[1].delivery_status == "queued"
+        assert (dialog.state, dialog.cursor) == ("open", open_cursor)
+
+        queue_update(3, 102, "/archive")
+        consume()
+        rows, dialog = stored()
+        assert [row.body for row in rows if row.direction == "outbound"] == ["Открыто", "Цены клиники"]
+        assert (dialog.state, dialog.cursor) == ("open", open_cursor)
+
+        queue_callback(4, callback)
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert [row.body for row in outbound] == ["Открыто", "Цены клиники", "Закрыто"]
+        assert outbound[-1].idempotency_key.startswith("flow:4321:")
+        assert outbound[-1].delivery_status == "queued"
+        assert not any(row.idempotency_key and row.idempotency_key.startswith("callback-") for row in rows)
+        assert dialog.state == "closed"
+        closed_cursor = dialog.cursor
+        assert closed_cursor != open_cursor
+
+        queue_callback(5, "cmd:" + UUID(price_button["id"]).hex)
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert [row.body for row in outbound] == [
+            "Открыто", "Цены клиники", "Закрыто",
+            "Кнопка «Цены»: открыта команда /prices", "Цены клиники",
+        ]
+        assert [row.idempotency_key for row in outbound[-2:]] == [
+            "callback-line:4321:5", "callback-reply:4321:5",
+        ]
+        assert sum(row.idempotency_key.startswith("flow:") for row in outbound) == 2
+        assert (dialog.state, dialog.cursor) == ("closed", closed_cursor)
+
+        stopped = staff.put("/clinic-bot/runtime", json={"running": False})
+        assert stopped.status_code == 200, stopped.text
+        assert stopped.json()["running"] is False
+        assert stopped.json()["revision"] == 5
+        assert stopped.json()["definition"] == flow
+        assert staff.get("/clinic-bot/commands").json()["flow_running"] is False
+        queue_update(6, 103, "/hours")
+        consume()
+        rows, dialog = stored()
+        outbound = [row for row in rows if row.direction == "outbound"]
+        assert outbound[-1].body == "Командный ответ часов"
+        assert outbound[-1].idempotency_key.startswith("flow:") is False
+        assert sum(row.body == "Открыто" for row in outbound) == 1
+        assert (dialog.state, dialog.cursor) == ("closed", closed_cursor)
 
 
 def test_staff_composition_requires_text_or_a_supported_file():

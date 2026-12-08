@@ -1519,6 +1519,38 @@
         "title": "Body_send_contact_message_v1_staff_contacts__contact_id__messages_post",
         "type": "object"
       },
+      "Body_upload_command_file_clinic_bot_commands_files_post": {
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
+          "file": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "File",
+            "type": "array"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_command_file_clinic_bot_commands_files_post",
+        "type": "object"
+      },
       "Body_upload_patient_attachment_patients__patient_id__attachments_post": {
         "properties": {
           "body_region": {
@@ -1647,8 +1679,149 @@
         "title": "Body_upload_patient_attachment_v1_staff_patients__patient_id__attachments_post",
         "type": "object"
       },
+      "Body_upload_unknown_command_file_clinic_bot_unknown_command_files_post": {
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
+          "file": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "File",
+            "type": "array"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_unknown_command_file_clinic_bot_unknown_command_files_post",
+        "type": "object"
+      },
+      "Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post": {
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
+          "file": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "File",
+            "type": "array"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post",
+        "type": "object"
+      },
+      "Body_v1_upload_unknown_command_file_v1_staff_clinic_bot_unknown_command_files_post": {
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft that owns the upload until it is saved",
+            "title": "Draft Id"
+          },
+          "file": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "File",
+            "type": "array"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_v1_upload_unknown_command_file_v1_staff_clinic_bot_unknown_command_files_post",
+        "type": "object"
+      },
       "BotCommand": {
         "properties": {
+          "buttons": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "command": "#/components/schemas/CommandNavigationButton",
+                  "contact_clinic": "#/components/schemas/CommandContactButton",
+                  "url": "#/components/schemas/CommandUrlButton"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CommandNavigationButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandUrlButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandContactButton"
+                }
+              ]
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "file_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "File Ids",
+            "type": "array"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CommandReplyFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
           "menu_label": {
             "title": "Menu Label",
             "type": "string"
@@ -1657,17 +1830,91 @@
             "title": "Name",
             "type": "string"
           },
+          "reply_document": {
+            "$ref": "#/components/schemas/ReplyDocument"
+          },
           "reply_text": {
             "title": "Reply Text",
             "type": "string"
+          },
+          "show_in_menu": {
+            "default": true,
+            "title": "Show In Menu",
+            "type": "boolean"
           }
         },
         "required": [
           "name",
           "menu_label",
+          "reply_document",
           "reply_text"
         ],
         "title": "BotCommand",
+        "type": "object"
+      },
+      "BotCommandWrite": {
+        "properties": {
+          "buttons": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "command": "#/components/schemas/CommandNavigationButton",
+                  "contact_clinic": "#/components/schemas/CommandContactButton",
+                  "url": "#/components/schemas/CommandUrlButton"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CommandNavigationButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandUrlButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandContactButton"
+                }
+              ]
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "file_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "File Ids",
+            "type": "array"
+          },
+          "menu_label": {
+            "title": "Menu Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reply_document": {
+            "$ref": "#/components/schemas/ReplyDocument"
+          },
+          "show_in_menu": {
+            "default": true,
+            "title": "Show In Menu",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "menu_label",
+          "reply_document"
+        ],
+        "title": "BotCommandWrite",
         "type": "object"
       },
       "BotCommandsRead": {
@@ -1698,12 +1945,17 @@
             },
             "title": "Commands",
             "type": "array"
+          },
+          "flow_running": {
+            "title": "Flow Running",
+            "type": "boolean"
           }
         },
         "required": [
           "commands",
           "command_menu_status",
-          "command_menu_error"
+          "command_menu_error",
+          "flow_running"
         ],
         "title": "BotCommandsRead",
         "type": "object"
@@ -1712,10 +1964,34 @@
         "properties": {
           "commands": {
             "items": {
-              "$ref": "#/components/schemas/BotCommand"
+              "$ref": "#/components/schemas/BotCommandWrite"
             },
             "title": "Commands",
             "type": "array"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft whose unused uploads the save discards",
+            "title": "Draft Id"
+          },
+          "duplicate_command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicate Command"
           }
         },
         "required": [
@@ -2232,6 +2508,225 @@
         ],
         "title": "ClinicalCatalogScope",
         "type": "string"
+      },
+      "CommandContactButton": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "contact_clinic"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "order": {
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "row": {
+            "minimum": 0,
+            "title": "Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "row",
+          "order",
+          "action"
+        ],
+        "title": "CommandContactButton",
+        "type": "object"
+      },
+      "CommandNavigationButton": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "command"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          },
+          "command_name": {
+            "title": "Command Name",
+            "type": "string"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "order": {
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "row": {
+            "minimum": 0,
+            "title": "Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "label",
+          "row",
+          "order",
+          "action",
+          "command_name"
+        ],
+        "title": "CommandNavigationButton",
+        "type": "object"
+      },
+      "CommandReplyFile": {
+        "properties": {
+          "attachment_kind": {
+            "enum": [
+              "image",
+              "pdf",
+              "voice",
+              "audio",
+              "document",
+              "video",
+              "video_note",
+              "sticker",
+              "animated_sticker"
+            ],
+            "title": "Attachment Kind",
+            "type": "string"
+          },
+          "byte_size": {
+            "title": "Byte Size",
+            "type": "integer"
+          },
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "file_name",
+          "content_type",
+          "byte_size",
+          "attachment_kind"
+        ],
+        "title": "CommandReplyFile",
+        "type": "object"
+      },
+      "CommandReplyPreview": {
+        "properties": {
+          "parse_mode": {
+            "anyOf": [
+              {
+                "const": "HTML",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parse Mode"
+          },
+          "reply_text": {
+            "title": "Reply Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reply_text",
+          "parse_mode"
+        ],
+        "title": "CommandReplyPreview",
+        "type": "object"
+      },
+      "CommandUrlButton": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "url"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "order": {
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "row": {
+            "minimum": 0,
+            "title": "Row",
+            "type": "integer"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "row",
+          "order",
+          "action",
+          "url"
+        ],
+        "title": "CommandUrlButton",
+        "type": "object"
       },
       "ContactClientUpdate": {
         "additionalProperties": false,
@@ -7080,6 +7575,133 @@
         "title": "RegistrationRead",
         "type": "object"
       },
+      "ReplyDocument": {
+        "properties": {
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/ReplyParagraph"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "blocks"
+        ],
+        "title": "ReplyDocument",
+        "type": "object"
+      },
+      "ReplyLinkMark": {
+        "properties": {
+          "end": {
+            "description": "Exclusive Unicode code point offset",
+            "title": "End",
+            "type": "integer"
+          },
+          "href": {
+            "title": "Href",
+            "type": "string"
+          },
+          "start": {
+            "description": "Inclusive Unicode code point offset",
+            "title": "Start",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "link"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "type",
+          "href"
+        ],
+        "title": "ReplyLinkMark",
+        "type": "object"
+      },
+      "ReplyParagraph": {
+        "properties": {
+          "marks": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "bold": "#/components/schemas/ReplyStyleMark",
+                  "italic": "#/components/schemas/ReplyStyleMark",
+                  "link": "#/components/schemas/ReplyLinkMark",
+                  "underline": "#/components/schemas/ReplyStyleMark"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ReplyStyleMark"
+                },
+                {
+                  "$ref": "#/components/schemas/ReplyLinkMark"
+                }
+              ]
+            },
+            "title": "Marks",
+            "type": "array"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "quote",
+          "marks"
+        ],
+        "title": "ReplyParagraph",
+        "type": "object"
+      },
+      "ReplyStyleMark": {
+        "properties": {
+          "end": {
+            "description": "Exclusive Unicode code point offset",
+            "title": "End",
+            "type": "integer"
+          },
+          "start": {
+            "description": "Inclusive Unicode code point offset",
+            "title": "Start",
+            "type": "integer"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "bold",
+              "italic",
+              "underline"
+            ],
+            "description": "discriminator enum property added by openapi-typescript"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "type"
+        ],
+        "title": "ReplyStyleMark",
+        "type": "object"
+      },
       "ReplyTemplateCreate": {
         "additionalProperties": false,
         "properties": {
@@ -7991,6 +8613,131 @@
         ],
         "title": "TemplateSection",
         "type": "string"
+      },
+      "UnknownCommandReply": {
+        "properties": {
+          "buttons": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "command": "#/components/schemas/CommandNavigationButton",
+                  "contact_clinic": "#/components/schemas/CommandContactButton",
+                  "url": "#/components/schemas/CommandUrlButton"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CommandNavigationButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandUrlButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandContactButton"
+                }
+              ]
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "file_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "File Ids",
+            "type": "array"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CommandReplyFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "reply_document": {
+            "$ref": "#/components/schemas/ReplyDocument"
+          },
+          "reply_text": {
+            "title": "Reply Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reply_document",
+          "reply_text"
+        ],
+        "title": "UnknownCommandReply",
+        "type": "object"
+      },
+      "UnknownCommandReplyWrite": {
+        "properties": {
+          "buttons": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "command": "#/components/schemas/CommandNavigationButton",
+                  "contact_clinic": "#/components/schemas/CommandContactButton",
+                  "url": "#/components/schemas/CommandUrlButton"
+                },
+                "propertyName": "action"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CommandNavigationButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandUrlButton"
+                },
+                {
+                  "$ref": "#/components/schemas/CommandContactButton"
+                }
+              ]
+            },
+            "title": "Buttons",
+            "type": "array"
+          },
+          "draft_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Editor draft whose unused uploads the save discards",
+            "title": "Draft Id"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "file_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "File Ids",
+            "type": "array"
+          },
+          "reply_document": {
+            "$ref": "#/components/schemas/ReplyDocument"
+          }
+        },
+        "required": [
+          "reply_document"
+        ],
+        "title": "UnknownCommandReplyWrite",
+        "type": "object"
       },
       "UrlButton": {
         "additionalProperties": false,
@@ -9788,6 +10535,88 @@
         ]
       }
     },
+    "/clinic-bot/commands/files": {
+      "post": {
+        "operationId": "upload_command_file_clinic_bot_commands_files_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_command_file_clinic_bot_commands_files_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyFile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Command File",
+        "tags": [
+          "clinic-bot"
+        ]
+      }
+    },
+    "/clinic-bot/commands/preview": {
+      "post": {
+        "operationId": "preview_command_reply_clinic_bot_commands_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyDocument"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Command Reply",
+        "tags": [
+          "clinic-bot"
+        ]
+      }
+    },
     "/clinic-bot/disconnect": {
       "post": {
         "operationId": "disconnect_clinic_bot_clinic_bot_disconnect_post",
@@ -9931,6 +10760,107 @@
           }
         },
         "summary": "Set Flow Runtime",
+        "tags": [
+          "clinic-bot"
+        ]
+      }
+    },
+    "/clinic-bot/unknown-command": {
+      "get": {
+        "operationId": "read_unknown_command_clinic_bot_unknown_command_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownCommandReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read Unknown Command",
+        "tags": [
+          "clinic-bot"
+        ]
+      },
+      "put": {
+        "operationId": "save_unknown_command_clinic_bot_unknown_command_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnknownCommandReplyWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownCommandReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Unknown Command",
+        "tags": [
+          "clinic-bot"
+        ]
+      }
+    },
+    "/clinic-bot/unknown-command/files": {
+      "post": {
+        "operationId": "upload_unknown_command_file_clinic_bot_unknown_command_files_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_unknown_command_file_clinic_bot_unknown_command_files_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyFile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Unknown Command File",
         "tags": [
           "clinic-bot"
         ]
@@ -18777,6 +19707,378 @@
         ]
       }
     },
+    "/v1/staff/clinic-bot/commands/files": {
+      "post": {
+        "operationId": "v1_upload_command_file_v1_staff_clinic_bot_commands_files_post",
+        "parameters": [
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_v1_upload_command_file_v1_staff_clinic_bot_commands_files_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyFile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "V1 Upload Command File",
+        "tags": [
+          "v1 staff"
+        ]
+      }
+    },
+    "/v1/staff/clinic-bot/commands/preview": {
+      "post": {
+        "operationId": "v1_preview_command_reply_v1_staff_clinic_bot_commands_preview_post",
+        "parameters": [
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyDocument"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "V1 Preview Command Reply",
+        "tags": [
+          "v1 staff"
+        ]
+      }
+    },
     "/v1/staff/clinic-bot/disconnect": {
       "post": {
         "operationId": "v1_disconnect_clinic_bot_v1_staff_clinic_bot_disconnect_post",
@@ -19518,6 +20820,552 @@
           }
         ],
         "summary": "V1 Set Flow Runtime",
+        "tags": [
+          "v1 staff"
+        ]
+      }
+    },
+    "/v1/staff/clinic-bot/unknown-command": {
+      "get": {
+        "operationId": "v1_read_unknown_command_v1_staff_clinic_bot_unknown_command_get",
+        "parameters": [
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownCommandReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "V1 Read Unknown Command",
+        "tags": [
+          "v1 staff"
+        ]
+      },
+      "put": {
+        "operationId": "v1_save_unknown_command_v1_staff_clinic_bot_unknown_command_put",
+        "parameters": [
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnknownCommandReplyWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownCommandReply"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "V1 Save Unknown Command",
+        "tags": [
+          "v1 staff"
+        ]
+      }
+    },
+    "/v1/staff/clinic-bot/unknown-command/files": {
+      "post": {
+        "operationId": "v1_upload_unknown_command_file_v1_staff_clinic_bot_unknown_command_files_post",
+        "parameters": [
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_v1_upload_unknown_command_file_v1_staff_clinic_bot_unknown_command_files_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandReplyFile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "V1 Upload Unknown Command File",
         "tags": [
           "v1 staff"
         ]

@@ -11,7 +11,7 @@ import { useInboxBot } from "@/features/inbox/components/bot-status";
 import { ComplaintDraftDialog } from "@/features/inbox/components/complaint-draft-dialog";
 import { EncounterLinkDialog } from "@/features/inbox/components/encounter-link-dialog";
 import { GallerySaveDialog } from "@/features/inbox/components/gallery-save-dialog";
-import { MessageBubble } from "@/features/inbox/components/message-bubble";
+import { isButtonPressLine, MessageBubble } from "@/features/inbox/components/message-bubble";
 import { inboxMessagesQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
 import { patientsApi, type PatientRecord } from "@/features/patients/api";
 import { ApiError } from "@/shared/api/client";
@@ -45,7 +45,9 @@ function compareMessages(left: ConversationMessage, right: ConversationMessage):
 function sameAuthor(previous: ConversationMessage | undefined, message: ConversationMessage) {
   return previous?.direction === message.direction
     && previous.origin === message.origin
-    && previous.author_label === message.author_label;
+    && previous.author_label === message.author_label
+    && !isButtonPressLine(previous)
+    && !isButtonPressLine(message);
 }
 
 function mergeMessages(current: ConversationMessage[], incoming: ConversationMessage[]): ConversationMessage[] {

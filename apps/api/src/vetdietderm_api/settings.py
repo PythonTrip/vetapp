@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     CLINIC_BOT_ENCRYPTION_KEY: str = Field(default="", repr=False)
     BOT_BUILDER_URL: str = "http://127.0.0.1:8010"
     TELEGRAM_PUBLIC_BASE_URL: str = Field(default="", repr=False)
+    BOT_COMMAND_REPLY_LIMIT: int = Field(default=10, ge=1)
+    BOT_COMMAND_REPLY_WINDOW_SECONDS: int = Field(default=60, ge=1)
+    BOT_COMMAND_DRAFT_FILE_TTL_SECONDS: int = Field(default=24 * 60 * 60, ge=60)
 
     @field_validator("CLINIC_BOT_ENCRYPTION_KEY")
     @classmethod

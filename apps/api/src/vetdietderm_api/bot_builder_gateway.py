@@ -5,6 +5,10 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import JSONResponse, Response
 
 from vetdietderm_api.api_errors import error_response
+from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES
+
+_REQUEST_LIMIT = 1024 * 1024
+_COMMAND_LIST_LIMIT = 8 * _REQUEST_LIMIT
 
 
 class BuilderGateway(BaseHTTPMiddleware):
@@ -28,10 +32,19 @@ class BuilderGateway(BaseHTTPMiddleware):
         # Only forward recognized path segments. Never resolve arbitrary user input as a URL.
         if any(segment in (".", "..") for segment in path.split("/")) or any(c in path for c in r"\?#%"):
             return failure(404, "Route not found")
+        command_path = local.rstrip("/")
+        command_upload = request.method == "POST" and command_path in {
+            "/clinic-bot/commands/files", "/clinic-bot/unknown-command/files",
+        }
+        max_body = _REQUEST_LIMIT
+        if command_upload:
+            max_body = CONVERSATION_MAX_BYTES + _REQUEST_LIMIT
+        elif command_path == "/clinic-bot/commands" and request.method == "PUT":
+            max_body = _COMMAND_LIST_LIMIT
         body = bytearray()
         async for chunk in request.stream():
-            if len(body) + len(chunk) > 1024 * 1024:
-                return failure(413, "Request too large")
+            if len(body) + len(chunk) > max_body:
+                return failure(413, "Файл больше 20 МБ" if command_upload else "Request too large")
             body.extend(chunk)
         names = ("content-type", "x-telegram-bot-api-secret-token") if webhook else (
             "content-type", "cookie", "origin", "x-vetapp-csrf", "x-vetapp-workspace", "if-match",

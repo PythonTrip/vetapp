@@ -1,13 +1,13 @@
 """Plan one reply in the same transaction as its Telegram update and conversation state."""
 from uuid import uuid4
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from vetdietderm_bot_builder.models import BotDialog
 from vetdietderm_bot_builder.schemas import BotFlow, StateButton, UrlButton
 from vetdietderm_api.clock import utc_now
-from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
+from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
+from vetdietderm_api.messaging.repository import find_callback_conversation
 from vetdietderm_api.owners.bot_commands import BOT_AUTHOR, EXACT_COMMAND
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.telegram.models import TelegramUpdate
@@ -66,17 +66,13 @@ def transition(db: Session, bot: ClinicBot, conversation: ClinicConversation, ev
     return True
 
 
-def consume_callback(db: Session, event: TelegramUpdate) -> None:
+def consume_callback(db: Session, event: TelegramUpdate) -> bool:
     query = event.payload["callback_query"]
-    chat_id = query["message"]["chat"]["id"]
+    if query["data"].startswith("cmd:"):
+        return False
     bot = db.get(ClinicBot, event.clinic_id, with_for_update={"read": True})
     if not bot or not bot.flow_running:
-        return
-    conversation = db.scalar(
-        select(ClinicConversation).join(ClinicContact, ClinicContact.uuid == ClinicConversation.contact_uuid)
-        .where(ClinicConversation.clinic_id == event.clinic_id, ClinicContact.clinic_id == event.clinic_id,
-               ClinicContact.telegram_chat_id == chat_id, ClinicContact.telegram_user_id == query["from"]["id"])
-        .with_for_update(of=ClinicConversation)
-    )
-    if conversation:
-        transition(db, bot, conversation, event, chat_id, callback=query["data"])
+        return False
+    chat_id = query["message"]["chat"]["id"]
+    conversation = find_callback_conversation(db, event.clinic_id, chat_id, query["from"]["id"])
+    return conversation is not None and transition(db, bot, conversation, event, chat_id, callback=query["data"])

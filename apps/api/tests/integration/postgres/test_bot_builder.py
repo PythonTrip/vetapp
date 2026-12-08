@@ -12,6 +12,7 @@ from sqlalchemy import select
 from tests.postgres_auth_stub import CLINIC_ID, CSRF, sign_in_staff
 from vetdietderm_api.bot_builder_gateway import BuilderGateway
 from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES
 from vetdietderm_api.messaging.models import ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_secret
@@ -58,6 +59,22 @@ def test_bot_builder_gateway_flow_and_restart(api_app, monkeypatch):
         sign_in_staff(client, "editor@example.test")
         assert client.put(path + "/flow", json=flow).status_code == 403
         sign_in_staff(client)
+        upload_path = path + "/commands/files"
+        payload = b"x" * CONVERSATION_MAX_BYTES
+        uploaded = client.post(upload_path, files={"file": ("large.txt", payload, "text/plain")})
+        assert uploaded.status_code == 200 and uploaded.json()["byte_size"] == len(payload)
+        oversized = client.post(upload_path, files={"file": ("large.txt", payload + b"x", "text/plain")})
+        assert oversized.status_code == 413 and "Файл больше 20 МБ" in oversized.text
+        commands_path = path + "/commands"
+        commands = client.get(commands_path).json()["commands"]
+        reply = {"version": 1, "blocks": [{"text": "🐾" * 3100, "quote": False, "marks": []}]}
+        commands += [
+            {"name": f"extra_{i}", "menu_label": "", "show_in_menu": False, "reply_document": reply}
+            for i in range(98)
+        ]
+        saved = client.put(commands_path, json={"commands": commands})
+        assert saved.status_code == 200, saved.text[:500]
+        assert len(saved.json()["commands"]) == 100
         assert client.put(path, json={"token": "8921:synthetic-token"}).status_code == 200
         tag = {"If-Match": client.get(path + "/flow").headers["etag"]}
         assert client.put(path + "/flow", json=flow).status_code == 428

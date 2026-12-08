@@ -1,19 +1,24 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, Response, UploadFile
 
 from vetdietderm_api.auth import csrf, require_clinical_access
 from vetdietderm_bot_builder.schemas import BotFlow, FlowRead, RuntimeWrite
 from vetdietderm_api.owners import bot_commands, clinic_bots, telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
+from vetdietderm_api.owners.command_replies import render_reply
 from vetdietderm_api.owners.models import ClinicBot
-from vetdietderm_api.owners.schemas import BotCommandsRead, BotCommandsWrite, ClinicBotRead, ClinicBotWrite
+from vetdietderm_api.owners.schemas import (
+    BotCommandsRead, BotCommandsWrite, ClinicBotRead, ClinicBotWrite, CommandReplyFile, CommandReplyPreview,
+    ReplyDocument, UnknownCommandReply, UnknownCommandReplyWrite,
+)
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_api.settings import get_settings
 
 router = APIRouter(tags=["clinic-bot"], dependencies=[Depends(csrf)])
 Version = Annotated[str | None, Header(alias="If-Match", description='Current quoted flow revision')]
+DraftId = Annotated[UUID | None, Form(description="Editor draft that owns the upload until it is saved")]
 
 
 def clinic_uuid(request: Request) -> UUID:
@@ -38,6 +43,38 @@ def read_bot_commands(request: Request, db: DB) -> BotCommandsRead:
 @router.put("/clinic-bot/commands", dependencies=[Depends(require_clinical_access)])
 def save_bot_commands(body: BotCommandsWrite, request: Request, db: DB) -> BotCommandsRead:
     return clinic_bots.save_commands(body, request.state.user, clinic_uuid(request), db)
+
+
+@router.post("/clinic-bot/commands/preview", dependencies=[Depends(require_clinical_access)])
+def preview_command_reply(document: ReplyDocument) -> CommandReplyPreview:
+    return render_reply(document)
+
+
+@router.post("/clinic-bot/commands/files", dependencies=[Depends(require_clinical_access)])
+def upload_command_file(
+    request: Request, db: DB, file: Annotated[list[UploadFile], File(min_length=1, max_length=1)],
+    draft_id: DraftId = None,
+) -> CommandReplyFile:
+    clinic_bots.require_bot_admin(request.state.user)
+    return bot_commands.upload_command_file(db, clinic_uuid(request), file[0], draft_id=draft_id)
+
+
+@router.get("/clinic-bot/unknown-command", dependencies=[Depends(require_clinical_access)])
+def read_unknown_command(request: Request, db: DB) -> UnknownCommandReply:
+    return bot_commands.read_unknown_reply(db, clinic_uuid(request))
+
+
+@router.put("/clinic-bot/unknown-command", dependencies=[Depends(require_clinical_access)])
+def save_unknown_command(body: UnknownCommandReplyWrite, request: Request, db: DB) -> UnknownCommandReply:
+    return bot_commands.save_unknown_reply(db, clinic_uuid(request), body)
+
+
+@router.post("/clinic-bot/unknown-command/files", dependencies=[Depends(require_clinical_access)])
+def upload_unknown_command_file(
+    request: Request, db: DB, file: Annotated[list[UploadFile], File(min_length=1, max_length=1)],
+    draft_id: DraftId = None,
+) -> CommandReplyFile:
+    return bot_commands.upload_command_file(db, clinic_uuid(request), file[0], unknown_reply=True, draft_id=draft_id)
 
 
 @router.post("/clinic-bot/verify", response_model=ClinicBotRead, dependencies=[Depends(require_clinical_access)])

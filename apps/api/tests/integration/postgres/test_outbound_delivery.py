@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -298,6 +299,30 @@ def test_staff_files_use_the_telegram_method_and_original_name(delivery_app, sta
             assert stored.delivery_status == "failed"
             assert stored.delivery_error == "Кружки и стикеры принимаются только от владельца"
         assert len(calls) == len(files)
+
+
+@pytest.mark.parametrize(("name", "kind", "mime", "size", "method", "field"), [
+    ("animation.gif", "image", "image/gif", 10, "sendAnimation", "animation"),
+    ("image.webp", "image", "image/webp", 10, "sendDocument", "document"),
+    ("video.webm", "video", "video/webm", 10, "sendDocument", "document"),
+    ("large.png", "image", "image/png", 10 * 1024 * 1024 + 1, "sendDocument", "document"),
+])
+def test_command_attachment_uses_a_compatible_telegram_method(monkeypatch, name, kind, mime, size, method, field):
+    payload = b"x" * size
+    markup = {"inline_keyboard": [[{"text": "Клиника", "url": "https://example.test/"}]]}
+
+    def send(url, *, data, files, **kwargs):
+        assert url.endswith(f"/{method}")
+        assert files == {field: (name, payload, mime)}
+        assert json.loads(data["reply_markup"]) == markup
+        assert "caption" not in data
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 10}})
+
+    monkeypatch.setattr(telegram.httpx, "post", send)
+    result = telegram.send_bot_message(
+        TOKEN, SECRET, 42, None, (mime, payload), kind, name, reply_markup=markup, command_file=True,
+    )
+    assert result.status == "sent"
 
 
 def test_clinic_reply_templates_and_sent_message(delivery_app, staff_client, monkeypatch):

@@ -20,6 +20,7 @@ CONVERSATION_MAX_BYTES = 20 * 1024 * 1024
 TELEGRAM_TEXT_LIMIT = 4096
 _TELEGRAM_CAPTION_LIMIT = 1024
 _TYPE_ERROR = "Допустимы изображения, PDF, OGG, OPUS, MP3, M4A, документы Word и Excel, TXT, CSV, MP4 и WebM"
+_COMMAND_TYPE_ERROR = "Допустимы изображения JPEG, PNG, WebP и GIF, PDF, документы Word и Excel, TXT, CSV, MP4 и WebM"
 
 _OUTBOUND_FORMATS: dict[str, tuple[AttachmentKind, str]] = {
     ".jpg": ("image", "image/jpeg"),
@@ -131,20 +132,26 @@ def message_file_from_storage(storage_key: str, *, file_name: str | None = None)
 
 def validate_staff_composition(text: str | None, file: UploadFile | None) -> tuple[str | None, MessageFile | None]:
     """Validate and classify a message without writing or sending."""
-    if file is None:
-        return compose_staff_message(text, None)
+    return compose_staff_message(text, _read_outbound_file(file) if file is not None else None)
+
+
+def read_command_file(file: UploadFile) -> MessageFile:
+    return _read_outbound_file(file, command_reply=True)
+
+
+def _read_outbound_file(file: UploadFile, *, command_reply: bool = False) -> MessageFile:
     file_name = _file_name(file.filename)
     extension = PurePath(file_name or "").suffix.lower()
     file_format = _OUTBOUND_FORMATS.get(extension)
-    if file_format is None:
-        raise HTTPException(422, _TYPE_ERROR)
+    if file_format is None or (command_reply and file_format[0] in {"voice", "audio"}):
+        raise HTTPException(422, _COMMAND_TYPE_ERROR if command_reply else _TYPE_ERROR)
     kind, content_type = file_format
     payload = file.file.read(CONVERSATION_MAX_BYTES + 1)
     if len(payload) > CONVERSATION_MAX_BYTES:
         raise HTTPException(413, "Файл больше 20 МБ")
     if not _matches_signature(extension, content_type, payload):
         raise HTTPException(422, "Содержимое файла не соответствует его формату")
-    return compose_staff_message(text, MessageFile(kind, content_type, extension, file_name, payload))
+    return MessageFile(kind, content_type, extension, file_name, payload)
 
 
 def has_telegram_file(message: dict) -> bool:

@@ -14,6 +14,12 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 
 const MESSAGE_TIME_FORMAT = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
+export function isButtonPressLine(message: ConversationMessage): boolean {
+  return message.author_label === "Запрос клиента"
+    || (message.author_label === "Бот клиники"
+      && (message.body?.startsWith("Кнопка «") === true || message.body?.startsWith("Кнопка:") === true));
+}
+
 function deliveryLines(message: ConversationMessage): string[] {
   if (message.direction !== "outbound" || message.origin !== "telegram" || !message.delivery_status) return [];
   if (message.delivery_status === "queued") return ["Ожидает отправки"];
@@ -175,6 +181,13 @@ export const MessageBubble = React.memo(function MessageBubble({
   const DeliveryIcon = message.delivery_status === "queued" ? Clock3 : Check;
   const deliveryIssue = lines.length > 1;
   const time = MESSAGE_TIME_FORMAT.format(new Date(message.occurred_at));
+  if (isButtonPressLine(message)) {
+    return (
+      <p data-message-id={message.uuid} data-direction={message.direction} className="wrap-anywhere text-center text-xs text-muted-foreground">
+        {message.body} <time className="ms-1 whitespace-nowrap tabular-nums" dateTime={message.occurred_at}>{time}</time>
+      </p>
+    );
+  }
   const source = message.gallery_source;
   const linkedCount = message.linked_encounter_count ?? 0;
   const encounterLabel = linkedCount > 0 ? `Связано с приёмами · ${linkedCount}` : "Связать с приёмом";

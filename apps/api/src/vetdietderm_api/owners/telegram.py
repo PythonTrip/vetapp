@@ -1,5 +1,6 @@
 """Telegram Bot API helpers for clinic bot credentials and webhooks."""
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import Literal
@@ -13,6 +14,7 @@ from vetdietderm_api.owners.bot_crypto import scrub_secrets
 
 _TELEGRAM_HOST = "api.telegram.org"
 _UNCONFIRMED = "Telegram не подтвердил токен"
+_PHOTO_MAX_BYTES = 10 * 1024 * 1024
 _ATTACHMENT_METHODS = {
     "image": ("sendPhoto", "photo"),
     "pdf": ("sendDocument", "document"),
@@ -88,7 +90,8 @@ def send_bot_message(
     attachment: tuple[str, bytes] | None,
     attachment_kind: AttachmentKind | None = None,
     attachment_file_name: str | None = None,
-    *, reply_markup: dict | None = None,
+    *, reply_markup: dict | None = None, body_parse_mode: Literal["HTML"] | None = None,
+    command_file: bool = False,
 ) -> BotSendResult:
     if attachment_kind in INBOUND_ONLY_KINDS:
         return BotSendResult("failed", error=INBOUND_ONLY_ERROR)
@@ -96,15 +99,26 @@ def send_bot_message(
     if attachment is None:
         method = "sendMessage"
         request_body = {"json": {"chat_id": chat_id, "text": body}}
+        if body_parse_mode == "HTML":
+            request_body["json"]["parse_mode"] = "HTML"
         if reply_markup is not None:
             request_body["json"]["reply_markup"] = reply_markup
     else:
         content_type, payload = attachment
         kind = attachment_kind or ("pdf" if content_type == "application/pdf" else "image")
         method, field = _ATTACHMENT_METHODS[kind]
+        if command_file:
+            if content_type == "image/gif":
+                method, field = "sendAnimation", "animation"
+            elif content_type in {"image/webp", "video/webm"} or (
+                kind == "image" and len(payload) > _PHOTO_MAX_BYTES
+            ):
+                method, field = "sendDocument", "document"
         file_name = attachment_file_name or f"attachment{ALLOWED_CONTENT_TYPES.get(content_type, '')}"
         if body is not None:
             data["caption"] = body
+        if reply_markup is not None:
+            data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
         request_body = {
             "data": data,
             "files": {field: (file_name, payload, content_type)},
