@@ -1,7 +1,7 @@
 ---
 project_id: vetdietderm
 title: Vet Space
-updated: 2026-12-09
+updated: 2026-12-10
 source: product-discovery
 ---
 
@@ -117,7 +117,7 @@ Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, 
 | 15 | ✅ Done | Pro | Bot Commands, Templates, and Files | Each clinic configures `/start`, `/help`, and its own bot commands, staff insert shared reply templates in «Сообщения», and the conversation keeps voice, office documents, video, circles, and stickers. Closed 2026-12-07. | Historical PRD cleaned 2026-12-07 |
 | 16 | ✅ Done | Pro | Clinical Messaging Integration | Staff move clinically relevant owner messages and files between Inbox, Patient Gallery, and Encounters, reply from the encounter context, and send an explicit patient-facing visit summary through the existing composer. Closed 2026-12-07. | Historical PRD cleaned 2026-12-07 |
 | 17 | 🚧 In Progress | Pro | Interactive Bot Commands | Owner and admin turn each clinic bot command into a screen: formatted text, files, and inline buttons that open other commands, with a local simulator and an Inbox record of what the bot actually sent. | [PRD](prd/2026-12-07_interactive-bot-commands_prd.md) (draft) |
-| 18 | ✅ Done | Pro | Guided Clinic Bot Scenarios | Clinic administrators publish branching intake dialogues. Staff receive a confirmed request in Inbox and can take over an active dialogue. | [Draft PRD](prd/2026-12-09_clinic-bot-scenarios_prd.md) |
+| 18 | ✅ Done | Pro | Guided Clinic Bot Scenarios | Clinic administrators publish branching intake dialogues. Staff receive a confirmed request in Inbox and can take over an active dialogue. Closed 2026-12-10. | Historical PRD cleaned 2026-12-10 |
 | 19 | ⬜ Planned | Pro | Specialty Depth | Stronger derm/nutrition encounter templates, follow-up CRM, signed encounters, encounter-stored calculations, additional clinical calculators (dose, fluids), and disease-specific therapeutic nutrient profiles if still wanted. No PRD yet. | — |
 
 ## Product Architecture
@@ -338,6 +338,7 @@ Never opened by FastAPI request handlers or Next.js. Catalog import is the opera
 - 2026-12-07 — **Interactive Bot Commands** was inserted as #17 ahead of Specialty Depth. Specialty Depth moved to #18 and still has no PRD. The new cycle PRD is a draft. It extends shipped bot commands and leaves the Bot Builder flow API in place.
 
 - 2026-12-09 — Guided Clinic Bot Scenarios was agreed as Pro cycle #18 after Interactive Bot Commands. Specialty Depth moved to #19. Publication, guided transitions and Inbox handoff belong to the new cycle.
+- 2026-12-10 — Cycle #18 **Guided Clinic Bot Scenarios** closed. The completed PRD and issue files were removed.
 
 ## Open Product Questions
 
