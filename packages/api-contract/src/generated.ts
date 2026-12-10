@@ -4535,6 +4535,18 @@ export interface components {
             /** Min Kcal Day */
             min_kcal_day: number;
         };
+        /** EntryInfo */
+        EntryInfo: {
+            /**
+             * Conflict
+             * @default false
+             */
+            conflict?: boolean;
+            /** Label */
+            label: string;
+            /** Replaces */
+            replaces: string;
+        };
         /** ErrorResponse */
         ErrorResponse: {
             error: components["schemas"]["ApiError"];
@@ -4811,6 +4823,11 @@ export interface components {
             preview: string | null;
             /** Profile Name */
             profile_name: string | null;
+            /**
+             * Requires Reply
+             * @default false
+             */
+            requires_reply?: boolean;
             /** Unread */
             unread: boolean;
             /** Username */
@@ -4850,6 +4867,10 @@ export interface components {
             draft: components["schemas"]["IntakeFlow"] | null;
             /** Entries */
             entries: string[];
+            /** Entry Details */
+            entry_details: {
+                [key: string]: components["schemas"]["EntryInfo"];
+            };
             /** Published */
             published: number | null;
             /** Revision */

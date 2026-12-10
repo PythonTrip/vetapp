@@ -48,6 +48,7 @@ from vetdietderm_api.owners.schemas import ClinicBotStatus
 from vetdietderm_api.patients import repository as patients
 from vetdietderm_api.patients.models import Client, Patient
 from vetdietderm_api.patients.schemas import ClientCreate
+from vetdietderm_bot_builder.intake_runtime import PROMPT_EXPIRED, STAFF_INTERRUPTED, interrupt_intake
 
 router = APIRouter()
 contacts = APIRouter(prefix="/contacts", tags=["contacts"])
@@ -384,6 +385,7 @@ def send_contact_message(
 
     committing_message_id = None
     try:
+        interrupt_intake(db, conversation_uuid)
         message = queue_message(body, attachment, idempotency_key)
         last_message = message
         for index, item in enumerate(summary_attachments, start=1):
@@ -432,6 +434,8 @@ def retry_message(message_id: UUID, request: Request, db: DatabaseSession) -> Co
         raise HTTPException(404, "Запись не найдена")
     if message.delivery_status != "failed":
         raise HTTPException(409, "Повторить можно только неудачную отправку")
+    if message.delivery_error in (STAFF_INTERRUPTED, PROMPT_EXPIRED):
+        raise HTTPException(409, message.delivery_error)
     message.delivery_status = "queued"
     message.delivery_attempt_count = 0
     message.next_attempt_at = None
@@ -651,6 +655,16 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
     clinic_id = UUID(str(request.state.tenant_id))
     user_id = UUID(str(request.state.user["user_id"]))
     latest = _latest_message_rows(clinic_id)
+    # Only a staff send clears a handoff. Bot acknowledgements and read cursors
+    # can change independently of whether the shift still owes a reply.
+    marker = and_(ConversationMessage.author_user_id.is_(None),
+                  ConversationMessage.idempotency_key.startswith("handoff:"))
+    requires_reply = select(marker).where(
+        ConversationMessage.conversation_uuid == ClinicConversation.uuid,
+        ConversationMessage.clinic_id == clinic_id,
+        ConversationMessage.direction == "outbound",
+        or_(marker, ConversationMessage.author_user_id.is_not(None)),
+    ).order_by(ConversationMessage.occurred_at.desc(), ConversationMessage.uuid.desc()).limit(1).scalar_subquery()
     rows = db.execute(
         select(
             ClinicConversation,
@@ -663,6 +677,7 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
             latest.c.attachment_kind,
             latest.c.attachment_file_name,
             latest.c.unsupported_attachment,
+            requires_reply,
         )
         .join(
             ClinicContact,
@@ -680,10 +695,11 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
     ).all()
     names = _patient_names(db, clinic_id, {contact.client_uuid for _, contact, *_ in rows if contact.client_uuid})
     listed: list[InboxConversationRead] = []
-    for conversation, contact, client_name, occurred_at, body, storage_key, content_type, kind, file_name, unsupported in rows:
+    for conversation, contact, client_name, occurred_at, body, storage_key, content_type, kind, file_name, unsupported, pending in rows:
         listed.append(InboxConversationRead(
             contact_uuid=contact.uuid,
             conversation_uuid=conversation.uuid,
+            requires_reply=bool(pending),
             local_name=contact.local_name,
             profile_name=contact.profile_name,
             username=contact.username,

@@ -72,7 +72,7 @@ def read_commands(db: Session, clinic: UUID) -> BotCommandsRead:
                            flow_running=bool(bot and bot.flow_running))
 
 
-def _callback_data(button_id: UUID, *, unknown_reply: bool = False) -> str:
+def command_callback_data(button_id: UUID, *, unknown_reply: bool = False) -> str:
     return f"cmd:{'unknown:' if unknown_reply else ''}{button_id.hex}"
 
 
@@ -88,7 +88,7 @@ def command_reply_markup(buttons: list[CommandButton], *, unknown_reply: bool = 
                 keys.append({"text": button.label, "url": button.url})
             else:
                 assert button.id is not None
-                keys.append({"text": button.label, "callback_data": _callback_data(button.id, unknown_reply=unknown_reply)})
+                keys.append({"text": button.label, "callback_data": command_callback_data(button.id, unknown_reply=unknown_reply)})
         keyboard.append(keys)
     return {"inline_keyboard": keyboard}
 
@@ -103,7 +103,7 @@ def _validated_buttons(
         if not 1 <= len(button.label) <= 64 or "\x00" in button.label:
             raise HTTPException(422, "Текст кнопки должен содержать от 1 до 64 символов")
         button_id = button.id or uuid4()
-        if len(_callback_data(button_id, unknown_reply=True).encode("utf-8")) > 64:
+        if len(command_callback_data(button_id, unknown_reply=True).encode("utf-8")) > 64:
             raise HTTPException(422, "Идентификатор кнопки не помещается в Telegram")
         if button_id in used_ids:
             raise HTTPException(422, "Идентификатор кнопки указан дважды")

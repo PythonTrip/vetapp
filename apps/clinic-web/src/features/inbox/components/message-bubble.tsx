@@ -13,6 +13,7 @@ import { Button } from "@/shared/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 
 const MESSAGE_TIME_FORMAT = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const stoppedPromptErrors = new Set(["Опрос остановлен ответом сотрудника", "Этот шаг опроса уже завершён"]);
 
 export function isButtonPressLine(message: ConversationMessage): boolean {
   return message.author_label === "Запрос клиента"
@@ -31,6 +32,9 @@ function deliveryLines(message: ConversationMessage): string[] {
     ];
   }
   if (message.delivery_status === "failed") {
+    if (message.delivery_error && stoppedPromptErrors.has(message.delivery_error)) {
+      return ["Вопрос не отправлен", message.delivery_error];
+    }
     const blocked = message.delivery_error?.includes("blocked by the user") ?? false;
     return blocked
       ? ["Не удалось отправить", "Получатель заблокировал бота", "Повторите после того, как получатель разблокирует бота"]
@@ -318,7 +322,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         </div>
       ) : null}
         {tagError ? <p role="alert" className="text-sm text-destructive">{tagError}</p> : null}
-        {canRetry && message.delivery_status === "failed" ? (
+        {canRetry && message.delivery_status === "failed" && !stoppedPromptErrors.has(message.delivery_error ?? "") ? (
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void retry()}>
             Повторить отправку
           </Button>

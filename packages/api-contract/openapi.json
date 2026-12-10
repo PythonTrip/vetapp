@@ -5083,6 +5083,29 @@
         "title": "EnergyRangeValue",
         "type": "object"
       },
+      "EntryInfo": {
+        "properties": {
+          "conflict": {
+            "default": false,
+            "title": "Conflict",
+            "type": "boolean"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "replaces": {
+            "title": "Replaces",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "replaces"
+        ],
+        "title": "EntryInfo",
+        "type": "object"
+      },
       "ErrorResponse": {
         "properties": {
           "error": {
@@ -5908,6 +5931,11 @@
             ],
             "title": "Profile Name"
           },
+          "requires_reply": {
+            "default": false,
+            "title": "Requires Reply",
+            "type": "boolean"
+          },
           "unread": {
             "title": "Unread",
             "type": "boolean"
@@ -6024,6 +6052,13 @@
             "title": "Entries",
             "type": "array"
           },
+          "entry_details": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EntryInfo"
+            },
+            "title": "Entry Details",
+            "type": "object"
+          },
           "published": {
             "anyOf": [
               {
@@ -6048,7 +6083,8 @@
           "published",
           "draft",
           "template",
-          "entries"
+          "entries",
+          "entry_details"
         ],
         "title": "IntakeRead",
         "type": "object"

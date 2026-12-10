@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from vetdietderm_api.attachments import storage
 from vetdietderm_bot_builder.dialog import consume_callback, transition
+from vetdietderm_bot_builder.intake_runtime import guided_transition
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.content import has_telegram_file, load_telegram_file, store_message_file
@@ -55,6 +56,8 @@ def _telegram_id(value: object) -> int | None:
 
 
 def _consume_update(session: Session, update: TelegramUpdate) -> None:
+    if update.business_consumed_at is not None:
+        return
     if update.update_kind == "callback_query":
         if not consume_callback(session, update):
             _consume_command_callback(session, update)
@@ -177,18 +180,24 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
         return
     commands = {command.name: command for command in active_commands(session, update.clinic_id)}
     if match is None:
+        enabled_entry = False
         button = CommandNavigationButton(
             action="command", label=FALLBACK_START_LABEL, row=0, order=0, command_name="start",
         )
     else:
         button_id = UUID(hex=match[2])
         sources = (read_unknown_reply(session, update.clinic_id),) if match[1] else commands.values()
-        button = next((button for reply in sources for button in reply.buttons if button.id == button_id), None)
+        button, enabled_entry = next(((b, source.enabled) for source in sources for b in source.buttons
+                                      if b.id == button_id), (None, False))
     if isinstance(button, CommandUrlButton):
         return
     chat_id = query["message"]["chat"]["id"]
     conversation = find_callback_conversation(session, update.clinic_id, chat_id, query["from"]["id"])
     if conversation is None:
+        return
+    if enabled_entry and guided_transition(
+        session, bot, conversation, update, chat_id, None, None, entry=data,
+    ):
         return
     callback_id = f"{update.bot_id}:{update.update_id}"
     author = BOT_AUTHOR

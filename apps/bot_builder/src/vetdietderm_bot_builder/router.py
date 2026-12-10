@@ -16,6 +16,7 @@ from vetdietderm_api.owners.schemas import (
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_api.settings import get_settings
 from vetdietderm_bot_builder.intake_routes import router as intake_router
+from vetdietderm_bot_builder.intake_runtime import published_version
 
 router = APIRouter(tags=["clinic-bot"], dependencies=[Depends(csrf)])
 router.include_router(intake_router)
@@ -136,6 +137,9 @@ def set_flow_runtime(body: RuntimeWrite, request: Request, response: Response, d
     if body.running:
         if bot.status != "connected" or not bot.flow:
             raise HTTPException(409, "Connect a bot and configure a flow before starting")
+        published = published_version(db, bot.clinic_id)
+        if published and (entry := published.definition["entry"]) in bot.flow["entries"]:
+            raise HTTPException(409, f"Команду /{entry} использует опубликованный сценарий обращения.")
         settings = get_settings()
         token = decrypt_credential(bot.token, settings.CLINIC_BOT_ENCRYPTION_KEY)
         secret = decrypt_credential(bot.webhook_secret_ciphertext, settings.CLINIC_BOT_ENCRYPTION_KEY)

@@ -4,8 +4,7 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from vetdietderm_bot_builder.models import BotDialog
-from vetdietderm_bot_builder.intake_runtime import guided_transition
-from vetdietderm_bot_builder.intake_flow import ConfirmedIntake
+from vetdietderm_bot_builder.intake_runtime import guided_transition, interrupt_intake
 from vetdietderm_bot_builder.schemas import BotFlow, StateButton, UrlButton
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
@@ -16,7 +15,7 @@ from vetdietderm_api.telegram.models import TelegramUpdate
 
 
 def transition(db: Session, bot: ClinicBot, conversation: ClinicConversation, event: TelegramUpdate,
-               chat_id: int, *, text: str | None = None, callback: str | None = None) -> bool | ConfirmedIntake:
+               chat_id: int, *, text: str | None = None, callback: str | None = None) -> bool:
     if bot.status != "connected" or bot.bot_id != event.bot_id:
         return False
     guided = guided_transition(db, bot, conversation, event, chat_id, text, callback)
@@ -42,6 +41,8 @@ def transition(db: Session, bot: ClinicBot, conversation: ClinicConversation, ev
             name, username = match.groups()
             if not username or username.lower() == (bot.username or "").lower():
                 target = flow.entries.get(name.lower())
+                if target is not None:
+                    interrupt_intake(db, conversation.uuid)
         elif current:
             target = current.transitions.get(text)
     if target is None:
@@ -73,7 +74,7 @@ def transition(db: Session, bot: ClinicBot, conversation: ClinicConversation, ev
     return True
 
 
-def consume_callback(db: Session, event: TelegramUpdate) -> bool | ConfirmedIntake:
+def consume_callback(db: Session, event: TelegramUpdate) -> bool:
     query = event.payload["callback_query"]
     if query["data"].startswith("cmd:"):
         return False

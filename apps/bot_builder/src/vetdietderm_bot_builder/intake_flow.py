@@ -50,7 +50,7 @@ class FieldIssue(BaseModel):
 
 def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | None:
     if entries is not None and flow.entry not in entries:
-        return FieldIssue(field="entry", message="Выберите доступную команду запуска.")
+        return FieldIssue(field="entry", message="Выберите доступную команду или кнопку запуска.")
     if flow.first not in flow.steps:
         return FieldIssue(field="first", message="Выберите первый шаг.")
     edges: dict[str, list[str]] = {}

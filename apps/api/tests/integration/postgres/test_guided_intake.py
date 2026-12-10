@@ -1,4 +1,6 @@
 """Exercise editor permissions, isolated preview, and the normal Telegram update consumer."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from itertools import count
 from uuid import UUID, uuid4
@@ -8,6 +10,11 @@ from sqlalchemy import func, select
 
 from tests.postgres_auth_stub import CLINIC_ID, response_for
 from vetdietderm_api import auth
+from vetdietderm_api import main
+from vetdietderm_api.appointments.models import Appointment
+from vetdietderm_api.messaging import delivery
+from vetdietderm_api.owners import telegram
+from vetdietderm_api.visits.models import VisitRequest
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.intake import _consume_update
 from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
@@ -164,4 +171,156 @@ def test_drafts_are_clinic_scoped(api_app, staff_client, monkeypatch):
     with get_session_factory()() as db:
         assert db.get(IntakeDraft, UUID(CLINIC_ID)).definition["entry"] == "start"
         assert db.get(IntakeDraft, UUID(second)).definition["entry"] == "help"
+
+
+def test_menu_handoff_retry_and_staff_interruption(api_app, staff_client, monkeypatch):
+    async def idle():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle)
+    factory = get_session_factory()
+    clinic = UUID(CLINIC_ID)
+    integration = uuid4()
+    with factory.begin() as db:
+        db.add(ClinicBot(clinic_id=clinic, bot_id=86, integration_id=integration, status="connected",
+                         flow_running=True, flow={"entries": {"help": "old"}, "states": {"old": {"text": "Помощь"}}}))
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_: True)
+    numbers = count(1)
+
+    def receive(chat, *, text=None, callback=None):
+        number = next(numbers)
+        msg = {"from": {"id": chat}, "chat": {"type": "private", "id": chat},
+               "message_id": number, "date": 1600000000 + number}
+        kind = "callback_query" if callback else "message"
+        payload = {"from": msg["from"], "message": msg, "data": callback} if callback else {**msg, "text": text}
+        with factory.begin() as db:
+            event = TelegramUpdate(clinic_id=clinic, bot_id=86, integration_id=integration, update_id=number,
+                                   update_kind=kind, payload={kind: payload})
+            db.add(event)
+            _consume_update(db, event)
+            db.flush()
+            _consume_update(db, event)
+
+    def button(chat, label):
+        with factory() as db:
+            msg = db.scalars(select(ConversationMessage).where(
+                ConversationMessage.telegram_chat_id == chat, ConversationMessage.reply_markup.is_not(None),
+            ).order_by(ConversationMessage.occurred_at.desc())).first()
+            return next(b["callback_data"] for row in msg.reply_markup["inline_keyboard"] for b in row if b["text"] == label)
+
+    with staff_client(api_app) as staff:
+        commands = staff.get("/clinic-bot/commands").json()["commands"]
+        commands[0]["buttons"] = [dict(label=name, action="contact_clinic", row=0, order=i)
+                                  for i, name in enumerate(["Опрос", "Связаться"])]
+        assert staff.put("/clinic-bot/commands", json={"commands": commands}).status_code == 200
+        data = staff.get(PATH).json()
+        flow = data["template"]
+        flow["entry"] = "help"
+        assert data["entry_details"]["help"]["conflict"]
+        assert staff.post(PATH + "/publish", json={"revision": 0, "draft": flow}).status_code == 409
+        entry = next(k for k, v in data["entry_details"].items() if "Опрос" in v["label"])
+        flow["entry"] = entry
+        assert "Запрос передан" in data["entry_details"][entry]["replaces"]
+        assert staff.post(PATH + "/publish", json={"revision": 0, "draft": flow}).status_code == 200
+        for chat in (71, 72):
+            receive(chat, text="/start")
+            assert button(chat, "Опрос") == entry
+            receive(chat, callback=entry)
+        stale = button(71, "Хочу на приём")
+        rows = staff.get("/inbox/conversations").json()
+        paths = {int(r["local_name"]): f"/contacts/{r['contact_uuid']}/messages" for r in rows}
+        def reply(chat):
+            return staff.post(paths[chat], headers={"Idempotency-Key": str(uuid4())}, data={"text": "Ответ клиники"})
+        assert reply(71).status_code == 201
+        receive(71, callback=stale)
+        receive(71, text="Продолжим в переписке")
+        assert sum(m["author_label"] == "Бот клиники" for m in staff.get(paths[71]).json()) == 2
+        receive(72, callback=button(72, "Хочу на приём"))
+        receive(72, text="Черновой ответ")
+        receive(72, callback=button(72, "Исправить"))
+        receive(72, text="Актуальный ответ")
+        confirm = button(72, "Отправить в клинику")
+        receive(72, callback=confirm)
+        receive(72, callback=confirm)
+        messages = staff.get(paths[72]).json()
+        requests = [m for m in messages if m["author_label"] == "Требует ответа"]
+        assert len(requests) == 1 and requests[0]["body"] == "Причина: Хочу на приём\nПричина визита: Актуальный ответ"
+        ack, = [m for m in messages if m["body"].startswith("Запрос передан")]
+        sent = []
+        def send(_token, _secret, chat, body, *_args, **_kwargs):
+            sent.append((chat, body))
+            if body == ack["body"] and sent.count((chat, body)) == 1:
+                return telegram.BotSendResult("failed", error="test failure")
+            return telegram.BotSendResult("sent", message_id=1000 + len(sent))
+        monkeypatch.setattr(delivery, "decrypt_credential", lambda *_: "test")
+        monkeypatch.setattr(telegram, "send_bot_message", send)
+        while delivery.process_next_delivery(factory):
+            pass
+        assert (71, flow["steps"][flow["first"]]["text"]) not in sent
+        stopped, = [m for m in staff.get(paths[71]).json() if m["delivery_error"] == "Опрос остановлен ответом сотрудника"]
+        assert staff.post(f"/messages/{stopped['uuid']}/retry").status_code == 409
+        assert any(m["uuid"] == ack["uuid"] and m["delivery_status"] == "failed" for m in staff.get(paths[72]).json())
+        assert staff.post(f"/messages/{ack['uuid']}/retry").status_code == 200
+        assert delivery.process_next_delivery(factory)
+        assert sum(m["author_label"] == "Требует ответа" for m in staff.get(paths[72]).json()) == 1
+        assert {r["local_name"] for r in staff.get("/inbox/conversations").json() if r["requires_reply"]} == {"72"}
+        assert reply(72).status_code == 201
+        assert not any(r["requires_reply"] for r in staff.get("/inbox/conversations").json())
+        for chat in (71, 72):
+            receive(chat, callback=entry)
+            receive(chat, callback=button(chat, "Хочу на приём"))
+        receive(71, text="Параллельное подтверждение")
+        confirm = button(71, "Отправить в клинику")
+        with ThreadPoolExecutor() as pool:
+            confirmation = pool.submit(receive, 71, callback=confirm)
+            assert reply(71).status_code == 201
+            confirmation.result()
+        receive(71, callback=confirm)
+        raced = staff.get(paths[71]).json()
+        markers = sum(m["author_label"] == "Требует ответа" for m in raced)
+        assert markers <= 1 and sum(m["body"] == ack["body"] for m in raced) == markers
+        with factory() as db:
+            assert db.scalar(select(func.count()).select_from(IntakeRun).where(IntakeRun.active)) == 1
+            for model in (VisitRequest, Appointment):
+                assert db.scalar(select(func.count()).select_from(model)) == 0
+        receive(71, text="/start")
+        receive(71, callback=button(71, "Связаться"))
+        assert any(m["author_label"] == "Запрос клиента" for m in staff.get(paths[71]).json())
+
+
+def test_entry_preview_tracks_published_question_when_draft_is_rebound(api_app, staff_client):
+    with staff_client(api_app) as staff:
+        commands = staff.get("/clinic-bot/commands").json()["commands"]
+        button_id = uuid4()
+        commands[0]["buttons"] = [
+            {"id": str(button_id), "label": "Связаться", "action": "contact_clinic", "row": 0, "order": 0},
+        ]
+        assert staff.put("/clinic-bot/commands", json={"commands": commands}).status_code == 200
+        button = f"cmd:{button_id.hex}"
+        data = staff.get(PATH).json()
+        default_entries = data["entry_details"]
+        flow = data["template"]
+        flow["entry"] = "help"
+        opening = flow["steps"][flow["first"]]
+        live_reply = " · ".join([opening["text"], *(option["text"] for option in opening["options"]), "Отменить"])
+        published = staff.post(PATH + "/publish", json={"revision": 0, "draft": flow})
+        assert published.status_code == 200, published.text
+        assert published.json()["entry_details"]["help"]["replaces"] == live_reply
+
+        flow["entry"] = button
+        opening["text"] = "Новый первый вопрос"
+        saved = staff.put(PATH, json={"revision": 1, "draft": flow})
+        assert saved.status_code == 200, saved.text
+        for response in (saved, staff.get(PATH)):
+            entries = response.json()["entry_details"]
+            assert entries["help"]["replaces"] == live_reply
+            assert entries[button] == default_entries[button]
+
+        rebound = staff.post(PATH + "/publish", json={"revision": 2, "draft": flow})
+        assert rebound.status_code == 200, rebound.text
+        for response in (rebound, staff.get(PATH)):
+            entries = response.json()["entry_details"]
+            assert entries["help"] == default_entries["help"]
+            assert entries[button]["replaces"].startswith(opening["text"] + " · ")
 

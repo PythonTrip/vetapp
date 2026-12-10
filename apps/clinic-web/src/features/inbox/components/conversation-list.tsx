@@ -94,6 +94,7 @@ function ConversationRow({ row }: { row: InboxConversation }) {
           </span>
           {time ? <time className="shrink-0 text-xs text-muted-foreground" dateTime={row.latest_at ?? undefined}>{time}</time> : null}
         </span>
+        {row.requires_reply && <span className="text-xs font-semibold text-primary">Требует ответа</span>}
         {row.preview ? <span className="truncate text-xs text-muted-foreground">{row.preview}</span> : null}
         <span className="truncate text-xs text-muted-foreground">
           {row.client_uuid === null ? "Не привязан" : (

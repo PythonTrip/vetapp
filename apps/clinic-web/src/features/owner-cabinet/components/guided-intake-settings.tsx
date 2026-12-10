@@ -38,6 +38,7 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
   const [conflict, setConflict] = useState(false);
   const data = query.data;
   const draft = local?.flow ?? data?.draft;
+  const entry = data?.entry_details[draft?.entry ?? ""];
   const selectedKey = draft?.steps[selected] ? selected : draft?.first || "";
   const step = draft?.steps[selectedKey];
   const options = step?.options ?? [];
@@ -96,9 +97,9 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
       <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
         <div className={(mobilePreview ? "hidden lg:block " : "") + "space-y-3"}>
           <fieldset disabled={!editable || busy} className="space-y-3">
-            <label>Команда запуска<select id="intake-entry" className={selectClass} value={draft.entry || ""}
-              onChange={e => change({ ...draft, entry: e.target.value })}><option value="">Выберите команду</option>
-              {data.entries.map(entry => <option key={entry} value={entry}>/{entry}</option>)}</select></label>
+            <label>Вход в сценарий<select id="intake-entry" className={selectClass} value={draft.entry || ""}
+              onChange={e => change({ ...draft, entry: e.target.value })}><option value="">Выберите команду или кнопку</option>
+              {Object.entries(data.entry_details).map(([key, info]) => <option key={key} value={key}>{info.label}</option>)}</select></label>
             <label>Первый шаг{target("first", draft.first, first => change({ ...draft, first }))}</label>
           </fieldset>
           <div aria-label="Шаги" className="flex flex-wrap gap-2">{Object.entries(draft.steps).map(([key, s]) =>
@@ -128,8 +129,10 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
             })}{editable && <Button id="intake-options" variant="outline" disabled={options.length >= 12}
               onClick={() => edit({options:[...options, {text:"", target:""}]})}>Добавить вариант</Button>}</div>}
           </fieldset>}
+          {entry && <p>После публикации {entry.label} запустит опрос. Текущий ответ: {entry.replaces}</p>}
+          {entry?.conflict && <p role="alert">Вход {entry.label} использует действующий сценарий.</p>}
           {editable && <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => void save(false)}>Сохранить черновик</Button>
-            <Button disabled={busy} onClick={() => void save(true)}>Опубликовать</Button></div>}
+            <Button disabled={busy || !!entry?.conflict} onClick={() => void save(true)}>Опубликовать</Button></div>}
         </div>
         <div className={mobilePreview ? "" : "hidden lg:block"}><IntakePreview key={`${local?.revision ?? data.revision}:${generation}`} draft={draft} onError={report}/></div>
       </div>

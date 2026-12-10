@@ -12,12 +12,14 @@ from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
-from vetdietderm_api.messaging.models import ConversationMessage
+from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.owners.schemas import ClinicBotStatus
 from vetdietderm_api.settings import get_settings
+from vetdietderm_bot_builder.intake_runtime import PROMPT_EXPIRED, STAFF_INTERRUPTED
+from vetdietderm_bot_builder.models import IntakeRun
 
 DELIVERY_ATTEMPT_LIMIT = 3
 BOT_CHANGED = "Бот клиники изменился"
@@ -108,6 +110,31 @@ def process_next_delivery(factory: sessionmaker[Session]) -> bool:
         return True
 
 
+def _prompt_is_current(db: Session, message: ConversationMessage) -> bool:
+    markup = message.reply_markup
+    if not markup:
+        # Only the final chunk of a question carries its keyboard. A terminal
+        # cancellation notice has no keyboard on any chunk and can be delivered.
+        event_prefix = message.idempotency_key.rsplit(":", 1)[0] + ":"
+        markup = db.scalar(select(ConversationMessage.reply_markup).where(
+            ConversationMessage.conversation_uuid == message.conversation_uuid,
+            ConversationMessage.author_user_id.is_(None),
+            ConversationMessage.idempotency_key.startswith(event_prefix),
+            ConversationMessage.reply_markup.is_not(None),
+        ))
+    if not markup:
+        return True
+    cursor = db.scalar(select(IntakeRun.cursor).where(
+        IntakeRun.conversation_uuid == message.conversation_uuid,
+        IntakeRun.bot_id == message.target_bot_id,
+        IntakeRun.active,
+    ))
+    return cursor is not None and any(
+        button.get("callback_data", "").startswith(f"intake:{cursor}:")
+        for row in markup["inline_keyboard"] for button in row
+    )
+
+
 def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
     if message.attachment_kind in INBOUND_ONLY_KINDS:
         _fail(message, INBOUND_ONLY_ERROR)
@@ -135,6 +162,22 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
     message.next_attempt_at = None
     message.delivery_error = None
     db.commit()
+    if message.author_user_id is None and (message.idempotency_key or "").startswith("intake:"):
+        # The durable claim above survives uncertain sends. Hold the same conversation
+        # lock as the staff endpoint from the final freshness check through transport.
+        db.get_one(ClinicConversation, message.conversation_uuid, with_for_update=True)
+        later_reply = select(ConversationMessage.uuid).where(
+            ConversationMessage.conversation_uuid == message.conversation_uuid,
+            ConversationMessage.author_user_id.is_not(None),
+            ConversationMessage.direction == "outbound",
+            ConversationMessage.occurred_at >= message.occurred_at,
+        )
+        if db.scalar(select(later_reply.exists())):
+            _fail(message, STAFF_INTERRUPTED)
+            return
+        if not _prompt_is_current(db, message):
+            _fail(message, PROMPT_EXPIRED)
+            return
     options = {"reply_markup": message.reply_markup} if message.reply_markup else {}
     if message.body_parse_mode == "HTML":
         options["body_parse_mode"] = "HTML"

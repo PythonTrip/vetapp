@@ -141,6 +141,7 @@ class ConversationMessagePage(BaseModel):
 
 
 class InboxConversationRead(BaseModel):
+    requires_reply: bool = False
     contact_uuid: UUID
     conversation_uuid: UUID
     local_name: str

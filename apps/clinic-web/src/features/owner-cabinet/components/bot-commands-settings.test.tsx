@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { components } from "@vetdietderm/api-contract";
 import { expect, it, vi } from "vitest";
 import { BotCommandsSettings } from "./bot-commands-settings";
+import { GuidedIntakeSettings } from "./guided-intake-settings";
 import type { ReplyDocument } from "./command-reply-editor";
 import { UnknownCommandSettings } from "./unknown-command-settings";
 
@@ -27,6 +28,29 @@ const drafts = (saved: Command[]) => saved.map(({ name, menu_label, reply_docume
 }));
 
 const scenarioNotice = "Часть команд может сначала отвечать по запущенному сценарию.";
+
+it("показывает заменяемый ответ и блокирует конфликтующий вход перед публикацией", async () => {
+  const draft = { entry: "help", first: "question", steps: {
+    question: { action: "question", name: "Вопрос", text: "Что случилось?", label: "Ответ" },
+  } };
+  mock.role = "owner";
+  const key = "cmd:11223344556677889900112233445566";
+  mock.request.mockReset().mockResolvedValue({ revision: 3, draft, entry_details: {
+    help: { label: "/help", replaces: "Помощь по командам", conflict: true },
+    [key]: { label: "/start → «Опрос»", replaces: "Запрос передан клинике.", conflict: false },
+  } });
+  render(<QueryClientProvider client={new QueryClient()}><GuidedIntakeSettings /></QueryClientProvider>);
+  const publish = await screen.findByRole<HTMLButtonElement>("button", { name: "Опубликовать" });
+  expect(publish.disabled).toBe(true);
+  expect(screen.getByRole("alert").textContent).toContain("/help");
+  fireEvent.change(screen.getByLabelText("Вход в сценарий"), { target: { value: key } });
+  expect(screen.getByText(/Текущий ответ: Запрос передан клинике/)).toBeTruthy();
+  expect(publish.disabled).toBe(false);
+  fireEvent.click(publish);
+  expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/intake/publish", {
+    method: "POST", body: { revision: 3, draft: { ...draft, entry: key } },
+  });
+});
 
 function open(role: string, saved = commands, flowRunning = false) {
   mock.role = role;
