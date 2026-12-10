@@ -15,8 +15,10 @@ from vetdietderm_api.owners.schemas import (
 )
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_api.settings import get_settings
+from vetdietderm_bot_builder.intake_routes import router as intake_router
 
 router = APIRouter(tags=["clinic-bot"], dependencies=[Depends(csrf)])
+router.include_router(intake_router)
 Version = Annotated[str | None, Header(alias="If-Match", description='Current quoted flow revision')]
 DraftId = Annotated[UUID | None, Form(description="Editor draft that owns the upload until it is saved")]
 

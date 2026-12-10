@@ -4,6 +4,8 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from vetdietderm_bot_builder.models import BotDialog
+from vetdietderm_bot_builder.intake_runtime import guided_transition
+from vetdietderm_bot_builder.intake_flow import ConfirmedIntake
 from vetdietderm_bot_builder.schemas import BotFlow, StateButton, UrlButton
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
@@ -14,8 +16,13 @@ from vetdietderm_api.telegram.models import TelegramUpdate
 
 
 def transition(db: Session, bot: ClinicBot, conversation: ClinicConversation, event: TelegramUpdate,
-               chat_id: int, *, text: str | None = None, callback: str | None = None) -> bool:
-    if not bot.flow_running or not bot.flow or bot.status != "connected" or bot.bot_id != event.bot_id:
+               chat_id: int, *, text: str | None = None, callback: str | None = None) -> bool | ConfirmedIntake:
+    if bot.status != "connected" or bot.bot_id != event.bot_id:
+        return False
+    guided = guided_transition(db, bot, conversation, event, chat_id, text, callback)
+    if guided:
+        return guided
+    if not bot.flow_running or not bot.flow:
         return False
     flow = BotFlow.model_validate(bot.flow)
     saved = db.get(BotDialog, conversation.uuid, with_for_update=True)
@@ -66,12 +73,12 @@ def transition(db: Session, bot: ClinicBot, conversation: ClinicConversation, ev
     return True
 
 
-def consume_callback(db: Session, event: TelegramUpdate) -> bool:
+def consume_callback(db: Session, event: TelegramUpdate) -> bool | ConfirmedIntake:
     query = event.payload["callback_query"]
     if query["data"].startswith("cmd:"):
         return False
     bot = db.get(ClinicBot, event.clinic_id, with_for_update={"read": True})
-    if not bot or not bot.flow_running:
+    if not bot:
         return False
     chat_id = query["message"]["chat"]["id"]
     conversation = find_callback_conversation(db, event.clinic_id, chat_id, query["from"]["id"])

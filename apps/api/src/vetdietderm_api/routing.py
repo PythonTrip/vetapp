@@ -7,6 +7,7 @@ from vetdietderm_api.assessments.router import router as assessments_router
 from vetdietderm_api.attachments.router import router as attachments_router
 from vetdietderm_api.auth import require_clinical_access, router as account_router
 from vetdietderm_bot_builder.router import router as bot_router
+from vetdietderm_bot_builder.intake_routes import router as intake_router
 from vetdietderm_api.catalog.router import router as catalog_router
 from vetdietderm_api.clinical_catalog.router import router as clinical_catalog_router
 from vetdietderm_api.encounters.router import router as encounters_router
@@ -50,6 +51,6 @@ def include_clinical_and_versioned_routes(app: FastAPI) -> None:
     for router in LEGACY_CLINICAL_ROUTERS:
         app.include_router(router, dependencies=[Depends(require_clinical_access)])
     app.include_router(create_v1_router(
-        staff_routers=(*LEGACY_CLINICAL_ROUTERS, questionnaires_router),
+        staff_routers=(*LEGACY_CLINICAL_ROUTERS, questionnaires_router, intake_router),
         mixed_routers=(owners_router, bot_router, visits_router),
     ))
