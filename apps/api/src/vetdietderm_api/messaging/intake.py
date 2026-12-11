@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from vetdietderm_api.attachments import storage
 from vetdietderm_bot_builder.dialog import consume_callback, transition
 from vetdietderm_bot_builder.intake_runtime import guided_transition
+from vetdietderm_bot_builder.models import IntakeRun
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.content import has_telegram_file, load_telegram_file, store_message_file
@@ -94,6 +95,7 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
     body = message.get("text")
     has_file = has_telegram_file(message)
     caption = message.get("caption") if has_file else None
+    reply = message.get("reply_to_message")
     table = ConversationMessage.__table__
     statement = insert(table).values(
         clinic_id=update.clinic_id,
@@ -105,6 +107,7 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         bot_id=update.bot_id,
         telegram_chat_id=chat_id,
         telegram_message_id=message_id,
+        reply_telegram_message_id=_telegram_id(reply.get("message_id")) if isinstance(reply, dict) else None,
         source_update_id=update.update_id,
         edited_at=datetime.fromtimestamp(edit_date, UTC) if edit_date is not None else None,
         body=body if isinstance(body, str) else caption if isinstance(caption, str) else None,
@@ -141,24 +144,31 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
     if accepted_id is not None:
         stored = session.get_one(ConversationMessage, accepted_id)
         _apply_attachment(session, update, stored, message)
-        if not is_edit and isinstance(body, str) and not has_file:
+        if not is_edit:
             bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
-            if bot and not transition(session, bot, conversation, update, chat_id, text=body):
-                _queue_command_reply(session, update, bot, stored, body)
+            handled = bool(session.scalar(select(IntakeRun.uuid).where(
+                IntakeRun.conversation_uuid == conversation.uuid, IntakeRun.bot_id == update.bot_id, IntakeRun.active,
+            )))
+            if bot and isinstance(body, str) and not has_file:
+                if transition(session, bot, conversation, update, chat_id, text=body):
+                    handled = True
+                elif _queue_command_reply(session, update, bot, stored, body):
+                    handled = True
+            stored.opens_reply_request = not handled
     update.business_consumed_at = utc_now()
 
 
 def _queue_command_reply(
     session: Session, update: TelegramUpdate, bot: ClinicBot, inbound: ConversationMessage, body: str,
-) -> None:
+) -> bool:
     match = EXACT_COMMAND.fullmatch(body)
     if match is None:
-        return
+        return False
     if bot.status != "connected" or bot.bot_id != update.bot_id:
-        return
+        return False
     name, username = match.groups()
     if username and username.lower() != (bot.username or "").lower():
-        return
+        return False
     command = next((cmd for cmd in active_commands(session, update.clinic_id)
                     if cmd.enabled and cmd.name == name.lower()), None)
     reply = command if command is not None else read_unknown_reply(session, update.clinic_id)
@@ -167,6 +177,7 @@ def _queue_command_reply(
             session, update, inbound.conversation_uuid, inbound.telegram_chat_id,
             inbound.uuid, str(inbound.uuid), reply,
         )
+    return reply.enabled
 
 
 def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
@@ -214,6 +225,7 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
         clinic_id=update.clinic_id, conversation_uuid=conversation.uuid,
         direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
         telegram_chat_id=chat_id, source_update_id=update.update_id, body=body, author_label=author,
+        opens_reply_request=isinstance(button, CommandContactButton),
         idempotency_key=f"callback-line:{callback_id}",
     ).on_conflict_do_nothing(
         index_elements=[messages.c.conversation_uuid, messages.c.idempotency_key],
@@ -253,6 +265,7 @@ def _reply_limit_reached(session: Session, conversation_uuid: UUID) -> bool:
     replies = session.scalar(select(func.count(distinct(ConversationMessage.reply_group))).where(
         ConversationMessage.conversation_uuid == conversation_uuid,
         ConversationMessage.reply_group.is_not(None),
+        ConversationMessage.author_user_id.is_(None),
         ConversationMessage.created_at >= since,
     ))
     return replies >= settings.BOT_COMMAND_REPLY_LIMIT

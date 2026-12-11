@@ -22,7 +22,7 @@ from vetdietderm_api.attachments.models import Attachment, GalleryMessageSource
 from vetdietderm_api.attachments.storage import MAX_ATTACHMENT_BYTES, attachment_root, resolve_file
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.encounters.models import Encounter
-from vetdietderm_api.messaging import intake
+from vetdietderm_api.messaging import delivery, intake
 from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES, MessageFile, validate_staff_composition
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
 from vetdietderm_api.owners import telegram
@@ -76,6 +76,88 @@ def queue_update(update_id, message_id, body, *, edited=False, edit_date=None, s
 
 def count(db, model):
     return db.scalar(select(func.count()).select_from(model))
+
+
+def test_inbox_staff_operations_keep_notes_private_and_track_confirmed_replies(api_app, staff_client, monkeypatch):
+    factory = get_session_factory()
+    key = Fernet.generate_key().decode("ascii")
+    monkeypatch.setenv("CLINIC_BOT_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    with factory.begin() as db:
+        db.add(ClinicBot(clinic_id=UUID(CLINIC_ID), bot_id=4321, status="connected",
+                         token=encrypt_secret("4321:synthetic-token", key)))
+
+    assignee = STAFF_IDS["editor@example.test"]
+    monkeypatch.setattr("vetdietderm_api.messaging.router.organization_members", lambda _: [
+        {"user_id": assignee, "org_role": "member", "display_name": "Дежурный"},
+    ])
+    sent = []
+
+    def send(_token, _secret, chat, body, *_args, **options):
+        sent.append((chat, body, options))
+        return telegram.BotSendResult("sent", message_id=200)
+
+    monkeypatch.setattr(telegram, "send_bot_message", send)
+    queue_update(1, 100, "Вопрос владельца")
+    assert intake.process_next_business_update() is not None
+
+    with staff_client(api_app) as staff:
+        def inbox_row():
+            row, = staff.get("/inbox/conversations").json()
+            return row
+
+        contact = f"/contacts/{inbox_row()['contact_uuid']}"
+        thread = f"{contact}/messages"
+        original, = staff.get(thread).json()
+        assert inbox_row()["requires_reply"] is True
+        assert staff.put(f"{contact}/assignee", json={"user_id": str(uuid4())}).status_code == 422
+        assert staff.put(f"{contact}/assignee", json={"user_id": assignee}).status_code == 200
+        assert inbox_row()["assignee_user_id"] == assignee
+        note_key = {"Idempotency-Key": str(uuid4())}
+        note_body = {"body": "Заметка для смены"}
+        note = staff.post(f"{contact}/notes", json=note_body, headers=note_key)
+        assert note.status_code == 201 and note.json()["is_internal_note"] is True
+        assert staff.post(f"{contact}/notes", json=note_body, headers=note_key).json()["uuid"] == note.json()["uuid"]
+        assert not delivery.process_next_delivery(factory)
+
+        reply = staff.post(thread, headers={"Idempotency-Key": str(uuid4())},
+                           data={"text": "Ответ", "reply_to_message_uuid": original["uuid"]})
+        assert reply.status_code == 201, reply.text
+        assert inbox_row()["requires_reply"] is True
+        assert delivery.process_next_delivery(factory)
+        assert sent == [(42, "Ответ", {"reply_to_message_id": 100})]
+        assert inbox_row()["requires_reply"] is False
+        message_id = reply.json()["uuid"]
+        assert next(m for m in staff.get(thread).json() if m["uuid"] == message_id)["reply_source"]["preview"] == "Вопрос владельца"
+
+        changes = []
+
+        def update_message(_token, method, body):
+            changes.append((method, body))
+            return "rejected" if method == "deleteMessage" and len(changes) == 2 else "confirmed"
+
+        monkeypatch.setattr(telegram, "update_bot_message", update_message)
+        path = f"/messages/{message_id}"
+        with staff_client(api_app, "editor@example.test") as editor:
+            assert editor.delete(path).status_code == 404
+        edited = staff.patch(f"{path}/content", json={"body": "Исправленный ответ"})
+        assert edited.status_code == 200 and edited.json()["edited_at"] is not None, edited.text
+        assert staff.delete(path).status_code == 409
+        deleted = staff.delete(path)
+        assert deleted.status_code == 200 and deleted.json()["deleted_at"] and deleted.json()["body"] is None, deleted.text
+        assert staff.delete(path).status_code == 200
+        assert changes == [
+            ("editMessageText", {"chat_id": 42, "message_id": 200, "text": "Исправленный ответ"}),
+            ("deleteMessage", {"chat_id": 42, "message_id": 200}),
+            ("deleteMessage", {"chat_id": 42, "message_id": 200}),
+        ]
+        assert inbox_row()["requires_reply"] is True
+
+        queue_update(2, 101, "Ещё вопрос", reply_to_message={"message_id": 200})
+        assert intake.process_next_business_update() is not None
+        quoted = next(message for message in staff.get(thread).json() if message["telegram_message_id"] == 101)
+        assert quoted["reply_source"]["uuid"] == message_id
+        assert quoted["reply_source"]["deleted"] is True and quoted["reply_source"]["preview"] is None
 
 
 def test_messages_deduplicate_and_keep_the_newest_edit(
@@ -489,7 +571,8 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
 
     paths = api_app.openapi()["paths"]
     assert set(paths["/messages/{message_id}/file"]) == {"get"}
-    assert set(paths["/messages/{message_id}"]) == {"patch"}
+    assert set(paths["/messages/{message_id}"]) == {"patch", "delete"}
+    assert set(paths["/messages/{message_id}/content"]) == {"patch"}
 
 
 def test_gallery_save_preserves_message_provenance_and_independent_files(api_app, staff_client, monkeypatch):

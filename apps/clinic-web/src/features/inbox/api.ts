@@ -9,6 +9,7 @@ export type ConversationMessagePage = Schemas["ConversationMessagePage"];
 export type ClinicBotRecord = Schemas["ClinicBotRead"];
 export type InboxConversation = Schemas["InboxConversationRead"];
 export type InboxUnreadCount = Schemas["InboxUnreadCount"];
+export type ConversationStaffMember = Schemas["ConversationStaffMember"];
 export type MessagingRecipient = Schemas["MessagingRecipient"];
 export type MessagingRecipients = Schemas["MessagingRecipientsRead"];
 type MessageEncounterLinks = operations["read_message_encounter_links_encounter_message_links_get"]["responses"][200]["content"]["application/json"];
@@ -64,12 +65,24 @@ export const inboxApi = {
       true,
       { "Idempotency-Key": idempotencyKey },
     ),
-  retryMessage: (messageId: string) =>
+  retryMessage: (messageId: string, withoutReply = false) =>
     apiRequest<ConversationMessage>(
-      `/messages/${messageId}/retry`,
+      `/messages/${messageId}/retry${withoutReply ? "?without_reply=true" : ""}`,
       { method: "POST" },
       "Не удалось повторить отправку",
     ),
+  editMessage: (messageId: string, body: string) =>
+    api.patch<ConversationMessage>(`/messages/${messageId}/content`, { body }, "Не удалось изменить сообщение"),
+  deleteMessage: (messageId: string) =>
+    apiRequest<ConversationMessage>(`/messages/${messageId}`, { method: "DELETE" }, "Не удалось удалить сообщение"),
+  addNote: (contactId: string, body: string, key: string) =>
+    apiRequest<ConversationMessage>(`/contacts/${contactId}/notes`, {
+      method: "POST", headers: { "Idempotency-Key": key, "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    }, "Не удалось добавить заметку"),
+  staff: () => api.get<ConversationStaffMember[]>("/inbox/staff", "Не удалось загрузить сотрудников клиники"),
+  assign: (contactId: string, userId: string | null) =>
+    api.put<Schemas["ConversationAssignment"]>(`/contacts/${contactId}/assignee`, { user_id: userId }, "Не удалось назначить ответственного"),
   updateMessagePatient: (messageId: string, patientUuid: string | null) =>
     api.patch<ConversationMessage>(
       `/messages/${messageId}`,

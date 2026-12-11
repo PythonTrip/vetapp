@@ -100,7 +100,7 @@ def send_bot_message(
     attachment_kind: AttachmentKind | None = None,
     attachment_file_name: str | None = None,
     *, reply_markup: dict | None = None, body_parse_mode: Literal["HTML"] | None = None,
-    command_file: bool = False,
+    command_file: bool = False, reply_to_message_id: int | None = None,
 ) -> BotSendResult:
     if attachment_kind in INBOUND_ONLY_KINDS:
         return BotSendResult("failed", error=INBOUND_ONLY_ERROR)
@@ -132,6 +132,12 @@ def send_bot_message(
             "data": data,
             "files": {field: (file_name, payload, content_type)},
         }
+    if reply_to_message_id is not None:
+        reply_parameters = {"message_id": reply_to_message_id, "allow_sending_without_reply": False}
+        if attachment is None:
+            request_body["json"]["reply_parameters"] = reply_parameters
+        else:
+            data["reply_parameters"] = json.dumps(reply_parameters)
     url = _bot_api_url(token, method)
     if url is None:
         return BotSendResult("failed", error="Недоступен токен бота")
@@ -160,6 +166,21 @@ def send_bot_message(
                 return BotSendResult("retry", retry_after=retry_after, error=error)
             return BotSendResult("failed", error=error)
     return BotSendResult("unconfirmed")
+
+
+def update_bot_message(token: str, method: str, body: dict) -> Literal["confirmed", "not_modified", "rejected", "unconfirmed"]:
+    payload = _call_bot_api(token, method, body)
+    if not isinstance(payload, dict):
+        return "unconfirmed"
+    if payload.get("ok") is True:
+        return "confirmed"
+    if payload.get("ok") is False and payload.get("error_code") in {400, 401, 403, 429}:
+        description = payload.get("description")
+        if method in {"editMessageText", "editMessageCaption"} and isinstance(description, str):
+            if "message is not modified" in description:
+                return "not_modified"
+        return "rejected"
+    return "unconfirmed"
 
 
 def download_bot_file(token: str, file_id: str, max_bytes: int) -> bytes | None:

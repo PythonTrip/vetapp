@@ -174,6 +174,61 @@ def test_read_cursor_is_private_and_advances_through_send_replay(delivery_app, s
         assert not unread(author)
 
 
+@pytest.mark.parametrize(("method", "field"), [("editMessageText", "text"), ("editMessageCaption", "caption")])
+def test_staff_edit_reconciles_telegram_after_a_lost_response(delivery_app, staff_client, monkeypatch, method, field):
+    thread = _contact(42)
+    monkeypatch.setattr(
+        telegram, "send_bot_message", lambda *args, **kwargs: telegram.BotSendResult("sent", message_id=200),
+    )
+    remote_body = "Первый текст"
+    lose_response = False
+
+    def edit_telegram(_token, actual_method, payload):
+        nonlocal remote_body
+        assert actual_method == method
+        assert payload["chat_id"] == 42 and payload["message_id"] == 200
+        if payload[field] == remote_body:
+            return {"ok": False, "error_code": 400, "description": "Bad Request: message is not modified"}
+        remote_body = payload[field]
+        if lose_response:
+            return None
+        return {"ok": True, "result": {"message_id": 200}}
+
+    monkeypatch.setattr(telegram, "_call_bot_api", edit_telegram)
+    files = {"file": ("sample.pdf", b"%PDF-test", "application/pdf")} if field == "caption" else None
+    with staff_client(delivery_app) as staff:
+        sent = _send(staff, thread, "reply", data={"text": remote_body}, files=files)
+        assert sent.status_code == 201, sent.text
+        assert process_next_delivery(get_session_factory())
+        message_id = sent.json()["uuid"]
+        path = f"/messages/{message_id}/content"
+
+        unchanged = staff.patch(path, json={"body": "Первый текст"})
+        assert unchanged.status_code == 200 and unchanged.json()["edited_at"] is None
+
+        lose_response = True
+        assert staff.patch(path, json={"body": "Другой текст"}).status_code == 503
+        assert remote_body == "Другой текст"
+        stored = _stored(message_id)
+        assert stored.body == "Первый текст" and stored.edited_at is None
+
+        lose_response = False
+        restored = staff.patch(path, json={"body": "Первый текст"})
+        assert restored.status_code == 200, restored.text
+        assert remote_body == "Первый текст"
+        assert restored.json()["edited_at"] is not None
+
+        lose_response = True
+        assert staff.patch(path, json={"body": "Другой текст"}).status_code == 503
+        assert _stored(message_id).body == "Первый текст"
+        confirmed = staff.patch(path, json={"body": "Другой текст"})
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["body"] == "Другой текст"
+        edited_at = confirmed.json()["edited_at"]
+        assert edited_at and edited_at != restored.json()["edited_at"]
+        assert staff.patch(path, json={"body": "Другой текст"}).json()["edited_at"] == edited_at
+
+
 def test_staff_composition_and_send_gate(delivery_app, staff_client, monkeypatch):
     path = _contact(42)
     previous = _contact(43, bot_id=BOT_ID - 1)
@@ -792,7 +847,12 @@ def test_visit_summary_queues_an_immutable_preview_and_gallery_files(delivery_ap
                 assert db.get(VisitSummaryArtifact, UUID(artifact_id)).sent_message_uuid is None
                 assert db.scalar(select(ConversationMessage).where(ConversationMessage.direction == "outbound")) is None
 
-        queued = _send(staff, path, "confirmed", data=send)
+        source_id = UUID(staff.get(path).json()[0]["uuid"])
+        with get_session_factory().begin() as db:
+            source = db.get_one(ConversationMessage, source_id)
+            source.telegram_chat_id = 9201
+            source.telegram_message_id = 10
+        queued = _send(staff, path, "confirmed", data={**send, "reply_to_message_uuid": str(source_id)})
         assert queued.status_code == 201, queued.text
         message_id = queued.json()["uuid"]
         assert _send(staff, path, "confirmed", data=send).json()["uuid"] == message_id
@@ -807,6 +867,40 @@ def test_visit_summary_queues_an_immutable_preview_and_gallery_files(delivery_ap
                 (None, "attachment-1.jpg", "queued"),
             ]
             assert [resolve_file(m.attachment_storage_key).read_bytes() for m in messages] == [document.content, jpeg]
+            photo_message_id = str(messages[1].uuid)
+
+        attempts = []
+
+        def telegram_post(url, **kwargs):
+            file_name = next(iter(kwargs["files"].values()))[0]
+            attempts.append(file_name)
+            if "reply_parameters" in kwargs["data"]:
+                assert json.loads(kwargs["data"]["reply_parameters"])["message_id"] == 10
+                return httpx.Response(400, json={"ok": False, "description": "Bad Request: message to be replied not found"})
+            if attempts.count("attachment-1.jpg") == 1:
+                return httpx.Response(400, json={"ok": False, "description": "Bad Request: photo unavailable"})
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 100 + len(attempts)}})
+
+        monkeypatch.setattr(telegram.httpx, "post", telegram_post)
+        assert process_next_delivery(get_session_factory())
+        assert _stored(message_id).delivery_status == "failed"
+        assert _stored(photo_message_id).delivery_status == "queued"
+        assert not process_next_delivery(get_session_factory())
+        assert attempts == ["visit-summary.pdf"]
+
+        retry = staff.post(f"/messages/{message_id}/retry?without_reply=true")
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["reply_telegram_message_id"] is None
+        assert retry.json()["reply_source"] is None
+        assert process_next_delivery(get_session_factory())
+        assert process_next_delivery(get_session_factory())
+        assert _stored(message_id).delivery_status == "sent"
+        assert _stored(photo_message_id).delivery_status == "failed"
+
+        assert staff.post(f"/messages/{photo_message_id}/retry").status_code == 200
+        assert process_next_delivery(get_session_factory())
+        assert _stored(photo_message_id).delivery_status == "sent"
+        assert attempts == ["visit-summary.pdf", "visit-summary.pdf", "attachment-1.jpg", "attachment-1.jpg"]
         new_preview = staff.post(previews, json={"sections": ["plan"]})
         assert new_preview.status_code == 201 and new_preview.json()["uuid"] != artifact_id
         assert staff.get(preview_file).content == document.content

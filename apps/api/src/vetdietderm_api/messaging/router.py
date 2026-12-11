@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import Annotated
 from uuid import UUID
 
@@ -5,10 +6,11 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from loguru import logger
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, selectinload, with_expression
+from sqlalchemy.orm import Session, aliased, selectinload, with_expression
 
 from vetdietderm_api.attachments import storage
 from vetdietderm_api.attachments.models import Attachment
+from vetdietderm_api.auth import organization_members
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
 from vetdietderm_api.encounters import visit_summary
@@ -21,6 +23,7 @@ from vetdietderm_api.messaging.content import (
     message_file_from_storage,
     store_message_file,
     validate_staff_composition,
+    validate_staff_text,
 )
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ClinicReplyTemplate, ConversationMessage
 from vetdietderm_api.messaging.read_state import advance_read_cursor, unread_conversation_count, unread_message_exists
@@ -32,22 +35,29 @@ from vetdietderm_api.messaging.schemas import (
     ContactUpdate,
     ConversationMessagePage,
     ConversationMessageRead,
+    ConversationAssignment,
     ConversationReadMark,
+    ConversationStaffMember,
     InboxConversationRead,
     InboxUnreadCount,
     MessagePatientUpdate,
+    MessageEdit,
     MessagingRecipient,
     MessagingRecipientsRead,
     PatientConversationLink,
     ReplyTemplateCreate,
     ReplyTemplatePatch,
     ReplyTemplateRead,
+    StaffNoteCreate,
 )
+from vetdietderm_api.owners import telegram
+from vetdietderm_api.owners.bot_crypto import decrypt_credential
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.owners.schemas import ClinicBotStatus
 from vetdietderm_api.patients import repository as patients
 from vetdietderm_api.patients.models import Client, Patient
 from vetdietderm_api.patients.schemas import ClientCreate
+from vetdietderm_api.settings import get_settings
 from vetdietderm_bot_builder.intake_runtime import PROMPT_EXPIRED, STAFF_INTERRUPTED, interrupt_intake
 
 router = APIRouter()
@@ -162,7 +172,7 @@ def mark_contact_read(
     user_id = UUID(str(request.state.user["user_id"]))
     through = body.through_message_uuid
     _, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db, for_update=through is None)
-    messages = clinic_messages(clinic_id).where(ConversationMessage.conversation_uuid == conversation_uuid)
+    messages = clinic_messages(clinic_id, include_notes=True).where(ConversationMessage.conversation_uuid == conversation_uuid)
     message = None
     if through is None:
         if db.scalar(select(messages.exists())):
@@ -176,8 +186,24 @@ def mark_contact_read(
 
 
 def messages_with_patient(clinic_id: UUID):
+    source = aliased(ConversationMessage)
+    message = ConversationMessage
+    reply_source = select(func.jsonb_build_object(
+        "uuid", source.uuid,
+        "label", func.coalesce(source.author_label, ClinicContact.local_name),
+        "preview", func.left(func.coalesce(
+            func.nullif(source.body, ""), source.attachment_file_name,
+        ), 180),
+        "deleted", source.deleted_at.is_not(None),
+    )).where(
+        source.clinic_id == message.clinic_id,
+        source.conversation_uuid == message.conversation_uuid,
+        source.bot_id == func.coalesce(message.bot_id, message.target_bot_id),
+        source.telegram_chat_id == message.telegram_chat_id,
+        source.telegram_message_id == message.reply_telegram_message_id,
+    ).correlate(message, ClinicContact).scalar_subquery()
     return (
-        clinic_messages(clinic_id)
+        clinic_messages(clinic_id, include_notes=True)
         .outerjoin(
             Patient,
             (Patient.uuid == ConversationMessage.patient_uuid)
@@ -186,6 +212,7 @@ def messages_with_patient(clinic_id: UUID):
         )
         .options(
             with_expression(ConversationMessage.patient_current, Patient.uuid.is_not(None)),
+            with_expression(ConversationMessage.reply_source, reply_source),
             selectinload(ConversationMessage.gallery_sources),
         )
     )
@@ -312,10 +339,13 @@ def send_contact_message(
     file: Annotated[list[UploadFile] | None, File(max_length=1)] = None,
     gallery_attachment_id: Annotated[UUID | None, Form()] = None,
     visit_summary_artifact_id: Annotated[UUID | None, Form()] = None,
+    reply_to_message_uuid: Annotated[UUID | None, Form()] = None,
 ) -> ConversationMessageRead:
     clinic_id = UUID(str(request.state.tenant_id))
     user = request.state.user
     user_id = UUID(str(user["user_id"]))
+    if idempotency_key.startswith("note:"):
+        raise HTTPException(422, "Недопустимый ключ отправки")
     # Serialize identical sends through file storage and let replays find the row
     # even if its bot has since been disconnected or replaced.
     contact, conversation_uuid = get_clinic_contact(contact_id, clinic_id, db, for_update=True)
@@ -355,12 +385,26 @@ def send_contact_message(
         raise HTTPException(422, "Подключите бота клиники")
     if not db.scalar(select(_heard_current_bot(clinic_id, conversation_uuid, bot_id))):
         raise HTTPException(422, "Контакт ещё не писал текущему боту клиники")
+    reply_telegram_message_id = None
+    if reply_to_message_uuid is not None:
+        reply_telegram_message_id = db.scalar(select(ConversationMessage.telegram_message_id).where(
+            ConversationMessage.uuid == reply_to_message_uuid,
+            ConversationMessage.clinic_id == clinic_id,
+            ConversationMessage.conversation_uuid == conversation_uuid,
+            ConversationMessage.telegram_chat_id == contact.telegram_chat_id,
+            ConversationMessage.bot_id == bot_id,
+            ConversationMessage.deleted_at.is_(None),
+            ConversationMessage.is_internal_note.is_(False),
+        ).with_for_update(read=True))
+        if reply_telegram_message_id is None:
+            raise HTTPException(409, "Исходное сообщение недоступно для ответа в Telegram")
 
     display_name = user.get("display_name")
     storage_keys = []
 
     def queue_message(
         message_body: str | None, message_file: MessageFile | None, key: str | None,
+        reply_id: int | None = None, part: int = 0,
     ) -> ConversationMessage:
         message = ConversationMessage(
             clinic_id=clinic_id,
@@ -377,6 +421,9 @@ def send_contact_message(
             delivery_status="queued",
             idempotency_key=key,
             target_bot_id=bot_id,
+            reply_telegram_message_id=reply_id,
+            reply_group=artifact.uuid if artifact is not None else None,
+            reply_index=part if artifact is not None else None,
         )
         if message_file is not None:
             storage_keys.append(store_message_file(message, message_file))
@@ -386,11 +433,11 @@ def send_contact_message(
     committing_message_id = None
     try:
         interrupt_intake(db, conversation_uuid)
-        message = queue_message(body, attachment, idempotency_key)
+        message = queue_message(body, attachment, idempotency_key, reply_telegram_message_id)
         last_message = message
         for index, item in enumerate(summary_attachments, start=1):
             message_file = _visit_summary_file(item.storage_key, visit_summary.attachment_name(index, item.storage_key))
-            last_message = queue_message(None, message_file, None)
+            last_message = queue_message(None, message_file, None, part=index)
         db.flush()
         if artifact is not None:
             artifact.sent_message_uuid = message.uuid
@@ -422,8 +469,138 @@ def send_contact_message(
     return result
 
 
+@contacts.post("/{contact_id}/notes", status_code=201)
+def add_internal_note(
+    contact_id: UUID, body: StaffNoteCreate, request: Request, db: DatabaseSession,
+    idempotency_key: Annotated[UUID, Header()],
+) -> ConversationMessageRead:
+    clinic_id = UUID(str(request.state.tenant_id))
+    user = request.state.user
+    user_id = UUID(str(user["user_id"]))
+    _, conversation_id = get_clinic_contact(contact_id, clinic_id, db, for_update=True)
+    key = f"note:{idempotency_key}"
+    note = db.scalar(select(ConversationMessage).where(
+        ConversationMessage.clinic_id == clinic_id,
+        ConversationMessage.conversation_uuid == conversation_id,
+        ConversationMessage.idempotency_key == key,
+        ConversationMessage.is_internal_note.is_(True),
+    ))
+    if note is not None:
+        if note.author_user_id != user_id or note.body != body.body:
+            raise HTTPException(409, "Ключ уже используется другой заметкой")
+        note.patient_current = False
+        return ConversationMessageRead.model_validate(note)
+    note = ConversationMessage(
+        clinic_id=clinic_id, conversation_uuid=conversation_id, direction="outbound", channel="telegram",
+        origin="telegram", occurred_at=utc_now(), is_internal_note=True, body=body.body,
+        author_user_id=user_id, author_label=user.get("display_name") or user["email"],
+        patient_current=False, idempotency_key=key,
+    )
+    db.add(note)
+    db.flush()
+    advance_read_cursor(db, clinic_id, user_id, conversation_id, note)
+    result = ConversationMessageRead.model_validate(note)
+    db.commit()
+    return result
+
+
+@inbox.get("/staff")
+def list_assignable_staff(request: Request) -> list[ConversationStaffMember]:
+    staff = []
+    for member in organization_members(request):
+        if not isinstance(member, dict) or member.get("org_role") not in {"owner", "admin", "member"}:
+            continue
+        if member.get("account_status", "active") != "active" or member.get("status", "active") != "active":
+            continue
+        label = member.get("display_name") or member.get("email")
+        if isinstance(label, str) and label and member.get("user_id"):
+            staff.append(ConversationStaffMember(user_id=member["user_id"], label=label))
+    return sorted(staff, key=lambda member: member.label.casefold())
+
+
+@contacts.put("/{contact_id}/assignee")
+def assign_conversation(
+    contact_id: UUID, body: ConversationAssignment, request: Request, db: DatabaseSession,
+) -> ConversationAssignment:
+    if body.user_id is not None and all(member.user_id != body.user_id for member in list_assignable_staff(request)):
+        raise HTTPException(422, "Выберите действующего сотрудника клиники с правом отвечать")
+    _, conversation_id = get_clinic_contact(contact_id, UUID(str(request.state.tenant_id)), db, for_update=True)
+    conversation = db.get_one(ClinicConversation, conversation_id)
+    conversation.assignee_user_id = body.user_id
+    db.commit()
+    return body
+
+
+def _change_sent_message(
+    message_id: UUID, request: Request, db: Session, edit: MessageEdit | None,
+) -> ConversationMessageRead:
+    clinic_id = UUID(str(request.state.tenant_id))
+    author = UUID(str(request.state.user["user_id"]))
+    bot = db.get(ClinicBot, clinic_id, with_for_update={"read": True})
+    message = db.scalar(messages_with_patient(clinic_id).where(
+        ConversationMessage.uuid == message_id,
+        ConversationMessage.author_user_id == author,
+        ConversationMessage.direction == "outbound",
+        ConversationMessage.origin == "telegram",
+        ConversationMessage.is_internal_note.is_(False),
+        ConversationMessage.delivery_status == "sent",
+    ).with_for_update(of=ConversationMessage))
+    if message is None:
+        raise HTTPException(404, "Отправленное вами сообщение не найдено")
+    if message.deleted_at is not None:
+        if edit is None:
+            return ConversationMessageRead.model_validate(message)
+        raise HTTPException(409, "Сообщение удалено")
+    if bot is None or _connected_bot_id(bot) != message.bot_id or not message.bot_id or not message.telegram_message_id:
+        raise HTTPException(409, "Сообщение недоступно в текущем боте клиники")
+    token = decrypt_credential(bot.token, get_settings().CLINIC_BOT_ENCRYPTION_KEY)
+    if token is None or message.telegram_chat_id is None:
+        raise HTTPException(409, "Бот клиники недоступен")
+    payload = {"chat_id": message.telegram_chat_id, "message_id": message.telegram_message_id}
+    method = "deleteMessage"
+    body = None
+    if edit is not None:
+        caption = message.has_attachment
+        body = validate_staff_text(edit.body, has_attachment=caption)
+        method, field = ("editMessageCaption", "caption") if caption else ("editMessageText", "text")
+        payload[field] = body or ""
+    result = telegram.update_bot_message(token, method, payload)
+    if result == "unconfirmed":
+        raise HTTPException(503, "Telegram не подтвердил изменение. Повторите попытку")
+    if result == "rejected":
+        if edit is None and utc_now() - message.occurred_at >= timedelta(hours=48):
+            raise HTTPException(409, "Telegram позволяет удалять сообщения в течение 48 часов после отправки")
+        raise HTTPException(409, "Telegram отклонил редактирование" if edit else "Telegram отклонил удаление")
+    if result == "not_modified" and body == message.body:
+        return ConversationMessageRead.model_validate(message)
+    message.body = body
+    if edit is not None:
+        message.edited_at = utc_now()
+    else:
+        message.deleted_at = utc_now()
+        message.attachment_content_type = None
+        message.attachment_file_name = None
+        message.attachment_kind = None
+        message.unsupported_attachment = False
+    updated = ConversationMessageRead.model_validate(message)
+    db.commit()
+    return updated
+
+
+@messages.patch("/{message_id}/content")
+def edit_sent_message(message_id: UUID, body: MessageEdit, request: Request, db: DatabaseSession) -> ConversationMessageRead:
+    return _change_sent_message(message_id, request, db, body)
+
+
+@messages.delete("/{message_id}")
+def delete_sent_message(message_id: UUID, request: Request, db: DatabaseSession) -> ConversationMessageRead:
+    return _change_sent_message(message_id, request, db, None)
+
+
 @messages.post("/{message_id}/retry", responses={409: {"description": "Message is not failed"}})
-def retry_message(message_id: UUID, request: Request, db: DatabaseSession) -> ConversationMessageRead:
+def retry_message(
+    message_id: UUID, request: Request, db: DatabaseSession, without_reply: bool = False,
+) -> ConversationMessageRead:
     clinic_id = UUID(str(request.state.tenant_id))
     message = db.scalar(
         messages_with_patient(clinic_id)
@@ -436,6 +613,11 @@ def retry_message(message_id: UUID, request: Request, db: DatabaseSession) -> Co
         raise HTTPException(409, "Повторить можно только неудачную отправку")
     if message.delivery_error in (STAFF_INTERRUPTED, PROMPT_EXPIRED):
         raise HTTPException(409, message.delivery_error)
+    if without_reply:
+        if message.reply_telegram_message_id is None:
+            raise HTTPException(409, "В сообщении нет цитаты")
+        message.reply_telegram_message_id = None
+        message.reply_source = None
     message.delivery_status = "queued"
     message.delivery_attempt_count = 0
     message.next_attempt_at = None
@@ -490,7 +672,7 @@ def get_message_file(message_id: UUID, request: Request, db: DatabaseSession) ->
         .where(ConversationMessage.uuid == message_id, ConversationMessage.clinic_id == UUID(str(request.state.tenant_id)))
         .with_for_update(read=True)
     )
-    if message is None or message.attachment_storage_key is None:
+    if message is None or not message.has_attachment:
         raise HTTPException(404, "Файл не найден")
     try:
         payload = storage.resolve_file(message.attachment_storage_key).read_bytes()
@@ -606,6 +788,8 @@ def _latest_message_rows(clinic_id: UUID):
             ConversationMessage.occurred_at.label("occurred_at"),
             ConversationMessage.uuid.label("message_uuid"),
             ConversationMessage.body.label("body"),
+            ConversationMessage.deleted_at.label("deleted_at"),
+            ConversationMessage.is_internal_note.label("is_internal_note"),
             ConversationMessage.attachment_storage_key.label("attachment_storage_key"),
             ConversationMessage.attachment_content_type.label("attachment_content_type"),
             ConversationMessage.attachment_kind.label("attachment_kind"),
@@ -625,6 +809,8 @@ def _latest_message_rows(clinic_id: UUID):
             ranked.c.occurred_at,
             ranked.c.message_uuid,
             ranked.c.body,
+            ranked.c.deleted_at,
+            ranked.c.is_internal_note,
             ranked.c.attachment_storage_key,
             ranked.c.attachment_content_type,
             ranked.c.attachment_kind,
@@ -655,16 +841,24 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
     clinic_id = UUID(str(request.state.tenant_id))
     user_id = UUID(str(request.state.user["user_id"]))
     latest = _latest_message_rows(clinic_id)
-    # Only a staff send clears a handoff. Bot acknowledgements and read cursors
-    # can change independently of whether the shift still owes a reply.
-    marker = and_(ConversationMessage.author_user_id.is_(None),
-                  ConversationMessage.idempotency_key.startswith("handoff:"))
-    requires_reply = select(marker).where(
-        ConversationMessage.conversation_uuid == ClinicConversation.uuid,
-        ConversationMessage.clinic_id == clinic_id,
-        ConversationMessage.direction == "outbound",
-        or_(marker, ConversationMessage.author_user_id.is_not(None)),
-    ).order_by(ConversationMessage.occurred_at.desc(), ConversationMessage.uuid.desc()).limit(1).scalar_subquery()
+    incoming = aliased(ConversationMessage)
+    reply = aliased(ConversationMessage)
+    handoff = and_(incoming.direction == "outbound", incoming.author_user_id.is_(None),
+                   incoming.idempotency_key.startswith("handoff:"))
+    answered = select(reply.uuid).where(
+        reply.clinic_id == incoming.clinic_id,
+        reply.conversation_uuid == incoming.conversation_uuid,
+        reply.author_user_id.is_not(None),
+        reply.delivery_status == "sent",
+        reply.deleted_at.is_(None),
+        reply.created_at >= incoming.created_at,
+    ).correlate(incoming).exists()
+    requires_reply = select(incoming.uuid).where(
+        incoming.conversation_uuid == ClinicConversation.uuid,
+        incoming.clinic_id == clinic_id,
+        or_(incoming.opens_reply_request, handoff),
+        ~answered,
+    ).correlate(ClinicConversation).exists()
     rows = db.execute(
         select(
             ClinicConversation,
@@ -672,6 +866,8 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
             Client.name,
             latest.c.occurred_at,
             latest.c.body,
+            latest.c.deleted_at,
+            latest.c.is_internal_note,
             latest.c.attachment_storage_key,
             latest.c.attachment_content_type,
             latest.c.attachment_kind,
@@ -695,11 +891,22 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
     ).all()
     names = _patient_names(db, clinic_id, {contact.client_uuid for _, contact, *_ in rows if contact.client_uuid})
     listed: list[InboxConversationRead] = []
-    for conversation, contact, client_name, occurred_at, body, storage_key, content_type, kind, file_name, unsupported, pending in rows:
+    for conversation, contact, client_name, occurred_at, body, deleted, note, storage_key, content_type, kind, file_name, unsupported, pending in rows:
+        preview = None
+        if deleted:
+            preview = "Сообщение удалено"
+        elif note:
+            preview = "Внутренняя заметка"
+        elif occurred_at:
+            preview = conversation_preview(
+                body, has_attachment=storage_key is not None, content_type=content_type,
+                attachment_kind=kind, attachment_file_name=file_name, unsupported_attachment=bool(unsupported),
+            )
         listed.append(InboxConversationRead(
             contact_uuid=contact.uuid,
             conversation_uuid=conversation.uuid,
             requires_reply=bool(pending),
+            assignee_user_id=conversation.assignee_user_id,
             local_name=contact.local_name,
             profile_name=contact.profile_name,
             username=contact.username,
@@ -707,14 +914,7 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
             client_name=client_name,
             patient_names=names.get(contact.client_uuid, []) if contact.client_uuid else [],
             latest_at=occurred_at,
-            preview=None if occurred_at is None else conversation_preview(
-                body,
-                has_attachment=storage_key is not None,
-                content_type=content_type,
-                attachment_kind=kind,
-                attachment_file_name=file_name,
-                unsupported_attachment=bool(unsupported),
-            ),
+            preview=preview,
             unread=unread_message_exists(db, clinic_id, user_id, conversation.uuid),
         ))
     return listed

@@ -159,6 +159,9 @@ export const MessageBubble = React.memo(function MessageBubble({
   onSaveToGallery,
   onLinkEncounter,
   gallerySaveBlock,
+  onReply,
+  onChangeMessage,
+  onOpenSource,
 }: {
   message: ConversationMessage;
   continuesGroup?: boolean;
@@ -172,6 +175,9 @@ export const MessageBubble = React.memo(function MessageBubble({
   onSaveToGallery?: (messageId: string) => void;
   onLinkEncounter?: (messageId: string, patientId: string) => void;
   gallerySaveBlock?: string;
+  onReply?: () => void;
+  onChangeMessage?: (mode: "edit" | "delete") => void;
+  onOpenSource?: (messageId: string) => void;
 }) {
   const [retryError, setRetryError] = React.useState<string | null>(null);
   const [tagError, setTagError] = React.useState<string | null>(null);
@@ -197,7 +203,10 @@ export const MessageBubble = React.memo(function MessageBubble({
   const encounterLabel = linkedCount > 0 ? `Связано с приёмами · ${linkedCount}` : "Связать с приёмом";
 
   const canSave = canWrite && message.gallery_eligible && onSaveToGallery && !source;
-  const hasActions = Boolean(attachment.url || (canWrite && (choices.length || message.patient_uuid || canSave)));
+  const hasActions = !message.deleted_at && !message.is_internal_note && Boolean(
+    onReply || onChangeMessage || attachment.url || (canWrite && (choices.length || message.patient_uuid || canSave)),
+  );
+  const reply = message.reply_source;
 
   async function retry() {
     setRetryError(null);
@@ -236,9 +245,9 @@ export const MessageBubble = React.memo(function MessageBubble({
     <article onContextMenu={(event) => {
       if (hasActions && event.currentTarget.contains(event.target as Node)) { event.preventDefault(); setActionsOpen(true); }
     }} data-message-id={message.uuid} data-direction={message.direction} className={cn("flex flex-col gap-1", outbound ? "items-end" : "items-start")}>
-      {message.author_label && !continuesGroup ? <p className="px-1 text-xs text-muted-foreground">{message.author_label}</p> : null}
+      {message.author_label && (!continuesGroup || message.is_internal_note) ? <p className="px-1 text-xs text-muted-foreground">{message.author_label}</p> : null}
       <div className={cn("group/message flex max-w-full min-w-0 items-start gap-1 sm:max-w-[min(92%,32rem)]", outbound && "flex-row-reverse")}>
-        {canWrite && onToggleSelection ? (
+        {canWrite && onToggleSelection && !message.is_internal_note && !message.deleted_at ? (
           <label className="grid size-8 shrink-0 cursor-pointer place-items-center any-pointer-coarse:size-11">
             <input type="checkbox" className="size-4 accent-primary" aria-label="Выбрать сообщение" checked={selected} onChange={() => onToggleSelection(message.uuid)} />
           </label>
@@ -248,14 +257,28 @@ export const MessageBubble = React.memo(function MessageBubble({
           outbound ? "rounded-br-sm bg-accent" : "rounded-bl-sm border border-border bg-card",
           attachment.kind === "image" && "p-1",
           continuesGroup && (outbound ? "rounded-tr-sm" : "rounded-tl-sm"),
+          message.is_internal_note && "border border-border bg-muted",
         )}>
+          {message.is_internal_note && <p className="mb-1 text-xs font-medium">Внутренняя заметка</p>}
+          {!message.deleted_at && message.reply_telegram_message_id != null && (
+            <div className="mb-1 border-s-2 border-primary/60 ps-2 text-xs text-muted-foreground">
+              {reply ? (
+                <button type="button" className="block max-w-full text-start hover:text-foreground focus-visible:outline-ring"
+                  onClick={() => onOpenSource?.(reply.uuid)}>
+                  {!reply.deleted && reply.label && <span className="block font-medium">{reply.label}</span>}
+                  <span className="line-clamp-2">{reply.deleted ? "Сообщение удалено" : reply.preview || "Вложение"}</span>
+                </button>
+              ) : <span>Исходное сообщение недоступно</span>}
+            </div>
+          )}
           <MessageFile message={message} attachment={attachment} block={gallerySaveBlock} save={canSave ? () => onSaveToGallery(message.uuid) : undefined} />
           <div className={cn(!message.body && "text-end", attachment.kind === "image" && "px-1")}>
-            {message.body ? <span className="whitespace-pre-wrap">{message.body}</span> : null}
+            {message.deleted_at ? <span className="me-2 text-muted-foreground">Сообщение удалено</span>
+              : message.body ? <span className="whitespace-pre-wrap">{message.body}</span> : null}
             <span className={cn("inline-flex items-center gap-1 whitespace-nowrap align-baseline text-xs text-muted-foreground", message.body && "ms-2")}>
-              {message.direction === "inbound" && message.edited_at ? <span>изменено</span> : null}
+              {!message.deleted_at && message.edited_at ? <span>изменено</span> : null}
               <time className="tabular-nums" dateTime={message.occurred_at}>{time}</time>
-              {lines.length === 1 ? (
+              {!message.deleted_at && lines.length === 1 ? (
                 <span className="inline-flex" title={lines[0]}>
                   <DeliveryIcon aria-hidden="true" className="size-3" />
                   <span className="sr-only">{lines[0]}</span>
@@ -272,6 +295,16 @@ export const MessageBubble = React.memo(function MessageBubble({
               </Button>
             </PopoverTrigger>
             <PopoverContent aria-label="Действия с сообщением" align={outbound ? "end" : "start"} collisionPadding={8} className="max-h-(--radix-popover-content-available-height) w-56 overflow-y-auto p-1.5 shadow-sm">
+              {onReply && <Button type="button" variant="ghost" size="sm" className="w-full justify-start"
+                onClick={() => { setActionsOpen(false); onReply(); }}>Ответить</Button>}
+              {onChangeMessage && (
+                <>
+                  <Button type="button" variant="ghost" size="sm" className="w-full justify-start"
+                    onClick={() => { setActionsOpen(false); onChangeMessage("edit"); }}>Редактировать</Button>
+                  <Button type="button" variant="ghost" size="sm" className="w-full justify-start text-destructive"
+                    onClick={() => { setActionsOpen(false); onChangeMessage("delete"); }}>Удалить</Button>
+                </>
+              )}
               {attachment.url && <a href={attachment.url} download={message.attachment_file_name ?? true} className="flex h-9 items-center gap-2 rounded-md px-2 text-sm hover:bg-muted" onClick={() => setActionsOpen(false)}><Download className="size-4" />Скачать файл</a>}
               {canWrite && message.patient_uuid && onLinkEncounter ? (
                 <Button type="button" variant="ghost" size="sm" onClick={() => {

@@ -1,5 +1,6 @@
 "use client";
 
+import { InboxCreateClientForm } from "@/app/_components/inbox-create-client-form";
 import * as React from "react";
 import { CalendarPlus, Stethoscope } from "lucide-react";
 import { AppointmentEditor } from "@/features/appointments/components/appointment-editor";
@@ -23,5 +24,5 @@ export function InboxPatientActions({ patient }: { patient: PatientRecord }) {
 }
 
 export function ClinicInbox() {
-  return <InboxWorkspace PatientActions={InboxPatientActions} />;
+  return <InboxWorkspace CreateClientForm={InboxCreateClientForm} PatientActions={InboxPatientActions} />;
 }

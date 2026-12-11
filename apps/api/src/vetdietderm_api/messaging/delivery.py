@@ -169,6 +169,7 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
         later_reply = select(ConversationMessage.uuid).where(
             ConversationMessage.conversation_uuid == message.conversation_uuid,
             ConversationMessage.author_user_id.is_not(None),
+            ConversationMessage.is_internal_note.is_(False),
             ConversationMessage.direction == "outbound",
             ConversationMessage.occurred_at >= message.occurred_at,
         )
@@ -179,9 +180,21 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
             _fail(message, PROMPT_EXPIRED)
             return
     options = {"reply_markup": message.reply_markup} if message.reply_markup else {}
+    if message.reply_telegram_message_id is not None:
+        source = db.scalar(select(ConversationMessage).where(
+            ConversationMessage.clinic_id == message.clinic_id,
+            ConversationMessage.conversation_uuid == message.conversation_uuid,
+            ConversationMessage.bot_id == message.target_bot_id,
+            ConversationMessage.telegram_chat_id == message.telegram_chat_id,
+            ConversationMessage.telegram_message_id == message.reply_telegram_message_id,
+        ).with_for_update(of=ConversationMessage, read=True))
+        if source is None or source.deleted_at is not None:
+            _fail(message, "Исходное сообщение недоступно")
+            return
+        options["reply_to_message_id"] = message.reply_telegram_message_id
     if message.body_parse_mode == "HTML":
         options["body_parse_mode"] = "HTML"
-    if attachment is not None and message.reply_group is not None:
+    if attachment is not None and message.reply_group is not None and message.author_user_id is None:
         options["command_file"] = True
     result = telegram.send_bot_message(token, secret, chat_id, message.body, attachment,
                                        message.attachment_kind, file_name, **options)

@@ -5,14 +5,16 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, SquareCheck } from "lucide-react";
 import { useAuth } from "@/features/authentication/auth-provider";
 import type { AttachmentRecord } from "@/features/encounters/api";
-import { inboxApi, type ConversationMessage } from "@/features/inbox/api";
+import { inboxApi, type ConversationMessage, type InboxConversation } from "@/features/inbox/api";
 import { Composer } from "@/features/inbox/components/composer";
 import { useInboxBot } from "@/features/inbox/components/bot-status";
 import { ComplaintDraftDialog } from "@/features/inbox/components/complaint-draft-dialog";
+import { ConversationAssignee } from "@/features/inbox/components/conversation-assignee";
 import { EncounterLinkDialog } from "@/features/inbox/components/encounter-link-dialog";
 import { GallerySaveDialog } from "@/features/inbox/components/gallery-save-dialog";
 import { isButtonPressLine, MessageBubble } from "@/features/inbox/components/message-bubble";
-import { inboxMessagesQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
+import { MessageChangeDialog } from "@/features/inbox/components/message-change-dialog";
+import { inboxConversationsQueryKey, inboxDraftFor, inboxMessagesQueryKey, useInbox, useInboxContact } from "@/features/inbox/inbox-context";
 import { patientsApi, type PatientRecord } from "@/features/patients/api";
 import { ApiError } from "@/shared/api/client";
 import { retryUnlessClientError } from "@/shared/api/query";
@@ -23,6 +25,11 @@ const DAY_FORMAT = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "lo
 const EMPTY_PATIENTS: PatientRecord[] = [];
 const LINK_CLIENT_FIRST = "Сначала привяжите контакт к клиенту";
 const SAME_PATIENT = "Выберите сообщения с меткой одного пациента";
+
+function draftQuotePreview(message: ConversationMessage): string {
+  if (message.deleted_at) return "Сообщение удалено";
+  return message.body?.trim() || message.attachment_file_name || "Вложение";
+}
 
 function gallerySelectionBlock(messages: ConversationMessage[]): string | undefined {
   if (messages.some((message) => !message.gallery_eligible)) return "Оставьте в выборе только изображения и PDF до 8 МБ";
@@ -81,9 +88,12 @@ function messageAtTop(scroller: HTMLElement): { id: string; offset: number } | n
   return { id: first.dataset.messageId, offset: box.top - scrollerTop };
 }
 
-export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.ReactNode) => React.ReactNode }) {
+export function ChatPanel({ conversation, renderHeader }: {
+  conversation?: InboxConversation;
+  renderHeader?: (selection: React.ReactNode) => React.ReactNode;
+}) {
   const { user } = useAuth();
-  const { contactId, targetMessageId, pinnedToLatest, setPinnedToLatest, setNewestVisibleMessageId } = useInbox();
+  const { contactId, targetMessageId: linkedMessageId, drafts, pinnedToLatest, setPinnedToLatest, setNewestVisibleMessageId, setDraft } = useInbox();
   const queryClient = useQueryClient();
   const scrollerRef = React.useRef<HTMLDivElement>(null);
   const contentRef = React.useRef<HTMLDivElement>(null);
@@ -99,6 +109,11 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
   const [galleryMessageIds, setGalleryMessageIds] = React.useState<string[] | null>(null);
   const [encounterLink, setEncounterLink] = React.useState<{ messageIds: string[]; patientId: string } | null>(null);
   const [complaint, setComplaint] = React.useState<{ draft: string; taggedPatient?: string } | null>(null);
+  const [quotedMessageId, setQuotedMessageId] = React.useState<string | null>(null);
+  const [messageChange, setMessageChange] = React.useState<{ mode: "edit" | "delete"; message: ConversationMessage } | null>(null);
+  const targetMessageId = quotedMessageId ?? linkedMessageId;
+  const pendingReplies = contactId ? drafts[contactId]?.pendingReplyIds : undefined;
+  const draftReplyId = contactId ? drafts[contactId]?.replyTo?.id : undefined;
   const scrolledTarget = React.useRef<string | null>(null);
   const canWrite = canWriteRole(user?.organization?.org_role);
   const contactQuery = useInboxContact();
@@ -128,6 +143,7 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
   }
   const latestMessages = page ?? [];
   const ordered = React.useMemo(() => mergeMessages(earlierMessages, page ?? []).sort(compareMessages), [earlierMessages, page]);
+  const draftReplySource = draftReplyId ? ordered.find((message) => message.uuid === draftReplyId) : undefined;
   const newestId = latestMessages.at(-1)?.uuid ?? null;
   const hasEarlier = hasEarlierOverride ?? Boolean(latestQuery.data?.has_earlier);
   const patients = patientsQuery.data ?? EMPTY_PATIENTS;
@@ -153,6 +169,15 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
     enabled: Boolean(contactId && targetMessageId && latestQuery.isSuccess && !targetLoaded),
     retry: retryUnlessClientError,
   });
+
+  React.useEffect(() => {
+    if (!contactId || !draftReplySource) return;
+    const draft = inboxDraftFor(contactId);
+    if (draft?.replyTo?.id !== draftReplySource.uuid) return;
+    const preview = draftQuotePreview(draftReplySource);
+    if (preview === draft.replyTo.preview) return;
+    setDraft(contactId, { ...draft, replyTo: { ...draft.replyTo, preview } });
+  }, [contactId, draftReplySource, setDraft]);
 
   React.useEffect(() => {
     if (!targetHistory.data || !targetMessageId || targetLoaded) return;
@@ -261,6 +286,41 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
       : [...current, messageId]);
   }, []);
 
+  function startReply(message: ConversationMessage) {
+    if (!contactId || pendingReplies) return;
+    const draft = inboxDraftFor(contactId) ?? { text: "", file: null, preparedFiles: [] };
+    setDraft(contactId, { ...draft, replyTo: {
+      id: message.uuid,
+      label: message.author_label ?? contactQuery.data?.local_name ?? "Клиент",
+      preview: draftQuotePreview(message),
+    } });
+  }
+
+  function openQuote(messageId: string) {
+    scrolledTarget.current = null;
+    setPinnedToLatest(false);
+    const source = scrollerRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+    if (source) source.scrollIntoView?.({ block: "center" });
+    setQuotedMessageId(messageId);
+  }
+
+  function applyMessageChange(message: ConversationMessage) {
+    const key = inboxMessagesQueryKey(contactId);
+    const refresh = (row: ConversationMessage): ConversationMessage => {
+      if (row.uuid === message.uuid) return { ...row, ...message };
+      if (row.reply_source?.uuid !== message.uuid) return row;
+      return { ...row, reply_source: { ...row.reply_source, deleted: Boolean(message.deleted_at),
+        preview: message.body?.slice(0, 180) || message.attachment_file_name } };
+    };
+    setEarlierMessages((current) => current.map(refresh));
+    void queryClient.cancelQueries({ queryKey: key }).then(() => {
+      queryClient.setQueryData<Awaited<ReturnType<typeof inboxApi.messagePage>>>(key, (current) =>
+        current && { ...current, messages: current.messages.map(refresh) });
+      void queryClient.invalidateQueries({ queryKey: key });
+    });
+    void queryClient.invalidateQueries({ queryKey: inboxConversationsQueryKey });
+  }
+
   const openSingleSave = React.useCallback((messageId: string) => setGalleryMessageIds([messageId]), []);
   const openSingleLink = React.useCallback((messageId: string, patientId: string) => {
     setEncounterLink({ messageIds: [messageId], patientId });
@@ -333,6 +393,7 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
   return (
     <div data-inbox-chat-body className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {renderHeader ? renderHeader(selectionButton) : selectionButton}
+      {conversation && <ConversationAssignee conversation={conversation} canWrite={canWrite} />}
       {canWrite && selectedMessages.length ? (
         <div role="group" aria-label="Выбранные сообщения" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
           <span>Выбрано {selectedMessages.length}</span>
@@ -398,6 +459,10 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
               <h3 className="mb-3 text-center text-xs font-medium text-muted-foreground">{group.label}</h3>
               {group.messages.map((message, index) => {
                 const continuesGroup = sameAuthor(group.messages[index - 1], message);
+                const reachable = canWrite && bot.connected && message.origin === "telegram"
+                  && message.telegram_message_id != null && message.bot_id === bot.botId && !message.deleted_at;
+                const own = message.direction === "outbound" && message.author_user_id === user?.user_id
+                  && message.delivery_status === "sent";
                 return (
                   <div key={message.uuid} className={cn(index > 0 && (continuesGroup ? "mt-1" : "mt-3"))}>
                     <MessageBubble
@@ -405,7 +470,7 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
                       continuesGroup={continuesGroup}
                       patients={patients}
                       canWrite={canWrite}
-                      canRetry={canWrite && bot.connected}
+                      canRetry={canWrite && bot.connected && !pendingReplies?.includes(message.uuid)}
                       onRetry={retry}
                       onTag={tag}
                       selected={selectedMessageIds.includes(message.uuid)}
@@ -413,6 +478,9 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
                       onSaveToGallery={openSingleSave}
                       onLinkEncounter={openSingleLink}
                       gallerySaveBlock={clientBlock}
+                      onReply={reachable && !pendingReplies ? () => startReply(message) : undefined}
+                      onChangeMessage={reachable && own ? (mode) => setMessageChange({ mode, message }) : undefined}
+                      onOpenSource={openQuote}
                     />
                   </div>
                 );
@@ -445,8 +513,13 @@ export function ChatPanel({ renderHeader }: { renderHeader?: (selection: React.R
           contactId={contactId}
           canWrite={canWrite}
           bot={bot}
+          allowNotes
+          messages={ordered}
         />
       ) : null}
+      {messageChange && (
+        <MessageChangeDialog {...messageChange} onChanged={applyMessageChange} onClose={() => setMessageChange(null)} />
+      )}
       {canWrite && galleryMessageIds ? (
         <GallerySaveDialog
           messages={galleryMessages}

@@ -5,13 +5,13 @@ import { ArrowLeft, MessageSquare, PanelRight, X } from "lucide-react";
 import { ContactAvatar } from "./components/contact-avatar";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
 import { ConversationList } from "@/features/inbox/components/conversation-list";
-import { ClientContext, type PatientActionsSlot } from "@/features/inbox/components/client-context";
+import { ClientContext, type ClientContextSlots } from "@/features/inbox/components/client-context";
 import { InboxProvider, isNarrowClinicShell, useInbox, useInboxContact, useInboxConversations } from "@/features/inbox/inbox-context";
 import { useReadState } from "@/features/inbox/use-read-state";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
 
-export function InboxWorkspaceLayout({ PatientActions }: PatientActionsSlot) {
+export function InboxWorkspaceLayout(slots: ClientContextSlots) {
   useReadState();
   const {
     contactId,
@@ -132,7 +132,7 @@ export function InboxWorkspaceLayout({ PatientActions }: PatientActionsSlot) {
               ) : null}
             </div>
           ) : (
-            <ChatPanel key={contactId} renderHeader={(selectionButton) => (
+            <ChatPanel key={contactId} conversation={conversations?.find((row) => row.contact_uuid === contactId)} renderHeader={(selectionButton) => (
               <header className="flex min-h-16 shrink-0 items-center gap-2 border-b bg-card px-2 py-1.5 md:px-4">
                 <Button ref={backButton} type="button" variant="ghost" size="icon" aria-label="К списку" className="size-11 shrink-0 md:hidden" onClick={() => setPanel("list")}>
                   <ArrowLeft />
@@ -186,7 +186,7 @@ export function InboxWorkspaceLayout({ PatientActions }: PatientActionsSlot) {
             </Button>
           </header>
           <div data-inbox-slot-body="context" data-inbox-scroll="context" className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain scrollbar-thin">
-            {contactId ? <ClientContext PatientActions={PatientActions} key={contactId} /> : null}
+            {contactId ? <ClientContext key={contactId} {...slots} /> : null}
           </div>
         </aside>
       </div>
@@ -194,10 +194,10 @@ export function InboxWorkspaceLayout({ PatientActions }: PatientActionsSlot) {
   );
 }
 
-export function InboxWorkspace({ PatientActions }: PatientActionsSlot) {
+export function InboxWorkspace(slots: ClientContextSlots) {
   return (
     <InboxProvider>
-      <InboxWorkspaceLayout PatientActions={PatientActions} />
+      <InboxWorkspaceLayout {...slots} />
     </InboxProvider>
   );
 }

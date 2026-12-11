@@ -100,16 +100,22 @@ def _matches_signature(extension: str, content_type: str, payload: bytes) -> boo
 
 def compose_staff_message(text: str | None, attachment: MessageFile | None) -> tuple[str | None, MessageFile | None]:
     """Apply Telegram text limits. The attachment is stored as given, without clinical metadata."""
+    return validate_staff_text(text, has_attachment=attachment is not None), attachment
+
+
+def validate_staff_text(text: str | None, *, has_attachment: bool) -> str | None:
     text = text if text and text.strip() else None
-    if attachment is None:
+    if text is not None and "\0" in text:
+        raise HTTPException(422, "Введите текст без недопустимых символов")
+    if not has_attachment:
         if text is None:
             raise HTTPException(422, "Добавьте текст или файл")
         if len(text) > TELEGRAM_TEXT_LIMIT:
             raise HTTPException(422, f"Текст сообщения в Telegram — максимум {TELEGRAM_TEXT_LIMIT} символов")
-        return text, None
+        return text
     if text is not None and len(text) > _TELEGRAM_CAPTION_LIMIT:
         raise HTTPException(422, f"Подпись к файлу в Telegram — максимум {_TELEGRAM_CAPTION_LIMIT} символа")
-    return text, attachment
+    return text
 
 
 def message_file_from_storage(storage_key: str, *, file_name: str | None = None) -> MessageFile:

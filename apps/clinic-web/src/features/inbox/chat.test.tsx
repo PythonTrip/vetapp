@@ -12,6 +12,7 @@ const CONTACT = "11111111-1111-4111-8111-111111111111";
 const CLIENT = "33333333-3333-4333-8333-333333333333";
 const PATIENT = "44444444-4444-4444-8444-444444444444";
 const HISTORICAL = "55555555-5555-4555-8555-555555555555";
+const STAFF_USER = "66666666-6666-4666-8666-666666666666";
 
 const navigation = vi.hoisted(() => ({ params: new URLSearchParams(), push: vi.fn() }));
 const auth = vi.hoisted(() => ({ role: "member" }));
@@ -37,7 +38,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: navigation.push }),
 }));
 vi.mock("@/features/authentication/auth-provider", () => ({
-  useAuth: () => ({ user: { organization: { org_role: auth.role } } }),
+  useAuth: () => ({ user: { user_id: STAFF_USER, organization: { org_role: auth.role } } }),
 }));
 vi.mock("@/shared/api/client", () => {
   class ApiError extends Error {
@@ -156,7 +157,7 @@ beforeEach(() => {
     }
     if (url.startsWith("/clinic-bot")) {
       if (state.botError) return Promise.reject(state.botError);
-      return Promise.resolve({ status: state.botStatus, last_error: state.lastError, webhook_secret: "whsec-hidden" });
+      return Promise.resolve({ status: state.botStatus, bot_id: 4321, last_error: state.lastError, webhook_secret: "whsec-hidden" });
     }
     if (url.startsWith("/encounter-message-links?")) return Promise.resolve(state.encounterLinks);
     if (url.endsWith("/encounters")) return Promise.resolve(state.encounters);
@@ -176,6 +177,113 @@ it("shows an empty thread until messages arrive", async () => {
   expect(screen.getByText("Ответ в Telegram")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Отправить" })).toBeDisabled();
   expect(screen.queryByText("Бот отключён")).not.toBeInTheDocument();
+});
+
+it("writes an internal note through its own action and retains the Telegram draft", async () => {
+  await openChat();
+  const reply = await screen.findByLabelText("Ответ в Telegram");
+  fireEvent.change(reply, { target: { value: "Черновик для владельца" } });
+  fireEvent.click(screen.getByRole("button", { name: "Внутренняя заметка" }));
+  const note = screen.getByLabelText("Внутренняя заметка · только для сотрудников");
+  fireEvent.change(note, { target: { value: "Уточнить на следующей смене" } });
+  binaryApi.apiRequest.mockResolvedValueOnce({ uuid: "note" });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить заметку" }));
+  await waitFor(() => expect(binaryApi.apiRequest).toHaveBeenCalledWith(
+    `/contacts/${CONTACT}/notes`, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ body: "Уточнить на следующей смене" }),
+    }), "Не удалось добавить заметку",
+  ));
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+  await waitFor(() => expect(note).toHaveValue(""));
+  fireEvent.click(screen.getByRole("button", { name: "Вернуться к сообщению в Telegram" }));
+  expect(screen.getByLabelText("Ответ в Telegram")).toHaveValue("Черновик для владельца");
+});
+
+it("keeps a quoted reply draft when Telegram rejects delivery", async () => {
+  const source = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const sent = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02";
+  state.messages = [message({ uuid: source, bot_id: 4321, telegram_message_id: 100, body: "Вопрос" })];
+  const client = await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сообщением" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ответить" }));
+  const input = screen.getByLabelText("Ответ в Telegram");
+  fireEvent.change(input, { target: { value: "Ответ клиники" } });
+  binaryApi.apiUpload.mockResolvedValueOnce({ uuid: sent });
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  await screen.findByText("Ответ ожидает доставки");
+  expect((binaryApi.apiUpload.mock.calls[0]?.[1] as FormData).get("reply_to_message_uuid")).toBe(source);
+  state.messages = [...state.messages, message({ uuid: sent, direction: "outbound", delivery_status: "failed" })];
+  await act(() => client.invalidateQueries({ queryKey: ["inbox", "messages", CONTACT] }));
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуться к черновику" }));
+  expect(input).toHaveValue("Ответ клиники");
+  expect(screen.getByRole("button", { name: "Убрать цитату" })).toBeEnabled();
+});
+
+it.each(["edit", "delete"] as const)("updates the draft quote after confirmed source %s", async (mode) => {
+  const original = "Исходное сообщение";
+  const revised = "Исправленное сообщение";
+  const draftText = "Набранный ответ";
+  const source = message({
+    body: original, direction: "outbound", delivery_status: "sent", author_user_id: STAFF_USER,
+    author_label: "Врач", bot_id: 4321, telegram_message_id: 100,
+  });
+  state.messages = [source];
+  await openChat();
+  const menu = await screen.findByRole("button", { name: "Действия с сообщением" });
+  fireEvent.click(menu);
+  fireEvent.click(await screen.findByRole("button", { name: "Ответить" }));
+  const input = screen.getByLabelText("Ответ в Telegram");
+  const form = within((input as HTMLTextAreaElement).form!);
+  fireEvent.change(input, { target: { value: draftText } });
+  expect(form.getByText(original)).toBeInTheDocument();
+
+  fireEvent.click(menu);
+  fireEvent.click(await screen.findByRole("button", { name: mode === "edit" ? "Редактировать" : "Удалить" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  const timestamp = "2026-11-28T09:01:00.000Z";
+  if (mode === "edit") {
+    clientApi.patch.mockImplementationOnce(async () => {
+      const updated = { ...source, body: revised, edited_at: timestamp };
+      state.messages = [updated];
+      return updated;
+    });
+    fireEvent.change(dialog.getByLabelText("Текст сообщения"), { target: { value: revised } });
+  } else {
+    binaryApi.apiRequest.mockImplementationOnce(async () => {
+      const updated = { ...source, body: null, deleted_at: timestamp };
+      state.messages = [updated];
+      return updated;
+    });
+  }
+  fireEvent.click(dialog.getByRole("button", { name: mode === "edit" ? "Сохранить" : "Удалить у клиента" }));
+  await form.findByText(mode === "edit" ? revised : "Сообщение удалено");
+
+  expect(input).toHaveValue(draftText);
+  expect(form.queryByText(original)).not.toBeInTheDocument();
+  expect(form.getByRole("button", { name: "Убрать цитату" })).toBeEnabled();
+});
+
+it("updates the draft quote when the refreshed conversation changes its source", async () => {
+  const source = message({ body: "Исходный вопрос", bot_id: 4321, telegram_message_id: 100 });
+  state.messages = [source];
+  const client = await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сообщением" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ответить" }));
+  const input = screen.getByLabelText("Ответ в Telegram");
+  const form = within((input as HTMLTextAreaElement).form!);
+  fireEvent.change(input, { target: { value: "Черновик ответа" } });
+
+  state.messages = [{ ...source, body: "Уточнённый вопрос", edited_at: "2026-11-28T09:01:00.000Z" }];
+  await act(() => client.invalidateQueries({ queryKey: ["inbox", "messages", CONTACT] }));
+  expect(await form.findByText("Уточнённый вопрос")).toBeInTheDocument();
+
+  state.messages = [{ ...state.messages[0], body: null, deleted_at: "2026-11-28T09:02:00.000Z" }];
+  await act(() => client.invalidateQueries({ queryKey: ["inbox", "messages", CONTACT] }));
+  expect(await form.findByText("Сообщение удалено")).toBeInTheDocument();
+  expect(input).toHaveValue("Черновик ответа");
+  fireEvent.click(form.getByRole("button", { name: "Убрать цитату" }));
+  expect(form.queryByText("Сообщение удалено")).not.toBeInTheDocument();
+  expect(input).toHaveValue("Черновик ответа");
 });
 
 it("replaces the links for a historically tagged message and opens them from the count", async () => {
@@ -830,6 +938,35 @@ it("confirms the prepared visit summary and its gallery selection in one request
   expect([...(binaryApi.apiUpload.mock.calls[0]?.[1] as FormData).entries()]).toEqual([
     ["text", "Черновик"], ["visit_summary_artifact_id", artifact],
   ]);
+});
+
+it("retries a failed quoted visit summary without uploading the preview again", async () => {
+  const artifact = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01";
+  const pdf = message({
+    uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02", direction: "outbound",
+    delivery_status: "failed", reply_telegram_message_id: 100,
+  });
+  state.messages = [pdf];
+  setInboxDraft(CONTACT, {
+    text: "Черновик", file: null,
+    preparedFiles: [{ name: "visit-summary.pdf", contentType: "application/pdf", source: "visit-summary", id: artifact }],
+    replyTo: { id: "source", label: "Анна", preview: "Вопрос" },
+    pendingReplyIds: [pdf.uuid],
+  });
+  await openChat();
+  expect(screen.getByLabelText("Ответ в Telegram")).toHaveValue("Черновик");
+  expect(await screen.findByRole("button", { name: "Повторить отправку итога" })).toBeEnabled();
+  binaryApi.apiRequest.mockImplementationOnce(() => {
+    const delivered = { ...pdf, delivery_status: "sent" as const, reply_telegram_message_id: null };
+    state.messages = [delivered];
+    return Promise.resolve(delivered);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Отправить без цитаты" }));
+  expect(binaryApi.apiRequest).toHaveBeenCalledWith(
+    `/messages/${pdf.uuid}/retry?without_reply=true`, { method: "POST" }, "Не удалось повторить отправку",
+  );
+  expect(binaryApi.apiUpload).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.getByLabelText("Ответ в Telegram")).toHaveValue(""));
 });
 
 it("removes one prepared gallery file before send", async () => {

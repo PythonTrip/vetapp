@@ -13,6 +13,7 @@ export const NARROW_SHELL_QUERY = "(max-width: 767px)";
 const CONTACT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const inboxConversationsQueryKey = ["inbox", "conversations"] as const;
+const inboxStaffQueryKey = ["inbox", "staff"] as const;
 
 export function inboxMessagesQueryKey(contactId: string | null) {
   return ["inbox", "messages", contactId] as const;
@@ -33,6 +34,9 @@ export type InboxDraft = {
   text: string;
   file: File | null;
   preparedFiles: readonly (PreparedGalleryFile | PreparedSummaryFile)[];
+  replyTo?: { id: string; label: string; preview: string };
+  pendingReplyIds?: readonly string[];
+  noteText?: string;
 };
 
 const draftStore: { drafts: Record<string, InboxDraft> } = { drafts: {} };
@@ -209,6 +213,17 @@ export function useInbox(): InboxState {
   const value = React.useContext(InboxContext);
   if (!value) throw new Error("useInbox must be used within InboxProvider");
   return value;
+}
+
+export function useInboxStaff(enabled: boolean) {
+  return useQuery({
+    queryKey: inboxStaffQueryKey,
+    queryFn: inboxApi.staff,
+    enabled,
+    retry: retryUnlessClientError,
+    staleTime: INBOX_REFRESH_MS,
+    refetchInterval: enabled ? 60_000 : false,
+  });
 }
 
 export function useInboxConversations() {

@@ -56,6 +56,7 @@ class ClinicConversation(Base):
     uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
     clinic_id: Mapped[UUID]
     contact_uuid: Mapped[UUID] = mapped_column(ForeignKey("clinic_contacts.uuid", ondelete="CASCADE"))
+    assignee_user_id: Mapped[UUID | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -72,6 +73,11 @@ class ConversationMessage(Base):
         CheckConstraint("channel = 'telegram'", name="ck_conversation_messages_channel"),
         CheckConstraint("body_parse_mode = 'HTML'", name="ck_conversation_messages_body_parse_mode"),
         CheckConstraint("origin IN ('telegram', 'owner_cabinet')", name="ck_conversation_messages_origin"),
+        CheckConstraint(
+            "NOT is_internal_note OR (delivery_status IS NULL AND telegram_message_id IS NULL "
+            "AND target_bot_id IS NULL AND reply_telegram_message_id IS NULL)",
+            name="ck_conversation_messages_internal_note",
+        ),
         CheckConstraint(
             "attachment_kind IN ('image', 'pdf', 'voice', 'audio', 'document', 'video', 'video_note', "
             "'sticker', 'animated_sticker')",
@@ -101,6 +107,14 @@ class ConversationMessage(Base):
             "uq_conversation_messages_reply_part", "conversation_uuid", "reply_group", "reply_index",
             unique=True, postgresql_where=text("reply_group IS NOT NULL"),
         ),
+        Index(
+            "ix_conversation_messages_reply_request", "conversation_uuid", "created_at",
+            postgresql_where=text("opens_reply_request OR (direction = 'outbound' AND author_user_id IS NULL)"),
+        ),
+        Index(
+            "ix_conversation_messages_confirmed_staff", "conversation_uuid", "created_at",
+            postgresql_where=text("deleted_at IS NULL AND delivery_status = 'sent' AND author_user_id IS NOT NULL"),
+        ),
     )
 
     uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
@@ -115,6 +129,11 @@ class ConversationMessage(Base):
     telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
     source_update_id: Mapped[int | None] = mapped_column(BigInteger)
     edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_internal_note: Mapped[bool] = mapped_column(server_default=false())
+    opens_reply_request: Mapped[bool] = mapped_column(server_default=false())
+    reply_telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    reply_source: Mapped[dict | None] = query_expression()
     body: Mapped[str | None] = mapped_column(Text)
     body_parse_mode: Mapped[str | None] = mapped_column(Text)
     attachment_storage_key: Mapped[str | None] = mapped_column(Text)
@@ -157,7 +176,7 @@ class ConversationMessage(Base):
 
     @property
     def has_attachment(self) -> bool:
-        return self.attachment_storage_key is not None
+        return self.deleted_at is None and self.attachment_storage_key is not None
 
     @property
     def gallery_eligible(self) -> bool:

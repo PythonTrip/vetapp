@@ -91,8 +91,8 @@ def clinic_contacts(clinic_id: UUID):
     )
 
 
-def clinic_messages(clinic_id: UUID):
-    return (
+def clinic_messages(clinic_id: UUID, *, include_notes: bool = False):
+    statement = (
         select(ConversationMessage)
         .select_from(ConversationMessage)
         .join(
@@ -107,6 +107,7 @@ def clinic_messages(clinic_id: UUID):
         )
         .where(ConversationMessage.clinic_id == clinic_id)
     )
+    return statement if include_notes else statement.where(ConversationMessage.is_internal_note.is_(False))
 
 
 def require_contact_patient(

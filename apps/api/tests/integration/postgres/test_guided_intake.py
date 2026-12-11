@@ -264,9 +264,11 @@ def test_menu_handoff_retry_and_staff_interruption(api_app, staff_client, monkey
         assert staff.post(f"/messages/{ack['uuid']}/retry").status_code == 200
         assert delivery.process_next_delivery(factory)
         assert sum(m["author_label"] == "Требует ответа" for m in staff.get(paths[72]).json()) == 1
-        assert {r["local_name"] for r in staff.get("/inbox/conversations").json() if r["requires_reply"]} == {"72"}
+        assert {r["local_name"] for r in staff.get("/inbox/conversations").json() if r["requires_reply"]} == {"71", "72"}
         assert reply(72).status_code == 201
-        assert not any(r["requires_reply"] for r in staff.get("/inbox/conversations").json())
+        assert {r["local_name"] for r in staff.get("/inbox/conversations").json() if r["requires_reply"]} == {"71", "72"}
+        assert delivery.process_next_delivery(factory)
+        assert {r["local_name"] for r in staff.get("/inbox/conversations").json() if r["requires_reply"]} == {"71"}
         for chat in (71, 72):
             receive(chat, callback=entry)
             receive(chat, callback=button(chat, "Хочу на приём"))

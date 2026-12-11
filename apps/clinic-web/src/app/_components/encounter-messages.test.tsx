@@ -1,10 +1,10 @@
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { EncounterMessages } from "@/app/_components/encounter-messages";
 import { clearPendingSendKeys } from "@/features/inbox/components/composer";
-import { clearInboxDrafts, INBOX_REFRESH_MS } from "@/features/inbox/inbox-context";
+import { clearInboxDrafts, INBOX_REFRESH_MS, inboxMessagesQueryKey, setInboxDraft } from "@/features/inbox/inbox-context";
 
 const PATIENT = "44444444-4444-4444-8444-444444444444";
 const CLIENT = "33333333-3333-4333-8333-333333333333";
@@ -91,12 +91,14 @@ function renderPanel() {
       <EncounterMessages encounterId={ENCOUNTER} patientId={PATIENT} />
     </QueryClientProvider>,
   );
+  return client;
 }
 
 async function openPanel() {
-  renderPanel();
+  const client = renderPanel();
   fireEvent.click(screen.getByRole("button", { name: "Переписка" }));
   expect(screen.getByRole("button", { name: "Переписка" })).toHaveAttribute("aria-expanded", "true");
+  return client;
 }
 
 beforeEach(() => {
@@ -303,6 +305,35 @@ it("keeps a concurrent untagged reply outside the patient feed after sending", a
   expect(screen.queryByText("Ответ из другого окна")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Вся переписка клиента" }));
   expect(await screen.findByText("Ответ из другого окна")).toBeInTheDocument();
+});
+
+it.each(["failed", "sent"])("tracks a quoted reply from the encounter until delivery is %s", async (status) => {
+  const reply = message({ uuid: "reply", direction: "outbound", delivery_status: "queued" });
+  const quote = { id: TAGGED, label: "Анна", preview: "зуд у Рекса" };
+  setInboxDraft(CONTACT, { text: "Ответ из приёма", file: null, preparedFiles: [], replyTo: quote });
+  binaryApi.apiUpload.mockImplementation(async () => {
+    state.messages = [...state.messages, reply];
+    return reply;
+  });
+  const client = await openPanel();
+  const input = await screen.findByLabelText("Ответ в Telegram");
+  fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+  expect(await screen.findByText("Ответ ожидает доставки")).toBeInTheDocument();
+  expect(input).toHaveValue("Ответ из приёма");
+  expect(input).toBeDisabled();
+  expect((binaryApi.apiUpload.mock.calls[0]?.[1] as FormData).get("reply_to_message_uuid")).toBe(TAGGED);
+
+  state.messages = state.messages.map((item) => item.uuid === reply.uuid ? { ...item, delivery_status: status } : item);
+  await act(() => client.invalidateQueries({ queryKey: inboxMessagesQueryKey(CONTACT) }));
+  if (status === "failed") {
+    fireEvent.click(await screen.findByRole("button", { name: "Вернуться к черновику" }));
+    expect(input).toHaveValue("Ответ из приёма");
+    expect(screen.getByRole("button", { name: "Убрать цитату" })).toBeEnabled();
+  } else {
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(screen.queryByRole("button", { name: "Убрать цитату" })).not.toBeInTheDocument();
+  }
+  expect(input).toBeEnabled();
 });
 
 it("shows the feed and linked messages to a viewer without write controls", async () => {

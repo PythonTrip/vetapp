@@ -65,6 +65,29 @@ class ConversationReadMark(BaseModel):
     through_message_uuid: UUID | None
 
 
+class StaffNoteCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: TemplateBody
+
+
+class MessageEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: Annotated[str, StringConstraints(max_length=4096)]
+
+
+class ConversationStaffMember(BaseModel):
+    user_id: UUID
+    label: str
+
+
+class ConversationAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID | None
+
+
 class ContactLinkEventRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -99,6 +122,13 @@ class MessageGalleryLink(BaseModel):
     patient_uuid: UUID
 
 
+class MessageReplySource(BaseModel):
+    uuid: UUID
+    label: str | None
+    preview: str | None
+    deleted: bool
+
+
 class ConversationMessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -114,6 +144,10 @@ class ConversationMessageRead(BaseModel):
     telegram_message_id: int | None
     source_update_id: int | None
     edited_at: datetime | None
+    deleted_at: datetime | None = None
+    is_internal_note: bool = False
+    reply_telegram_message_id: int | None = None
+    reply_source: MessageReplySource | None = None
     body: str | None
     unsupported_attachment: bool
     attachment_content_type: str | None
@@ -142,6 +176,7 @@ class ConversationMessagePage(BaseModel):
 
 class InboxConversationRead(BaseModel):
     requires_reply: bool = False
+    assignee_user_id: UUID | None = None
     contact_uuid: UUID
     conversation_uuid: UUID
     local_name: str

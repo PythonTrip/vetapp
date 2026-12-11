@@ -88,7 +88,7 @@ def list_linked_messages(session: Session, clinic_id: UUID, encounter_id: UUID) 
         EncounterMessageRead(
             uuid=message.uuid,
             contact_uuid=contact_id,
-            body=message.body,
+            body="Сообщение удалено" if message.deleted_at else message.body,
             has_attachment=message.has_attachment,
             attachment_kind=message.attachment_kind,
             occurred_at=message.occurred_at,

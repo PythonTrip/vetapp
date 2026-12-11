@@ -1,7 +1,7 @@
 ---
 project_id: vetdietderm
 title: Vet Space
-updated: 2026-12-10
+updated: 2026-12-11
 source: product-discovery
 ---
 
@@ -33,6 +33,8 @@ The nutrition workbench lets the clinician start from a real Patient or a manual
 The Owner Cabinet (owner web host, owner API, owner sessions, Telegram Mini App and Login Widget sign-in) is removed from the active runtime. Its full source is archived on branch `archive/owner-cabinet`. The clinician workspace is the system of record. Clinic bot credentials and the staff-side registrations queue and visit requests remain; the per-animal chat API and its staff surfaces are removed, while `chat_threads`, `chat_messages`, and `owner_uploads` stay; existing owner-side data stays in PostgreSQL untouched, and existing owner sessions are revoked by migration `0041_revoke_owner_sessions`. Clinic bot webhooks now receive and persist private Telegram updates. Cycle #13 turned those stored updates into clinic-scoped contacts and conversations and delivers replies. «Сообщения» (#14) is the staff workspace for that conversation. Cycle #15 stores clinic-configured bot commands, shared reply templates, and the wider conversation files. Cycle #16 bridges those conversations into Patient Gallery and Encounters without replacing the contact-based thread. Cycle #17 turns those commands into clinic-configured screens: formatted text, files, and inline buttons that open other commands. The existing Bot Builder scenario API stays. This cycle does not replace it with a workflow engine.
 
 Clinic staff should be able to turn an everyday intake conversation into a guided Telegram dialogue. Administrators adapt a template and preview it as a pet owner. The shift receives the reason and answers together in the existing conversation.
+
+Clinic staff should be able to correct or withdraw their Telegram messages, reply in context, and hand an unanswered conversation to a colleague with an internal note and a named assignee.
 
 ## Current Functionality
 
@@ -119,6 +121,7 @@ Not shipped: Food `species_compatibility`, knowledge/AI handouts, drug checker, 
 | 17 | 🚧 In Progress | Pro | Interactive Bot Commands | Owner and admin turn each clinic bot command into a screen: formatted text, files, and inline buttons that open other commands, with a local simulator and an Inbox record of what the bot actually sent. | [PRD](prd/2026-12-07_interactive-bot-commands_prd.md) (draft) |
 | 18 | ✅ Done | Pro | Guided Clinic Bot Scenarios | Clinic administrators publish branching intake dialogues. Staff receive a confirmed request in Inbox and can take over an active dialogue. Closed 2026-12-10. | Historical PRD cleaned 2026-12-10 |
 | 19 | ⬜ Planned | Pro | Specialty Depth | Stronger derm/nutrition encounter templates, follow-up CRM, signed encounters, encounter-stored calculations, additional clinical calculators (dose, fluids), and disease-specific therapeutic nutrient profiles if still wanted. No PRD yet. | — |
+| 20 | ⬜ Planned | Pro | Clinic Inbox Operations | Staff reply in context, edit or withdraw outgoing Telegram messages, record internal notes, assign conversations, and find conversations awaiting a reply. | [PRD](prd/2026-12-11_clinic-inbox-operations_prd.md) (draft) |
 
 ## Product Architecture
 

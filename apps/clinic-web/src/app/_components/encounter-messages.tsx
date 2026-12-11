@@ -169,6 +169,7 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
     ? chosenContactId
     : conversations.find((link) => link.has_current_patient_tag)?.contact_uuid ?? conversations[0]?.contact_uuid ?? null;
   const visible = ordered.filter((message) => {
+    if (message.is_internal_note) return false;
     if (scope === "client") return true;
     if (message.patient_uuid === patientId) return true;
     // Replies leave the server untagged. Show only UUIDs this panel received back from send.
@@ -379,7 +380,7 @@ function EncounterMessagePanel({ encounterId, patientId }: { encounterId: string
         ))}
       </div>
       {canWrite && activeContactId ? (
-        <Composer contactId={activeContactId} canWrite={canWrite} bot={bot} onSent={rememberSent} />
+        <Composer contactId={activeContactId} canWrite={canWrite} bot={bot} messages={ordered} onSent={rememberSent} />
       ) : null}
       {canWrite && galleryMessageIds ? (
         <GallerySaveDialog

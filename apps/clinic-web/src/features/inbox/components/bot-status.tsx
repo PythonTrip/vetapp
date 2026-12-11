@@ -10,6 +10,7 @@ export function useInboxBot() {
     retry: retryUnlessClientError,
   });
   return {
+    botId: query.data?.bot_id,
     connected: query.isSuccess && query.data.status === "connected",
     connectionError: query.isSuccess && query.data.status === "error",
     pending: query.isPending,

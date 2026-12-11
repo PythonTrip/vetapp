@@ -6,7 +6,7 @@ import { useInboxBot } from "./bot-status";
 import { ContactAvatar } from "./contact-avatar";
 import { useQuery } from "@tanstack/react-query";
 import { inboxApi, inboxUnreadCountQueryKey, type InboxConversation } from "@/features/inbox/api";
-import { isNarrowClinicShell, useInbox, useInboxConversations } from "@/features/inbox/inbox-context";
+import { isNarrowClinicShell, useInbox, useInboxConversations, useInboxStaff } from "@/features/inbox/inbox-context";
 import { unreadDialogLabel } from "@/features/inbox/plural";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { retryUnlessClientError } from "@/shared/api/query";
@@ -22,6 +22,7 @@ const FILTERS = [
   { id: "all", label: "Все" },
   { id: "unread", label: "Непрочитанные" },
   { id: "unlinked", label: "Не привязаны" },
+  { id: "pending", label: "Требует ответа" },
 ] as const;
 
 type InboxListFilter = (typeof FILTERS)[number]["id"];
@@ -60,11 +61,14 @@ function matchesSearch(row: InboxConversation, query: string): boolean {
 function matchesFilter(row: InboxConversation, filter: InboxListFilter): boolean {
   if (filter === "unread") return row.unread;
   if (filter === "unlinked") return row.client_uuid === null;
+  if (filter === "pending") return row.requires_reply === true;
   return true;
 }
 
 function ConversationRow({ row }: { row: InboxConversation }) {
   const { contactId, setContactId, setPanel } = useInbox();
+  const staff = useInboxStaff(Boolean(row.assignee_user_id));
+  const assignee = staff.data?.find((member) => member.user_id === row.assignee_user_id);
   const selected = contactId === row.contact_uuid;
   const time = row.latest_at ? formatConversationTime(row.latest_at) : null;
   function openConversation() {
@@ -95,6 +99,9 @@ function ConversationRow({ row }: { row: InboxConversation }) {
           {time ? <time className="shrink-0 text-xs text-muted-foreground" dateTime={row.latest_at ?? undefined}>{time}</time> : null}
         </span>
         {row.requires_reply && <span className="text-xs font-semibold text-primary">Требует ответа</span>}
+        {row.assignee_user_id !== undefined && <span className="truncate text-xs text-muted-foreground">
+          {assignee?.label ?? (row.assignee_user_id && !staff.isSuccess ? "" : "Без ответственного")}
+        </span>}
         {row.preview ? <span className="truncate text-xs text-muted-foreground">{row.preview}</span> : null}
         <span className="truncate text-xs text-muted-foreground">
           {row.client_uuid === null ? "Не привязан" : (
