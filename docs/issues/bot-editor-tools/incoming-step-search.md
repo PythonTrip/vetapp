@@ -4,7 +4,7 @@ prd_id: 2026-12-10-bot-editor-tools
 cycle_id: 2026-12-10-bot-scenario-editor
 cycle_slug: bot-editor-tools
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: S
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Find a step
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 
@@ -51,11 +51,11 @@ Search already filters the open draft by step name and text. This issue adds the
 
 ## Implementation Steps
 
-- [ ] Move `incomingReferences` into `intake-references.ts` and keep `IntakeStepRemoval` on that helper so deletion still lists the same links.
-- [ ] When the search query is non-empty, render each hit with its type, a text excerpt, and the incoming rows from `incomingReferences`.
-- [ ] Pass an open-source callback from `ScenarioSettings` that selects the source step, leaves the map, shows the editor, and focuses the linking control without changing the flow.
-- [ ] Leave `selected` untouched when the query changes or becomes empty. Keep the existing empty-result copy.
-- [ ] Walk through the checks in Verification on a draft of 40 steps.
+- [x] Move `incomingReferences` into `intake-references.ts` and keep `IntakeStepRemoval` on that helper so deletion still lists the same links.
+- [x] When the search query is non-empty, render each hit with its type, a text excerpt, and the incoming rows from `incomingReferences`.
+- [x] Pass an open-source callback from `ScenarioSettings` that selects the source step, leaves the map, shows the editor, and focuses the linking control without changing the flow.
+- [x] Leave `selected` untouched when the query changes or becomes empty. Keep the existing empty-result copy.
+- [x] Walk through the checks in Verification on a draft of 40 steps.
 
 ## Verification
 

@@ -300,7 +300,7 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
       {editable && <Button variant="outline" onClick={() => { change(data.template); openStep(data.template.first); }}>Создать черновик из шаблона</Button>}</div>}
     {draft && data && <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside id="intake-structure" aria-label="Структура сценария" className={(panel === "steps" ? "flex " : "hidden ") + (outlineOpen ? "@3xl:flex " : "@3xl:hidden ") + "min-h-0 w-full flex-col border-r bg-sidebar @3xl:w-52 @5xl:w-64"}>
-        <IntakeNavigation map={map} setMap={v => { setMap(v); setPanel("edit") }} flow={draft} selected={selectedKey} openStep={openStep} openDestination={openDestination} stepLabels={stepLabels} onAdd={editable && !busy ? () => {
+        <IntakeNavigation map={map} setMap={v => { setMap(v); setPanel("edit") }} flow={draft} selected={selectedKey} openStep={openStep} openDestination={openDestination} openSource={focusEditor} stepLabels={stepLabels} onAdd={editable && !busy ? () => {
           const key = "s" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
           const newStep: Step = { name: "Новый шаг", action: "message", text: "", label: "", target: "", options: [] };
           change({ ...draft, steps: { ...draft.steps, [key]: newStep } }); openStep(key);

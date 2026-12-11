@@ -3,11 +3,17 @@ import type { components } from "@vetdietderm/api-contract";
 import { ArrowRight, CircleAlert, GitBranch, List, Network, Plus, Search } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
+import { incomingReferences } from "./intake-references";
 
 type Flow = components["schemas"]["IntakeFlow"];
 type Step = components["schemas"]["IntakeStep"];
 export const stepTypes = { message: "Сообщение", choice: "Выбор", question: "Вопрос", handoff: "Передача сотруднику" };
 const maxSteps = 40;
+
+export function stepTextExcerpt(text: string) {
+  const normalized = text.trim().replace(/\s+/g, " ");
+  return normalized.length > 40 ? normalized.slice(0, 39) + "…" : normalized;
+}
 
 export function intakeStepLabels(steps: Flow["steps"]) {
   const namedSteps = Object.entries(steps).map(([id, step]) => ({
@@ -16,9 +22,7 @@ export function intakeStepLabels(steps: Flow["steps"]) {
   const described = namedSteps.map(({ id, step, name }) => {
     const duplicateName = namedSteps.some(other => other.id !== id && other.name === name);
     if (!duplicateName) return { id, label: name };
-    const text = step.text.trim().replace(/\s+/g, " ");
-    const excerpt = text.length > 40 ? text.slice(0, 39) + "…" : text;
-    const label = [name, stepTypes[step.action], excerpt].filter(Boolean).join(" · ");
+    const label = [name, stepTypes[step.action], stepTextExcerpt(step.text)].filter(Boolean).join(" · ");
     return { id, label };
   });
   return new Map(described.map(({ id, label }) => {
@@ -101,26 +105,47 @@ export function ScenarioMap({ flow, selected, openStep, openDestination }: Navig
       </div>)}
     </div></div>;
 }
-export function IntakeNavigation({ flow, selected, openStep, openDestination, stepLabels, onAdd, map, setMap }: Navigation & {
+export function IntakeNavigation({ flow, selected, openStep, openDestination, openSource, stepLabels, onAdd, map, setMap }: Navigation & {
   stepLabels: ReadonlyMap<string, string>;
+  openSource: (source: string, field: string) => void;
   onAdd?: () => void;
   map: boolean;
   setMap: (v: boolean) => void;
 }) {
   const [search, setSearch] = useState("");
   const steps = Object.entries(flow.steps);
-  const visible = steps.filter(([, s]) => (s.name + " " + s.text).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const query = search.trim().toLocaleLowerCase();
+  const visible = steps.filter(([, s]) => (s.name + " " + s.text).toLocaleLowerCase().includes(query));
   return <>
     <header className="flex items-center justify-between gap-1 border-b px-3 py-2"><h2 className="text-sm font-semibold">Структура</h2><div className="flex">
       <Button variant={map ? "ghost" : "secondary"} size="icon" title="Список" aria-label="Список" aria-pressed={!map} onClick={() => setMap(false)}><List /></Button>
       <Button variant={map ? "secondary" : "ghost"} size="icon" title="Карта" aria-label="Карта" aria-pressed={map} onClick={() => setMap(true)}><Network /></Button></div></header>
     <>
       <div className="relative m-3"><Search className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground" /><Input aria-label="Поиск шагов" className="pl-9" placeholder="Найти шаг" value={search} onChange={e => setSearch(e.target.value)} /></div>
-      <nav aria-label="Шаги" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 scrollbar-thin">{visible.map(([id, s]) => <div key={id}>
+      <nav aria-label="Шаги" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2 scrollbar-thin">{visible.map(([id, s]) => {
+        const excerpt = stepTextExcerpt(s.text);
+        const incoming = query ? incomingReferences(flow, id) : [];
+        return <div key={id}>
         <button aria-current={id === selected ? "step" : undefined} onClick={() => openStep(id)} className="block w-full rounded-md px-3 py-2 text-left hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=step]:bg-accent aria-[current=step]:text-accent-foreground">
           <span className="block wrap-anywhere text-sm font-medium">{stepLabels.get(id)}</span><span className="text-xs text-muted-foreground">{id === flow.first ? 'Начало · ' : ''}{stepTypes[s.action]}</span>
+          {query && excerpt && <span className="block wrap-anywhere text-xs text-muted-foreground">{excerpt}</span>}
           {issue(s, flow) && <span className="flex items-center gap-1 text-xs text-destructive"><CircleAlert className="size-3" />{issue(s, flow)}</span>}</button>
-        {id === selected && <ul className="ml-4 border-l pl-2">
+        {query && incoming.length > 0 && <ul aria-label={`Входящие связи · ${stepLabels.get(id)}`} className="ml-4 border-l pl-2">
+          {incoming.map(reference => {
+            const sourceId = reference.kind === "first" ? id : reference.source;
+            const sourceName = reference.kind === "first" ? "Первый шаг" : stepLabels.get(reference.source) ?? reference.source;
+            const answer = reference.kind === "target" ? "Далее" : reference.kind === "option" ? reference.text.trim() : "";
+            const label = answer ? `${sourceName} · ${answer}` : sourceName;
+            return <li key={reference.key} className="flex items-start gap-1.5 px-1 py-1.5 text-xs">
+              <GitBranch aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+              <button type="button" aria-label={label} onClick={() => openSource(sourceId, reference.field)}
+                className="min-w-0 rounded-sm text-left font-medium wrap-anywhere text-primary underline underline-offset-2 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring">
+                {answer ? <>{sourceName}<span className="font-normal text-muted-foreground"> · {answer}</span></> : sourceName}
+              </button>
+            </li>;
+          })}
+        </ul>}
+        {!query && id === selected && <ul className="ml-4 border-l pl-2">
           {destinations(s).map(({ text, target }, i) => {
             const label = target ? stepLabels.get(target) : undefined;
             const answer = text.trim() || `Вариант ${i + 1}`;
@@ -140,7 +165,8 @@ export function IntakeNavigation({ flow, selected, openStep, openDestination, st
             </li>;
           })}
         </ul>}
-      </div>)}{!visible.length && <p className="p-2 text-sm text-muted-foreground">Шаги не найдены</p>}</nav></>
+      </div>;
+      })}{!visible.length && <p className="p-2 text-sm text-muted-foreground">Шаги не найдены</p>}</nav></>
     <footer className="flex flex-wrap items-center justify-between gap-1 border-t p-2 text-xs text-muted-foreground">
       {onAdd && <Button variant="ghost" size="sm" disabled={steps.length >= maxSteps} aria-describedby="intake-step-limit" onClick={onAdd}><Plus />Добавить шаг</Button>}
       <p id="intake-step-limit">{steps.length >= maxSteps ? `Достигнут лимит в ${maxSteps} шагов.` : `Шаги: ${steps.length} из ${maxSteps}`}</p>

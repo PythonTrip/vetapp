@@ -4,31 +4,9 @@ import { Trash2 } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/shared/ui/dialog";
 import { destinations } from "./intake-navigation";
+import { incomingReferences, type IncomingReference } from "./intake-references";
 
 type Flow = components["schemas"]["IntakeFlow"];
-type IncomingReference =
-  | { key: "first"; kind: "first"; field: "first" }
-  | { key: string; kind: "target"; field: "target"; source: string }
-  | { key: string; kind: "option"; field: string; source: string; index: number; text: string };
-
-function incomingReferences(flow: Flow, removed: string) {
-  const references: IncomingReference[] = [];
-  if (flow.first === removed) references.push({ key: "first", kind: "first", field: "first" });
-  for (const [source, step] of Object.entries(flow.steps)) {
-    // Outgoing transitions from the removed step disappear with it, including self-links.
-    if (source === removed) continue;
-    if (step.action === "choice") {
-      (step.options ?? []).forEach((option, index) => {
-        if (option.target === removed) {
-          references.push({ key: `${source}:option-${index}`, kind: "option", field: `target-${index}`, source, index, text: option.text });
-        }
-      });
-    } else if (step.action !== "handoff" && step.target === removed) {
-      references.push({ key: `${source}:target`, kind: "target", field: "target", source });
-    }
-  }
-  return references;
-}
 
 function removeStep(flow: Flow, removed: string, references: IncomingReference[], replacements: Record<string, string>): Flow {
   const steps = { ...flow.steps };
