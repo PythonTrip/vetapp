@@ -47,9 +47,13 @@ it("показывает заменяемый ответ и блокирует �
   expect(screen.getByText(/Текущий ответ: Запрос передан клинике/)).toBeTruthy();
   expect(publish.disabled).toBe(false);
   fireEvent.click(publish);
-  expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/intake/publish", {
+  const confirmation = await screen.findByRole("dialog", { name: "Публикация сценария" });
+  expect(within(confirmation).getByText("/start → «Опрос»")).toBeTruthy();
+  expect(mock.request).toHaveBeenCalledTimes(1);
+  fireEvent.click(within(confirmation).getByRole("button", { name: "Подтвердить публикацию" }));
+  await vi.waitFor(() => expect(mock.request).toHaveBeenLastCalledWith("/clinic-bot/intake/publish", {
     method: "POST", body: { revision: 3, draft: { ...draft, entry: key } },
-  });
+  }));
 });
 
 function open(role: string, saved = commands, flowRunning = false) {

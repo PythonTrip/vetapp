@@ -38,8 +38,14 @@ def test_editor_permissions_conflict_and_preview(api_app, staff_client):
         assert saved.status_code == 200 and saved.json()["revision"] == 1
         assert staff.get(PATH).json()["draft"] == flow
         stale_edit = {"revision": stale_revision, "draft": flow}
-        assert second_tab.put(PATH, json=stale_edit).status_code == 409
-        assert second_tab.post(PATH + "/publish", json=stale_edit).status_code == 409
+        stale_save = second_tab.put(PATH, json=stale_edit)
+        assert stale_save.status_code == 409
+        assert stale_save.json()["details"]["code"] == "stale_revision"
+        assert isinstance(stale_save.json()["detail"], str)
+        stale_publish = second_tab.post("/v1/staff" + PATH + "/publish", json=stale_edit)
+        assert stale_publish.status_code == 409
+        assert stale_publish.json()["error"]["details"]["code"] == "stale_revision"
+        assert stale_publish.json()["error"]["message"]
         body["revision"] = 1
         assert staff.post(PATH + "/publish", json=body).json()["published"] == 2
         broken = deepcopy(flow)
@@ -218,7 +224,11 @@ def test_menu_handoff_retry_and_staff_interruption(api_app, staff_client, monkey
         flow = data["template"]
         flow["entry"] = "help"
         assert data["entry_details"]["help"]["conflict"]
-        assert staff.post(PATH + "/publish", json={"revision": 0, "draft": flow}).status_code == 409
+        occupied = staff.post(PATH + "/publish", json={"revision": 0, "draft": flow})
+        assert occupied.status_code == 409
+        assert occupied.json()["details"]["code"] == "occupied_entry"
+        assert "/help" in occupied.json()["detail"]
+        assert staff.get(PATH).json()["draft"] is None
         entry = next(k for k, v in data["entry_details"].items() if "Опрос" in v["label"])
         flow["entry"] = entry
         assert "Запрос передан" in data["entry_details"][entry]["replaces"]

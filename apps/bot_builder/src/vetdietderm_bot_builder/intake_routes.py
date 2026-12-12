@@ -1,6 +1,7 @@
+from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert
@@ -86,6 +87,13 @@ def field_error(request: Request, issue: FieldIssue):
     return JSONResponse({"detail": issue.model_dump()}, status_code=422, headers={"Cache-Control": "no-store"})
 
 
+def conflict_error(request: Request, code: Literal["stale_revision", "occupied_entry"], message: str) -> JSONResponse:
+    details = {"code": code}
+    if is_v1(request):
+        return error_response(409, message, details)
+    return JSONResponse({"detail": message, "details": details}, status_code=409, headers={"Cache-Control": "no-store"})
+
+
 def read(db: DB, row: IntakeDraft | None, commands: dict[str, EntryInfo]) -> IntakeRead:
     if row and row.published is not None:
         definition = row.definition if row.published == row.revision else db.get_one(
@@ -117,7 +125,8 @@ def write(body: IntakeWrite, request: Request, db: DB, publish: bool):
                .on_conflict_do_nothing(index_elements=["clinic_id"]))
     row = db.get_one(IntakeDraft, clinic, with_for_update=True)
     if row.revision != body.revision:
-        raise HTTPException(409, "Черновик изменён в другой вкладке. Загрузите актуальную версию.")
+        db.rollback()
+        return conflict_error(request, "stale_revision", "Черновик изменён в другой вкладке.")
     commands = entries(db, clinic)
     if publish:
         issue = validate_flow(body.draft, list(commands))
@@ -125,7 +134,9 @@ def write(body: IntakeWrite, request: Request, db: DB, publish: bool):
             db.rollback()
             return field_error(request, issue)
         if commands[body.draft.entry].conflict:
-            raise HTTPException(409, f"Команду /{body.draft.entry} использует действующий сценарий.")
+            label = commands[body.draft.entry].label
+            db.rollback()
+            return conflict_error(request, "occupied_entry", f"Вход {label} использует действующий сценарий.")
     row.revision += 1
     row.definition = definition
     if publish:
