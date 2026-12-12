@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { components } from "@vetdietderm/api-contract";
 import { expect, it, vi } from "vitest";
+import BotBuilderPage from "@/app/settings/bot-builder/page";
 import { BotCommandsSettings } from "./bot-commands-settings";
 import { GuidedIntakeSettings } from "./guided-intake-settings";
 import type { ReplyDocument } from "./command-reply-editor";
@@ -26,6 +27,32 @@ const commands: Command[] = [
 const drafts = (saved: Command[]) => saved.map(({ name, menu_label, reply_document, enabled, show_in_menu, buttons, files }) => ({
   name, menu_label, reply_document, enabled, show_in_menu, buttons, file_ids: (files ?? []).map(file => file.id),
 }));
+
+it("keeps local scenario edits while saving commands and refreshes the launch options", async () => {
+  mock.role = "owner";
+  const draft = { entry: "start", first: "end", steps: {
+    end: { action: "handoff", name: "Передача", text: "Спасибо" },
+  } };
+  let saved = false;
+  mock.request.mockReset().mockImplementation(async (path, options) => {
+    if (path === "/clinic-bot/intake") return { revision: 1, draft, entry_details: {
+      start: { label: "/start", replaces: saved ? "Новый ответ" : "Здравствуйте" },
+    } };
+    if (options?.method === "PUT") saved = true;
+    return { commands, command_menu_status: "unsent" };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><BotBuilderPage /></QueryClientProvider>);
+  fireEvent.change(await screen.findByLabelText("Текст шага"), { target: { value: "Мы свяжемся с вами" } });
+  expect(within(screen.getByLabelText("Предпросмотр")).getByText("Мы свяжемся с вами")).toBeTruthy();
+  expect(mock.request).toHaveBeenCalledTimes(1);
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Команды" }), { button: 0 });
+  fireEvent.click(await screen.findByRole("button", { name: "Сохранить команды" }));
+  await screen.findByText("Команды сохранены");
+  fireEvent.mouseDown(screen.getByRole("tab", { name: "Сценарий" }), { button: 0 });
+  expect(screen.getByLabelText("Текст шага")).toHaveValue("Мы свяжемся с вами");
+  fireEvent.click(screen.getByText("Начало диалога"));
+  expect(await screen.findByText(/Текущий ответ: Новый ответ/)).toBeTruthy();
+});
 
 const scenarioNotice = "Часть команд может сначала отвечать по запущенному сценарию.";
 

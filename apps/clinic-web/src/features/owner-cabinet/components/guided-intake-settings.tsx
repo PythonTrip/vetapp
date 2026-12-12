@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@vetdietderm/api-contract";
 import { useAuth } from "@/features/authentication/auth-provider";
@@ -8,7 +8,7 @@ import { ApiError, apiRequest } from "@/shared/api/client";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/shared/ui/dialog";
-import { ArrowLeft, PanelLeft, PanelRight, Redo2, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Play, PanelLeft, PanelRight, Redo2, Trash2, Undo2 } from "lucide-react";
 import { Textarea } from "@/shared/ui/textarea";
 import { destinations, IntakeNavigation, intakeStepLabels, ScenarioMap, stepTypes } from "./intake-navigation";
 import { Input } from "@/shared/ui/input";
@@ -69,7 +69,27 @@ const panels = [
 const maxOptions = 12;
 const path = "/clinic-bot/intake";
 const actions = { message: "Показать сообщение", choice: "Предложить выбор", question: "Задать вопрос", handoff: "Передать сотруднику" };
+const actionHints = {
+  message: "Бот отправит текст и сразу перейдёт к следующему шагу.",
+  choice: "Клиент выберет одну из кнопок. Для каждой укажите, что произойдёт дальше.",
+  question: "Бот дождётся сообщения клиента и добавит ответ к обращению.",
+  handoff: "Бот отправит заключительное сообщение и передаст обращение сотруднику.",
+};
 const selectClass = "block h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-ring aria-invalid:border-destructive";
+
+function StepSelect({ labels, value, onSelect, ...attributes }: {
+  id: string;
+  labels: ReadonlyMap<string, string>;
+  value?: string;
+  onSelect: (key: string) => void;
+}) {
+  return (
+    <select className={selectClass} value={value ?? ""} {...attributes} onChange={event => onSelect(event.target.value)}>
+      <option value="">Выберите шаг</option>
+      {Array.from(labels, ([key, label]) => <option key={key} value={key}>{label}</option>)}
+    </select>
+  );
+}
 
 export function GuidedIntakeSettings() {
   const { user } = useAuth();
@@ -91,6 +111,7 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
   const editorScroll = useRef(0);
   const publishOnClose = useRef(false);
   const reloadOnClose = useRef(false);
+  const [launchOpen, setLaunchOpen] = useState(false);
   const [map, setMap] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(true);
   const [past, setPast] = useState<HistoryEntry[]>([]);
@@ -113,7 +134,8 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
     : draft?.steps[draft.first] ? draft.first : Object.keys(draft?.steps ?? {})[0] ?? "";
   const step = draft?.steps[selectedKey];
   const options = step?.options ?? [];
-  if (!local && draft && data) {
+  useLayoutEffect(() => {
+    if (local || !draft || !data) return;
     const base = committed.current;
     if (!base || flowsDiffer(base.flow, draft)) committed.current = { flow: structuredClone(draft), selected: selectedKey };
     else if (base.selected !== selectedKey) committed.current = { flow: base.flow, selected: selectedKey };
@@ -121,7 +143,7 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
     if (!stored || stored.revision !== data.revision || flowsDiffer(stored.flow, draft)) {
       intakeBaselines.set(clinic, { flow: structuredClone(draft), revision: data.revision });
     }
-  }
+  }, [clinic, data, draft, local, selectedKey]);
   const unresolved = comparison?.kind === "merge" && comparison.conflicts.some(conflict => !comparison.choices[conflict.id]);
   const chosenDeletion = comparison?.kind === "merge" && comparison.conflicts.some(conflict => {
     const choice = comparison.choices[conflict.id];
@@ -172,6 +194,7 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
   }
   function focusEditor(stepKey: string, field = "heading") {
     select(stepKey);
+    if (field === "first" || field === "entry") setLaunchOpen(true);
     setMap(false);
     setPanel("edit");
     requestAnimationFrame(() => {
@@ -247,6 +270,7 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
   async function adoptServerDraft(saved: Schema["IntakeRead"]) {
     await client.cancelQueries({ queryKey });
     client.setQueryData(queryKey, saved);
+    void client.invalidateQueries({ queryKey: ["clinic-bot-commands", clinic] });
     setLocal(undefined);
     setPast([]);
     setFuture([]);
@@ -320,11 +344,8 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
   function fieldMessage(field: string) {
     return hasFieldError(field) && <span id={`intake-${field}-error`} className="block text-xs text-destructive">{fieldError?.message}</span>;
   }
-  function target(id: string, value: string | undefined, update: (v: string) => void) {
-    return <select className={selectClass} id={"intake-" + id} value={value ?? ""} {...fieldAttributes(id)} onChange={e => update(e.target.value)}>
-      <option value="">Выберите шаг</option>
-      {Array.from(stepLabels, ([key, label]) => <option key={key} value={key}>{label}</option>)}
-    </select>;
+  function targetProps(field: string) {
+    return { id: "intake-" + field, labels: stepLabels, ...fieldAttributes(field) };
   }
   function openStep(key: string) {
     setReturnHop(undefined);
@@ -401,21 +422,21 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
       if (!isTextControl(event.relatedTarget)) setTextFocused(false);
       flushPendingText();
     }}>
-    <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-card px-3 py-2 md:px-4">
-      <div><h1 className="text-base font-semibold">Сценарий обращения</h1>{data && <p className="text-xs text-muted-foreground">
+    <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-card px-3 py-2 @3xl:px-5 @3xl:py-3">
+      <div><h1 className="text-lg font-semibold">Сценарий обращения</h1>{data && <p className="text-xs text-muted-foreground">
         {isDirty ? "Есть несохранённые изменения"
           : !draft ? "Черновик ещё не создан"
           : data.published === data.revision ? "Опубликован" : "Черновик · " + data.revision}
-        {" / "}{data.published == null ? "Рабочей версии пока нет" : "Рабочая версия " + data.published}
+        {" · "}{data.published == null ? "Рабочей версии пока нет" : "Рабочая версия " + data.published}
       </p>}</div>
-      {draft && <div className="flex flex-wrap items-center gap-1">
-        <Button className="hidden @3xl:inline-flex" variant="ghost" size="icon" title="Структура" aria-label="Структура" aria-expanded={outlineOpen} aria-controls="intake-structure" onClick={() => setOutlineOpen(!outlineOpen)}><PanelLeft /></Button>
-        <Button className="hidden @3xl:inline-flex" variant="ghost" size="icon" title="Симулятор" aria-label="Симулятор" aria-expanded={previewOpen} aria-controls="intake-preview" onClick={() => showPreview(!previewOpen)}><PanelRight /></Button>
+      {draft && <div className="flex w-full flex-wrap items-center justify-between gap-1 @3xl:w-auto @3xl:justify-start">
+        <Button className="hidden @[68rem]:inline-flex" variant="ghost" size="icon" title="Структура" aria-label="Структура" aria-expanded={outlineOpen} aria-controls="intake-structure" onClick={() => setOutlineOpen(!outlineOpen)}><PanelLeft /></Button>
+        <Button className="hidden @[68rem]:inline-flex" variant="ghost" size="icon" title="Пробный диалог" aria-label="Пробный диалог" aria-expanded={previewOpen} aria-controls="intake-preview" onClick={() => showPreview(!previewOpen)}><PanelRight /></Button>
         {editable && <><Button variant="ghost" size="icon" aria-label="Отменить изменение" title="Отменить изменение" disabled={busy || unresolved || textFocused || !past.length} onClick={() => history(false)}><Undo2 /></Button>
           <Button variant="ghost" size="icon" aria-label="Повторить изменение" title="Повторить изменение" disabled={busy || unresolved || textFocused || !future.length} onClick={() => history(true)}><Redo2 /></Button></>}
-        <Button variant="ghost" size="sm" aria-controls="intake-preview" onClick={openPreview}>Проверить</Button>
+        <Button className="hidden @[68rem]:inline-flex" variant="ghost" size="sm" aria-controls="intake-preview" onClick={openPreview}><Play />Проверить</Button>
         {editable && <>
-          <Button size="sm" variant="outline" disabled={busy || incompleteLinks} onClick={() => void save(false)}>Сохранить черновик</Button>
+          <Button size="sm" className="px-2 @sm:px-3" variant="outline" disabled={busy || incompleteLinks} onClick={() => void save(false)} aria-label="Сохранить черновик"><span className="@md:hidden">Сохранить</span><span className="hidden @md:inline">Сохранить черновик</span></Button>
           <Dialog>
             <DialogTrigger asChild><Button size="sm" disabled={busy || entryOccupied || incompleteLinks}>Опубликовать</Button></DialogTrigger>
             <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-4 sm:p-6"
@@ -428,7 +449,7 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
               <DialogHeader className="pr-0">
                 <DialogTitle>Публикация сценария</DialogTitle>
                 <DialogDescription>
-                  Новые обращения по выбранному входу пойдут по опубликованному сценарию. Начатые диалоги продолжатся на закреплённой версии.
+                  Клиенты увидят новый сценарий при следующем обращении. Уже начатые диалоги продолжатся по прежнему сценарию.
                 </DialogDescription>
               </DialogHeader>
               <dl className="space-y-3 border-y py-3 text-sm">
@@ -456,8 +477,8 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
           </Dialog>
         </>}</div>}
     </header>
-    {draft && <div role="group" aria-label="Области сценария" className="flex shrink-0 flex-wrap gap-1 border-b bg-card px-3 py-1 @3xl:hidden">
-      {panels.map(({ id, label, controls }) => <Button key={id}
+    {draft && <div role="group" aria-label="Области сценария" className="grid shrink-0 grid-cols-3 gap-1 border-b bg-card px-3 py-1 @3xl:grid-cols-2 @[68rem]:hidden">
+      {panels.map(({ id, label, controls }) => <Button key={id} className={id === "steps" ? "@3xl:hidden" : ""}
         variant={panel === id ? "secondary" : "ghost"} size="sm"
         aria-pressed={panel === id} aria-controls={controls} onClick={() => switchPanel(id)}>{label}</Button>)}
     </div>}
@@ -467,44 +488,58 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
     </div>}
     {query.isPending && <p className="p-4" role="status">Загрузка сценария…</p>}
     {query.isError && <div className="p-4" role="alert">Не удалось загрузить сценарий. <Button variant="outline" onClick={() => void query.refetch()}>Повторить</Button></div>}
-    {data && !draft && <div className="space-y-3 p-4"><p>У клиники пока нет сценария обращения.</p>
-      {editable && <Button variant="outline" onClick={() => {
+    {data && !draft && <div className="mx-auto my-auto max-w-md space-y-4 overflow-y-auto p-6 text-center">
+      <h2 className="text-xl font-semibold">У клиники пока нет сценария обращения.</h2>
+      <p className="text-sm text-muted-foreground">{editable ? "Начните с готовых вопросов. Измените текст, пройдите диалог как клиент и опубликуйте, когда всё будет готово." : "Создать сценарий может администратор или владелец клиники."}</p>
+      {editable && <Button onClick={() => {
         if (!intakeBaselines.has(clinic)) intakeBaselines.set(clinic, { flow: structuredClone(data.template), revision: data.revision });
         commit(data.template); openStep(data.template.first);
       }}>Создать черновик из шаблона</Button>}</div>}
     {draft && data && <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside id="intake-structure" aria-label="Структура сценария" className={(panel === "steps" ? "flex " : "hidden ") + (outlineOpen ? "@3xl:flex " : "@3xl:hidden ") + "min-h-0 w-full flex-col border-r bg-sidebar @3xl:w-52 @5xl:w-64"}>
+      <aside id="intake-structure" aria-label="Структура сценария" className={(panel === "steps" ? "flex " : "hidden ") + (outlineOpen ? "@[68rem]:flex " : "@[68rem]:hidden ") + "min-h-0 w-full flex-col border-r bg-sidebar @3xl:flex @3xl:w-56 @[76rem]:w-64"}>
         <IntakeNavigation map={map} setMap={v => { setMap(v); setPanel("edit") }} flow={draft} selected={selectedKey} openStep={openStep} openDestination={openDestination} openSource={focusEditor} stepLabels={stepLabels} onAdd={editable && !busy && !unresolved ? () => {
           const key = "s" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
           const newStep: Step = { name: "Новый шаг", action: "message", text: "", label: "", target: "", options: [] };
           commit({ ...draft, steps: { ...draft.steps, [key]: newStep } }, key); openStep(key);
         } : undefined} />
       </aside>
-      <div ref={editorPanel} id="intake-editor" className={(panel === "edit" ? "block " : "hidden ") + scrollPanel + " @3xl:block"}>
+      <div ref={editorPanel} id="intake-editor" className={(panel === "edit" ? "block " : "hidden ") + (panel === "steps" ? "@3xl:block " : "") + scrollPanel + " @container/form bg-muted/30 @[68rem]:block"}>
         {map ? <div className="flex h-full flex-col"><header className="flex items-center justify-between border-b bg-card px-4 py-2"><h2 className="text-sm font-semibold">Карта сценария</h2><Button variant="ghost" size="sm" onClick={() => setMap(false)}>К редактору</Button></header><ScenarioMap flow={draft} selected={selectedKey} openStep={openStep}
           openDestination={(source, target, linkId) => openDestination(source, target, linkId, true)} /></div> :
-          <div className="mx-auto max-w-3xl space-y-5 text-sm [&_label]:block [&_label]:space-y-1 p-4 @5xl:p-6">
-            <fieldset disabled={!editable || busy || unresolved} className="grid min-w-0 gap-3 border-b pb-4 sm:grid-cols-2">
-              <div>
-                <label>Вход в сценарий<select id="intake-entry" className={selectClass} value={draft.entry || ""} {...fieldAttributes("entry")}
-                  onChange={e => { setOccupiedEntry(undefined); commit({ ...draft, entry: e.target.value }); }}><option value="">Выберите команду или кнопку</option>
-                  {Object.entries(data.entry_details).map(([key, info]) => <option key={key} value={key}>{info.label}</option>)}</select></label>
-                {fieldMessage("entry")}
-              </div>
-              <div><label>Первый шаг{target("first", draft.first, first => commit({ ...draft, first }))}</label>{fieldMessage("first")}</div>
-            </fieldset>
-            {step && <fieldset disabled={!editable || busy || unresolved} className="min-w-0 space-y-3">
-              <div><p className="text-xs text-muted-foreground">{stepTypes[step.action]}</p>
+          <div className="mx-auto max-w-3xl space-y-4 p-3 text-sm [&_label]:block [&_label]:space-y-1.5 [&_label]:font-medium @lg/form:p-5">
+            <details className="rounded-xl border bg-card px-4"
+              open={launchOpen || !entry || entryOccupied || hasFieldError("entry") || hasFieldError("first")}
+              onToggle={event => setLaunchOpen(event.currentTarget.open)}>
+              <summary className="cursor-pointer py-3 font-medium wrap-anywhere focus-visible:outline-ring">
+                Начало диалога
+                <span className="ml-2 font-normal text-muted-foreground">{entry?.label || "Выберите команду"} → {stepLabels.get(draft.first)}</span>
+              </summary>
+              <fieldset disabled={!editable || busy || unresolved} className="grid min-w-0 gap-3 border-t py-4 @lg/form:grid-cols-2">
+                <div>
+                  <label>Вход в сценарий<select id="intake-entry" className={selectClass} value={draft.entry || ""} {...fieldAttributes("entry")}
+                    onChange={e => { setOccupiedEntry(undefined); commit({ ...draft, entry: e.target.value }); }}><option value="">Выберите команду или кнопку</option>
+                    {Object.entries(data.entry_details).map(([key, info]) => <option key={key} value={key}>{info.label}</option>)}</select></label>
+                  {fieldMessage("entry")}
+                </div>
+                <div><label>Первый шаг<StepSelect {...targetProps("first")} value={draft.first} onSelect={first => commit({ ...draft, first })} /></label>{fieldMessage("first")}</div>
+              </fieldset>
+              {entry && <p className="pb-3 text-sm wrap-anywhere text-muted-foreground">После публикации {entry.label} запустит опрос. Текущий ответ: {entry.replaces}</p>}
+              {entryOccupied && !hasFieldError("entry") && <p className="pb-3 text-destructive" role="alert">Вход {entry?.label} использует действующий сценарий.</p>}
+            </details>
+            {step && <fieldset disabled={!editable || busy || unresolved} className="min-w-0 space-y-4 rounded-xl border bg-card p-4 @lg/form:p-5">
+              <div><p className="mb-1 text-xs font-semibold text-primary">{stepTypes[step.action]}</p>
                 <h2 id="intake-heading" tabIndex={-1} className="rounded-sm wrap-anywhere text-xl font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">{step.name || "Шаг без названия"}</h2></div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div><label>Название шага<Input id="intake-name" value={step.name} maxLength={80} {...fieldAttributes("name")} onChange={e => { const next = withStep({ name: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("name")}</div>
-                <label>Действие<select className={selectClass} value={step.action} onChange={e => { const next = withStep({ action: e.target.value as Step["action"] }); if (next) commit(next); }}>
+              <div className="grid gap-3 @lg/form:grid-cols-2">
+                <div><label>Название шага<Input id="intake-name" value={step.name} maxLength={80} {...fieldAttributes("name", "name-help")} onChange={e => { const next = withStep({ name: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("name")}<p id="name-help" className="mt-1 text-xs text-muted-foreground">Видно только сотрудникам</p></div>
+                <label>Действие<select aria-describedby="action-help" className={selectClass} value={step.action} onChange={e => { const next = withStep({ action: e.target.value as Step["action"] }); if (next) commit(next); }}>
                   {Object.entries(actions).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
-              </div><div><label>Текст шага<Textarea rows={4} id="intake-text" maxLength={4096} value={step.text} {...fieldAttributes("text")}
+              </div>
+              <p id="action-help" className="rounded-lg bg-muted px-3 py-2 text-sm">{actionHints[step.action]}</p>
+              <div><label>Текст шага<Textarea placeholder="Введите сообщение для клиента" className="min-h-24" rows={4} id="intake-text" maxLength={4096} value={step.text} {...fieldAttributes("text")}
                 onChange={e => { const next = withStep({ text: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("text")}</div>
-              {(step.action === "choice" || step.action === "question") && <div><label>Подпись ответа<Input id="intake-label"
-                maxLength={80} value={step.label ?? ""} {...fieldAttributes("label")} onChange={e => { const next = withStep({ label: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("label")}</div>}
-              {["question", "message"].includes(step.action) && <div><label>Следующий шаг{target("target", step.target, value => { const next = withStep({ target: value }); if (next) commit(next); })}</label>{fieldMessage("target")}</div>}
+              {(step.action === "choice" || step.action === "question") && <div><label>Подпись ответа<Input id="intake-label" placeholder="Например, кличка питомца"
+                maxLength={80} value={step.label ?? ""} {...fieldAttributes("label", "label-help")} onChange={e => { const next = withStep({ label: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("label")}<p id="label-help" className="mt-1 text-xs text-muted-foreground">Так ответ будет подписан в обращении для сотрудника.</p></div>}
+              {["question", "message"].includes(step.action) && <div><label>Следующий шаг<StepSelect {...targetProps("target")} value={step.target} onSelect={target => { const next = withStep({ target }); if (next) commit(next); }} /></label>{fieldMessage("target")}</div>}
               {step.action === "choice" && <div className="space-y-3">{options.map((option, i) => {
                 function update(patch: Partial<typeof option>) {
                   const next = withStep({ options: options.map((item, index) => i === index ? { ...item, ...patch } : item) });
@@ -512,11 +547,11 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
                   if ("text" in patch) editText(next);
                   else commit(next);
                 }
-                return <div key={i} className="grid items-start gap-2 border-t pt-3 sm:grid-cols-[1fr_1fr_auto]">
+                return <div key={i} className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 border-t pt-3 @xl/form:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                   <div><label>Вариант {i + 1}<Input id={"intake-option-" + i} maxLength={80}
                     value={option.text} {...fieldAttributes("option-" + i)} onChange={e => update({ text: e.target.value })} /></label>{fieldMessage("option-" + i)}</div>
-                  <div><label>Шаг после выбора{target("target-" + i, option.target, target => update({ target }))}</label>{fieldMessage("target-" + i)}</div>
-                  {editable && <Button aria-label={"Удалить вариант " + (i + 1)} size="icon" variant="ghost" className="sm:mt-6" onClick={() => { const next = withStep({ options: options.filter((_, index) => index !== i) }); if (next) commit(next); }}><Trash2 /></Button>}</div>;
+                  <div className="col-span-full @xl/form:col-span-1"><label>Шаг после выбора<StepSelect {...targetProps("target-" + i)} value={option.target} onSelect={target => update({ target })} /></label>{fieldMessage("target-" + i)}</div>
+                  {editable && <Button aria-label={"Удалить вариант " + (i + 1)} size="icon" variant="ghost" className="col-start-2 row-start-1 mt-6 @xl/form:col-start-3" onClick={() => { const next = withStep({ options: options.filter((_, index) => index !== i) }); if (next) commit(next); }}><Trash2 /></Button>}</div>;
               })}{editable && <div className="flex flex-wrap items-center gap-2">
                 <Button id="intake-options" variant="outline" disabled={options.length >= maxOptions} {...fieldAttributes("options", "intake-option-limit")}
                   onClick={() => { const next = withStep({ options: [...options, { text: "", target: "" }] }); if (next) commit(next); }}>Добавить вариант</Button>
@@ -528,12 +563,11 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
               {editable && <div className="pt-3"><IntakeStepRemoval key={selectedKey} flow={draft} selected={selectedKey} stepLabels={stepLabels}
                 onInspect={focusEditor} onRemove={next => { commit(next, next.first); openStep(next.first); }} /></div>}
             </fieldset>}
-            {entry && <p>После публикации {entry.label} запустит опрос. Текущий ответ: {entry.replaces}</p>}
-            {entryOccupied && !hasFieldError("entry") && <p role="alert">Вход {entry?.label} использует действующий сценарий.</p>}
+
           </div>}
       </div>
-    <aside id="intake-preview" aria-label="Тестирование" className={(panel === "test" ? "flex " : "hidden ") + (previewOpen ? "@3xl:flex " : "@3xl:hidden ") + "min-h-0 w-full min-w-0 flex-col border-l bg-card @3xl:w-64 @5xl:w-80"}>
-        <IntakePreview headingRef={previewHeading} draft={draft} onError={report} onSource={openStep} />
+    <aside id="intake-preview" aria-label="Тестирование" className={(panel === "test" ? "flex " : "hidden ") + (previewOpen ? "@[68rem]:flex " : "@[68rem]:hidden ") + "min-h-0 w-full min-w-0 flex-col border-l bg-card @[68rem]:w-64 @[76rem]:w-80"}>
+        <IntakePreview selected={selectedKey} headingRef={previewHeading} draft={draft} onError={report} onSource={openStep} />
       </aside>
     </div>}
     <p aria-live="assertive" aria-atomic="true" className="sr-only">{fieldError?.message}</p>

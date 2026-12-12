@@ -7,11 +7,8 @@ import { useTheme } from "next-themes";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { OrganizationSettings } from "@/features/authentication/organization-settings";
 import { ReplyTemplatesSettings } from "@/features/inbox/components/reply-templates-settings";
-import { ClinicBotSettings } from "@/features/owner-cabinet/components/clinic-bot-settings";
-import { BotCommandsSettings } from "@/features/owner-cabinet/components/bot-commands-settings";
 import Link from "next/link";
 import { Button } from "@/shared/ui/button";
-import { UnknownCommandSettings } from "@/features/owner-cabinet/components/unknown-command-settings";
 import { VisitQuestionnaireEditor } from "@/features/owner-cabinet/components/visit-questionnaire-editor";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
@@ -75,10 +72,15 @@ export function SettingsModule() {
         </TabsContent>
 
         <TabsContent value="bot" forceMount className={panelClassName}>
-          <ClinicBotSettings />
-          <BotCommandsSettings />
-          <Button asChild variant="outline"><Link href="/settings/bot-builder">Открыть редактор сценария обращения</Link></Button>
-          <UnknownCommandSettings />
+          <Card>
+            <CardHeader>
+              <CardTitle>Telegram-бот клиники</CardTitle>
+              <CardDescription>Настройте подключение, команды и автоответы. Соберите сценарий обращения и проверьте его от лица клиента.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button asChild className="h-auto whitespace-normal"><Link href="/settings/bot-builder">Открыть редактор сценария</Link></Button>
+            </CardContent>
+          </Card>
         </TabsContent>
 
         {canManageTemplates && (

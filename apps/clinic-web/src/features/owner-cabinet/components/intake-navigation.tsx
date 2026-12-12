@@ -117,7 +117,7 @@ export function IntakeNavigation({ flow, selected, openStep, openDestination, op
   const query = search.trim().toLocaleLowerCase();
   const visible = steps.filter(([, s]) => (s.name + " " + s.text).toLocaleLowerCase().includes(query));
   return <>
-    <header className="flex items-center justify-between gap-1 border-b px-3 py-2"><h2 className="text-sm font-semibold">Структура</h2><div className="flex">
+    <header className="flex items-center justify-between gap-1 border-b px-3 py-2"><h2 className="text-sm font-semibold">Шаги диалога</h2><div className="flex">
       <Button variant={map ? "ghost" : "secondary"} size="icon" title="Список" aria-label="Список" aria-pressed={!map} onClick={() => setMap(false)}><List /></Button>
       <Button variant={map ? "secondary" : "ghost"} size="icon" title="Карта" aria-label="Карта" aria-pressed={map} onClick={() => setMap(true)}><Network /></Button></div></header>
     <>
@@ -126,7 +126,7 @@ export function IntakeNavigation({ flow, selected, openStep, openDestination, op
         const excerpt = stepTextExcerpt(s.text);
         const incoming = query ? incomingReferences(flow, id) : [];
         return <div key={id}>
-        <button aria-current={id === selected ? "step" : undefined} onClick={() => openStep(id)} className="block w-full rounded-md px-3 py-2 text-left hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=step]:bg-accent aria-[current=step]:text-accent-foreground">
+        <button aria-current={id === selected ? "step" : undefined} onClick={() => openStep(id)} className="block w-full rounded-lg border-l-2 border-transparent px-3 py-2.5 text-left aria-[current=step]:border-primary hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=step]:bg-accent aria-[current=step]:text-accent-foreground">
           <span className="block wrap-anywhere text-sm font-medium">{stepLabels.get(id)}</span><span className="text-xs text-muted-foreground">{id === flow.first ? 'Начало · ' : ''}{stepTypes[s.action]}</span>
           {query && excerpt && <span className="block wrap-anywhere text-xs text-muted-foreground">{excerpt}</span>}
           {issue(s, flow) && <span className="flex items-center gap-1 text-xs text-destructive"><CircleAlert className="size-3" />{issue(s, flow)}</span>}</button>
@@ -168,7 +168,7 @@ export function IntakeNavigation({ flow, selected, openStep, openDestination, op
       </div>;
       })}{!visible.length && <p className="p-2 text-sm text-muted-foreground">Шаги не найдены</p>}</nav></>
     <footer className="flex flex-wrap items-center justify-between gap-1 border-t p-2 text-xs text-muted-foreground">
-      {onAdd && <Button variant="ghost" size="sm" disabled={steps.length >= maxSteps} aria-describedby="intake-step-limit" onClick={onAdd}><Plus />Добавить шаг</Button>}
+      {onAdd && <Button variant="outline" className="w-full" disabled={steps.length >= maxSteps} aria-describedby="intake-step-limit" onClick={() => { setSearch(""); onAdd(); }}><Plus />Добавить шаг</Button>}
       <p id="intake-step-limit">{steps.length >= maxSteps ? `Достигнут лимит в ${maxSteps} шагов.` : `Шаги: ${steps.length} из ${maxSteps}`}</p>
     </footer></>;
 }

@@ -37,8 +37,9 @@ function requestPreview(flow: Schema["IntakeFlow"], events: Schema["IntakeEvent"
   });
 }
 
-export function IntakePreview({ draft, headingRef, onError, onSource }: {
+export function IntakePreview({ draft, selected, headingRef, onError, onSource }: {
   draft: Schema["IntakeFlow"];
+  selected?: string;
   headingRef: Ref<HTMLHeadingElement>;
   onError: (e: unknown) => void;
   onSource: (key: string) => void;
@@ -51,6 +52,7 @@ export function IntakePreview({ draft, headingRef, onError, onSource }: {
   const [busy, setBusy] = useState(false);
   const [snapshot, setSnapshot] = useState<Schema["IntakeFlow"]>();
   const [previous, setPrevious] = useState<Turn[][]>([]);
+  const step = draft.steps[selected ?? draft.first];
   const stale = !!snapshot && replaceEqualDeep(snapshot, draft) !== snapshot;
   function showReply(response: Schema["PreviewOutput"], turns: Turn[]) {
     if (response.emitted) turns.push({ text: "Бот · " + response.prompt.text, source: response.state.path.at(-1)?.step });
@@ -111,12 +113,24 @@ export function IntakePreview({ draft, headingRef, onError, onSource }: {
       {turn.text}{turn.source && draft.steps[turn.source] && <button className="mt-1 block text-left text-xs text-primary underline focus-visible:outline-ring" onClick={() => onSource(turn.source!)}>{draft.steps[turn.source].name || "Открыть шаг"} →</button>}</li>);
   }
   return <section aria-label="Предпросмотр" className="flex min-h-0 flex-1 flex-col">
-    <header className="border-b px-4 py-3"><h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Симулятор</h2><p className="text-xs text-muted-foreground">Пробный диалог виден только здесь.</p></header>
+    <header className="border-b px-4 py-3"><h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Пробный диалог</h2><p className="text-xs text-muted-foreground">Пробный диалог виден только здесь.</p></header>
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 scrollbar-thin">
+      {step && (!result || stale) && <div className="space-y-2 rounded-xl bg-muted p-3">
+        <p className="text-xs font-medium text-muted-foreground">Выбранный шаг глазами клиента</p>
+        <div className="rounded-xl rounded-bl-sm bg-card p-3 text-sm whitespace-pre-wrap wrap-anywhere shadow-sm">
+          {step.text.trim() || "Здесь появится текст сообщения"}
+        </div>
+        {step.action === "choice" && step.options?.map((option, index) =>
+          <div key={index} className="rounded-lg bg-primary/10 px-2 py-2 text-center text-sm font-medium wrap-anywhere">
+            {option.text || `Вариант ${index + 1}`}
+          </div>)}
+        {step.action === "question" && <p className="text-xs text-muted-foreground">Клиент напишет ответ в чате</p>}
+      </div>}
       {previous.map((turns, i) => <details key={i} className="text-sm"><summary>Проверка {i + 1}</summary><ol className="space-y-2 py-2">{transcript(turns)}</ol></details>)}
       {stale && <p role="status" className="text-sm text-muted-foreground">Проверена предыдущая редакция. Начните новую проверку, чтобы проверить изменения.</p>}
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void send()}>
+        {!result && <p className="text-xs text-muted-foreground">Проверка начнётся с первого шага. Клиентам ничего не отправится.</p>}
+        <Button className="w-full" variant="outline" disabled={busy} onClick={() => void send()}>
           {stale ? "Начать новую проверку" : result ? "Начать заново" : "Проверить как клиент"}
         </Button>
         {recorded.length > 0 && stale && <Button variant="outline" size="sm" disabled={busy} onClick={() => void replay()}>Повторить проверку</Button>}
@@ -124,7 +138,7 @@ export function IntakePreview({ draft, headingRef, onError, onSource }: {
       <ol aria-live="polite" className="space-y-2">{transcript(messages)}</ol>
       {result && <fieldset disabled={busy || stale} className="space-y-3">
         <div className="flex flex-wrap gap-2">{result.prompt.buttons.map(b =>
-          <Button key={b.value} variant="outline" onClick={() => void send({ kind: "button", value: b.value }, b.text)}>{b.text}</Button>)}</div>
+          <Button key={b.value} className="h-auto w-full whitespace-normal wrap-anywhere" variant="outline" onClick={() => void send({ kind: "button", value: b.value }, b.text)}>{b.text}</Button>)}</div>
         {result.state.status === "active" && <form className="space-y-2" onSubmit={e => {
           e.preventDefault();
           if (answer.trim()) void send({ kind: "text", value: answer });

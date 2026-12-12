@@ -20,9 +20,9 @@ const statusLabels = {
 } as const;
 
 const webhookLabels = {
-  not_configured: "Вебхук не настроен",
-  active: "Вебхук активен",
-  error: "Ошибка вебхука",
+  not_configured: "Приём сообщений не настроен",
+  active: "Приём сообщений включён",
+  error: "Ошибка приёма сообщений",
 } as const;
 
 export function ClinicBotSettings() {
@@ -88,7 +88,7 @@ export function ClinicBotSettings() {
       <CardHeader>
         <CardTitle className="text-base">Бот клиники</CardTitle>
         <CardDescription>
-          Вставьте токен из BotFather. Сервис проверяет токен, сохраняет его в зашифрованном виде и регистрирует вебхук этой установки.
+          Откройте @BotFather в Telegram и скопируйте токен бота клиники. Вставьте его ниже, чтобы подключить бота. Не передавайте токен посторонним.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -151,7 +151,7 @@ export function ClinicBotSettings() {
           </div>
         )}
         <p className="text-sm text-muted-foreground">
-          Подключено — Telegram принял токен. Вебхук активен — Telegram сообщает адрес этого сервера.
+          Подключено — Telegram принял токен. Приём сообщений включён — Telegram сообщает адрес этого сервера.
         </p>
       </CardContent>
     </Card>

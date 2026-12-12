@@ -126,6 +126,7 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
       const saved = await apiRequest<CommandSet>(path, { method: "PUT", body });
       await queryClient.cancelQueries({ queryKey });
       queryClient.setQueryData(queryKey, saved);
+      void queryClient.invalidateQueries({ queryKey: ["guided-intake", clinic] });
       setDraft(null);
       if (duplicateCommand !== undefined) {
         setSearch("");
@@ -141,7 +142,10 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
 
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Команды бота</CardTitle></CardHeader>
+      <CardHeader>
+        <CardTitle className="text-base">Команды бота</CardTitle>
+        <p className="text-sm text-muted-foreground">Настройте меню Telegram и ответы на команды, например /start. Изменения вступят в силу после сохранения команд.</p>
+      </CardHeader>
       <CardContent className="space-y-3">
         {query.isPending && <p role="status">Загрузка команд…</p>}
         {query.isError && <div role="alert">{apiErrorMessage(query.error)} <Button variant="outline" onClick={() => void query.refetch()}>Повторить загрузку</Button></div>}
@@ -149,7 +153,7 @@ function CommandEditor({ clinic, editable }: { clinic: string; editable: boolean
           {query.data.flow_running && <p>Часть команд может сначала отвечать по запущенному сценарию.</p>}
           <CommandSimulator commands={commands} savedCommands={query.data.commands} />
           <div className="flex flex-wrap gap-3">
-            <label className="min-w-0 flex-1">Поиск команд
+            <label className="min-w-36 flex-1">Поиск команд
               <Input type="search" value={search} onChange={event => setSearch(event.target.value)} />
             </label>
             <label>Фильтр команд
