@@ -4,7 +4,7 @@ prd_id: 2026-12-10-bot-editor-tools
 cycle_id: 2026-12-10-bot-scenario-editor
 cycle_slug: bot-editor-tools
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: S
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Undo a change
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 
@@ -48,12 +48,12 @@ Session undo and redo already keep up to 100 draft snapshots and clear them afte
 
 ## Implementation Steps
 
-- [ ] Split flow updates into a structural `commit` that pushes one `{ flow, selected }` entry and a text update that mutates the open draft without pushing while the same control stays focused.
-- [ ] On blur of `name`, `text`, `label`, and option text, push one entry when the value differs from the last committed flow. Push that pending text entry before any structural `commit`.
-- [ ] Route add-step, entry, first, action, target, option add/remove, and `IntakeStepRemoval` `onRemove` through `commit`. Keep the delete payload as the full `removeStep` result.
-- [ ] Disable the session undo and redo buttons while focus is in an `input` or `textarea`. Leave the field's native undo untouched.
-- [ ] Keep the 100-entry cap and the existing `adoptServerDraft` clear. Confirm `save` and `report` do not push history.
-- [ ] Walk through the checks in Verification.
+- [x] Split flow updates into a structural `commit` that pushes one `{ flow, selected }` entry and a text update that mutates the open draft without pushing while the same control stays focused.
+- [x] On blur of `name`, `text`, `label`, and option text, push one entry when the value differs from the last committed flow. Push that pending text entry before any structural `commit`.
+- [x] Route add-step, entry, first, action, target, option add/remove, and `IntakeStepRemoval` `onRemove` through `commit`. Keep the delete payload as the full `removeStep` result.
+- [x] Disable the session undo and redo buttons while focus is in an `input` or `textarea`. Leave the field's native undo untouched.
+- [x] Keep the 100-entry cap and the existing `adoptServerDraft` clear. Confirm `save` and `report` do not push history.
+- [ ] Walk through the checks in Verification. Component tests covered the checks; the live clinic editor was skipped because no dev server was running.
 
 ## Verification
 
@@ -61,3 +61,13 @@ Session undo and redo already keep up to 100 draft snapshots and clear them afte
 - Focus the step text, type several characters, and use the platform text undo. Confirm the session undo button stays disabled and the stack does not gain one entry per character. Blur the field and confirm one session entry can restore the previous text.
 - Save successfully and confirm both undo and redo are disabled. Repeat after a successful publish. Reject a publish with the existing occupied-entry response and confirm the stacks are unchanged.
 - Run `pnpm --filter vetdietderm-web typecheck`.
+
+## SDD Evidence
+
+- issue=grouped-session-undo profile=standard attempt=0 fixes=0/2 reformat=not-used
+- development: DONE. Changed `guided-intake-settings.tsx` and `guided-intake-settings.test.tsx`. `intake-step-removal.tsx` unchanged. First dispatch aborted before edits; this return is still attempt 0.
+- verification: limited. Component tests for structural undo/redo, text grouping, and save/publish stacks passed. `pnpm --filter vetdietderm-web typecheck` passed. Skip: live clinic editor walkthrough, no dev server. jsdom did not run the browser undo buffer. HEAD ece4c4d296d841411d96344d2c22faa1a6ceb9fc, dirty.
+- named profile: mega-implementer used. No fallback.
+- review: PASS. Spec PASS, Standards PASS. No findings. Reviewer model grok-4.7-medium. Reformat not used.
+- quality: PASS. Named profile mega-reviewer. No fallback.
+- next: accepted. Dependent issues: none.

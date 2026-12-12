@@ -10,15 +10,55 @@ import { Button } from "@/shared/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/shared/ui/dialog";
 import { ArrowLeft, PanelLeft, PanelRight, Redo2, Trash2, Undo2 } from "lucide-react";
 import { Textarea } from "@/shared/ui/textarea";
-import { IntakeNavigation, intakeStepLabels, ScenarioMap, stepTypes } from "./intake-navigation";
+import { destinations, IntakeNavigation, intakeStepLabels, ScenarioMap, stepTypes } from "./intake-navigation";
 import { Input } from "@/shared/ui/input";
 import { IntakePreview } from "./intake-preview";
+import { diffIntakeRevision, listIntakeDifferences, applyIntakeEdits, type IntakeCopy, type RevisionConflict } from "./intake-revision-diff";
 import { IntakeStepRemoval } from "./intake-step-removal";
 
 type Schema = components["schemas"];
 type Flow = Schema["IntakeFlow"];
 type Step = Schema["IntakeStep"];
 type HistoryEntry = { flow: Flow; selected: string };
+const historyLimit = 100;
+
+function isTextControl(target: EventTarget | null) {
+  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+}
+
+function flowsDiffer(left: Flow, right: Flow) {
+  return replaceEqualDeep(left, right) !== left;
+}
+
+function remember(items: HistoryEntry[], entry: HistoryEntry) {
+  return [...items, entry].slice(-historyLimit);
+}
+const intakeBaselines = new Map<string, { flow: Flow; revision: number }>();
+
+export function clearIntakeRevisionBaseline(clinic: string) {
+  intakeBaselines.delete(clinic);
+}
+
+function revisionConflictCode(error: unknown) {
+  if (!(error instanceof ApiError) || error.status !== 409) return;
+  const detail = error.details;
+  if (!detail || typeof detail !== "object" || !("code" in detail)) return;
+  return detail.code === "stale_revision" || detail.code === "occupied_entry" ? detail.code : undefined;
+}
+type ComparisonSession = {
+  kind: "merge";
+  comparedRevision: number;
+  baseline: Flow;
+  local: Flow;
+  server: Flow;
+  resolved?: Flow;
+  conflicts: RevisionConflict[];
+  choices: Record<string, "local" | "server">;
+} | {
+  kind: "manual";
+  comparedRevision: number;
+  server: Flow | null;
+};
 type FieldError = { step?: string; field: string; message: string };
 type ReturnHop = { source: string; linkId: string; fromMap: boolean; editorScroll: number };
 const panels = [
@@ -55,11 +95,14 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
   const [outlineOpen, setOutlineOpen] = useState(true);
   const [past, setPast] = useState<HistoryEntry[]>([]);
   const [future, setFuture] = useState<HistoryEntry[]>([]);
+  const committed = useRef<HistoryEntry | null>(null);
+  const [textFocused, setTextFocused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [fieldError, setFieldError] = useState<FieldError>();
-  const [reloadNeeded, setReloadNeeded] = useState(false);
   const [occupiedEntry, setOccupiedEntry] = useState<string>();
+  const [comparison, setComparison] = useState<ComparisonSession>();
+  const [reloadNeeded, setReloadNeeded] = useState(false);
   const [returnHop, setReturnHop] = useState<ReturnHop>();
   const data = query.data;
   const draft = local?.flow ?? data?.draft;
@@ -70,15 +113,62 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
     : draft?.steps[draft.first] ? draft.first : Object.keys(draft?.steps ?? {})[0] ?? "";
   const step = draft?.steps[selectedKey];
   const options = step?.options ?? [];
-  function change(flow: Flow) {
-    if (draft) setPast(items => [...items.slice(-99), { flow: draft, selected: selectedKey }]);
-    setFuture([]);
+  if (!local && draft && data) {
+    const base = committed.current;
+    if (!base || flowsDiffer(base.flow, draft)) committed.current = { flow: structuredClone(draft), selected: selectedKey };
+    else if (base.selected !== selectedKey) committed.current = { flow: base.flow, selected: selectedKey };
+    const stored = intakeBaselines.get(clinic);
+    if (!stored || stored.revision !== data.revision || flowsDiffer(stored.flow, draft)) {
+      intakeBaselines.set(clinic, { flow: structuredClone(draft), revision: data.revision });
+    }
+  }
+  const unresolved = comparison?.kind === "merge" && comparison.conflicts.some(conflict => !comparison.choices[conflict.id]);
+  const chosenDeletion = comparison?.kind === "merge" && comparison.conflicts.some(conflict => {
+    const choice = comparison.choices[conflict.id];
+    return conflict.kind === "step" && choice && !conflict[choice];
+  });
+  const incompleteLinks = !!chosenDeletion && !unresolved && !!draft && (!draft.steps[draft.first]
+    || Object.values(draft.steps).some(step => destinations(step).some(link => !draft.steps[link.target ?? ""])));
+  function flushPendingText() {
+    if (!draft) return;
+    const base = committed.current;
+    if (!base) {
+      committed.current = { flow: structuredClone(draft), selected: selectedKey };
+      return;
+    }
+    if (flowsDiffer(base.flow, draft)) {
+      setPast(items => remember(items, { flow: structuredClone(base.flow), selected: base.selected }));
+      setFuture([]);
+      committed.current = { flow: structuredClone(draft), selected: selectedKey };
+      return;
+    }
+    if (base.selected !== selectedKey) committed.current = { flow: base.flow, selected: selectedKey };
+  }
+  function commit(flow: Flow, nextSelected?: string) {
+    if (draft) flushPendingText();
+    const selectedAfter = nextSelected ?? selectedKey;
+    if (draft) {
+      setPast(items => remember(items, { flow: structuredClone(draft), selected: selectedKey }));
+      setFuture([]);
+    }
+    committed.current = { flow: structuredClone(flow), selected: selectedAfter };
+    setLocal({ flow, revision: local?.revision ?? data!.revision });
+    setNotice("");
+    setFieldError(undefined);
+    if (nextSelected !== undefined) select(nextSelected);
+  }
+  function editText(flow: Flow) {
+    const base = committed.current;
+    if (base && draft && !flowsDiffer(base.flow, draft) && base.selected !== selectedKey) {
+      committed.current = { flow: base.flow, selected: selectedKey };
+    }
     setLocal({ flow, revision: local?.revision ?? data!.revision });
     setNotice("");
     setFieldError(undefined);
   }
-  function edit(patch: Partial<Step>) {
-    if (draft && step) change({ ...draft, steps: { ...draft.steps, [selectedKey]: { ...step, ...patch } } });
+  function withStep(patch: Partial<Step>) {
+    if (!draft || !step) return;
+    return { ...draft, steps: { ...draft.steps, [selectedKey]: { ...step, ...patch } } };
   }
   function focusEditor(stepKey: string, field = "heading") {
     select(stepKey);
@@ -93,16 +183,12 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
   function report(error: unknown) {
     const message = apiErrorMessage(error);
     const detail = error instanceof ApiError ? error.details : undefined;
-    if (error instanceof ApiError && error.status === 409 && detail && typeof detail === "object" && "code" in detail) {
-      if (detail.code === "stale_revision") {
-        setReloadNeeded(true);
-      } else if (detail.code === "occupied_entry") {
-        setOccupiedEntry(draft?.entry);
-        setFieldError({ field: "entry", message });
-        setNotice("");
-        focusEditor(selectedKey, "entry");
-        return;
-      }
+    if (revisionConflictCode(error) === "occupied_entry") {
+      setOccupiedEntry(draft?.entry);
+      setFieldError({ field: "entry", message });
+      setNotice("");
+      focusEditor(selectedKey, "entry");
+      return;
     }
     if (detail && typeof detail === "object" && "field" in detail && typeof detail.field === "string") {
       const stepKey = "step" in detail && typeof detail.step === "string" && detail.step ? detail.step : undefined;
@@ -114,27 +200,65 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
     setFieldError(undefined);
     setNotice(message);
   }
+  function applyResolved(flow: Flow) {
+    setPast([]);
+    setFuture([]);
+    const selectedAfter = flow.steps[selectedKey] ? selectedKey : flow.steps[flow.first] ? flow.first : Object.keys(flow.steps)[0] ?? "";
+    committed.current = { flow: structuredClone(flow), selected: selectedAfter };
+    setLocal({ flow, revision: local?.revision ?? data!.revision });
+    setFieldError(undefined);
+    if (!flow.steps[selected]) select(selectedAfter);
+  }
+  function beginComparison(latest: Schema["IntakeRead"]) {
+    if (!draft) return;
+    const stored = intakeBaselines.get(clinic);
+    const previous = comparison?.kind === "merge" ? comparison : undefined;
+    const baseline = previous?.baseline ?? stored?.flow;
+    if (!baseline || !latest.draft) {
+      setComparison({ kind: "manual", comparedRevision: latest.revision, server: latest.draft ? structuredClone(latest.draft) : null });
+      return;
+    }
+    const current = previous?.resolved
+      ? applyIntakeEdits(previous.resolved, draft, previous.local)
+      : previous?.local ?? structuredClone(draft);
+    const server = structuredClone(latest.draft);
+    const plan = diffIntakeRevision(baseline, current, server);
+    const resolved = plan.merged({}) ?? undefined;
+    setComparison({
+      kind: "merge", comparedRevision: latest.revision, baseline, local: current, server, resolved,
+      conflicts: plan.conflicts, choices: {},
+    });
+    if (resolved && (previous || flowsDiffer(baseline, server) || flowsDiffer(draft, resolved))) applyResolved(resolved);
+  }
+  function chooseConflict(id: string, side: "local" | "server") {
+    if (busy || !draft || comparison?.kind !== "merge" || comparison.choices[id] === side) return;
+    const choices = { ...comparison.choices, [id]: side };
+    const merged = diffIntakeRevision(comparison.baseline, comparison.local, comparison.server).merged(choices);
+    setComparison({ ...comparison, choices, resolved: merged ?? undefined });
+    if (!merged) return;
+    applyResolved(comparison.resolved ? applyIntakeEdits(comparison.resolved, draft, merged, true) : merged);
+    setNotice("Итог показан в редакторе. Сохраните черновик или опубликуйте отдельно.");
+  }
+  function copyServerField(copy: IntakeCopy) {
+    if (busy || !draft || copy.blocked) return;
+    commit(copy.applyServer(draft));
+    setNotice("Поле скопировано в черновик. Остальные поля не изменены.");
+  }
   async function adoptServerDraft(saved: Schema["IntakeRead"]) {
     await client.cancelQueries({ queryKey });
     client.setQueryData(queryKey, saved);
     setLocal(undefined);
     setPast([]);
     setFuture([]);
-    setFieldError(undefined);
+    committed.current = saved.draft
+      ? { flow: structuredClone(saved.draft), selected: saved.draft.steps[saved.draft.first] ? saved.draft.first : Object.keys(saved.draft.steps)[0] ?? "" }
+      : null;
+    if (saved.draft) intakeBaselines.set(clinic, { flow: structuredClone(saved.draft), revision: saved.revision });
+    else intakeBaselines.delete(clinic);
+    setComparison(undefined);
     setReloadNeeded(false);
+    setFieldError(undefined);
     setOccupiedEntry(undefined);
-  }
-  async function save(publish: boolean) {
-    if (!editable || busy || !draft || !data) return;
-    setBusy(true);
-    try {
-      const saved = await apiRequest<Schema["IntakeRead"]>(path + (publish ? "/publish" : ""), {
-        method: publish ? "POST" : "PUT", body: { draft, revision: local?.revision ?? data.revision },
-      });
-      await adoptServerDraft(saved);
-      setNotice(publish ? "Сценарий опубликован." : "Черновик сохранён.");
-    } catch (error) { report(error); }
-    finally { setBusy(false); }
   }
   async function reloadDraft() {
     if (busy) return;
@@ -146,6 +270,41 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
       setNotice("Сохранённый сценарий загружен.");
       if (latest.draft) focusEditor(latest.draft.first);
     } catch (error) { setNotice(apiErrorMessage(error)); }
+    finally { setBusy(false); }
+  }
+  async function save(publish: boolean) {
+    if (!editable || busy || !draft || !data) return;
+    if (unresolved) {
+      setNotice("Выберите результат каждой конфликтной правки. Черновик не сохраняется, пока выбор не сделан.");
+      return;
+    }
+    if (incompleteLinks) return;
+    setBusy(true);
+    try {
+      let revision = local?.revision ?? data.revision;
+      if (comparison) {
+        const latest = await apiRequest<Schema["IntakeRead"]>(path);
+        if (latest.revision !== comparison.comparedRevision) {
+          beginComparison(latest);
+          setNotice("На сервере более новая ревизия. Сравнение обновлено, запись не выполнена.");
+          return;
+        }
+        revision = latest.revision;
+      }
+      const saved = await apiRequest<Schema["IntakeRead"]>(path + (publish ? "/publish" : ""), {
+        method: publish ? "POST" : "PUT", body: { draft, revision },
+      });
+      await adoptServerDraft(saved);
+      setNotice(publish ? "Сценарий опубликован." : "Черновик сохранён.");
+    } catch (error) {
+      if (revisionConflictCode(error) === "stale_revision") {
+        setReloadNeeded(true);
+        try {
+          beginComparison(await apiRequest<Schema["IntakeRead"]>(path));
+          setNotice("Черновик изменён в другой вкладке. Сравните правки, затем сохраните или опубликуйте отдельно.");
+        } catch (loadError) { setNotice(apiErrorMessage(loadError)); }
+      } else report(error);
+    }
     finally { setBusy(false); }
   }
   function hasFieldError(field: string) {
@@ -215,21 +374,33 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
     requestAnimationFrame(() => previewHeading.current?.focus());
   }
   function history(redo: boolean) {
-    if (!draft || !data) return;
-    const stack = redo ? future : past;
-    const previous = stack.at(-1);
+    if (busy || unresolved || !draft || !data || isTextControl(document.activeElement)) return;
+    const previous = (redo ? future : past).at(-1);
     if (!previous) return;
-    const current = { flow: draft, selected: selectedKey };
-    if (redo) { setFuture(stack.slice(0, -1)); setPast([...past, current]); }
-    else { setPast(stack.slice(0, -1)); setFuture([...future, current]); }
+    const current = { flow: structuredClone(draft), selected: selectedKey };
+    if (redo) {
+      setFuture(items => items.slice(0, -1));
+      setPast(items => remember(items, current));
+    } else {
+      setPast(items => items.slice(0, -1));
+      setFuture(items => remember(items, current));
+    }
+    const restored = { flow: structuredClone(previous.flow), selected: previous.selected };
+    committed.current = restored;
     setNotice("");
     setFieldError(undefined);
-    select(previous.selected);
-    setLocal({ flow: previous.flow, revision: local?.revision ?? data.revision });
+    select(restored.selected);
+    setLocal({ flow: restored.flow, revision: local?.revision ?? data.revision });
   }
   const isDirty = !!local && replaceEqualDeep(data?.draft, local.flow) !== data?.draft;
   const scrollPanel = "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin";
-  return <section data-bot-workspace className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+  return <section data-bot-workspace className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
+    onFocusCapture={event => { if (isTextControl(event.target)) setTextFocused(true); }}
+    onBlurCapture={event => {
+      if (!isTextControl(event.target)) return;
+      if (!isTextControl(event.relatedTarget)) setTextFocused(false);
+      flushPendingText();
+    }}>
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-card px-3 py-2 md:px-4">
       <div><h1 className="text-base font-semibold">Сценарий обращения</h1>{data && <p className="text-xs text-muted-foreground">
         {isDirty ? "Есть несохранённые изменения"
@@ -240,13 +411,13 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
       {draft && <div className="flex flex-wrap items-center gap-1">
         <Button className="hidden @3xl:inline-flex" variant="ghost" size="icon" title="Структура" aria-label="Структура" aria-expanded={outlineOpen} aria-controls="intake-structure" onClick={() => setOutlineOpen(!outlineOpen)}><PanelLeft /></Button>
         <Button className="hidden @3xl:inline-flex" variant="ghost" size="icon" title="Симулятор" aria-label="Симулятор" aria-expanded={previewOpen} aria-controls="intake-preview" onClick={() => showPreview(!previewOpen)}><PanelRight /></Button>
-        {editable && <><Button variant="ghost" size="icon" aria-label="Отменить изменение" title="Отменить изменение" disabled={busy || !past.length} onClick={() => history(false)}><Undo2 /></Button>
-          <Button variant="ghost" size="icon" aria-label="Повторить изменение" title="Повторить изменение" disabled={busy || !future.length} onClick={() => history(true)}><Redo2 /></Button></>}
+        {editable && <><Button variant="ghost" size="icon" aria-label="Отменить изменение" title="Отменить изменение" disabled={busy || unresolved || textFocused || !past.length} onClick={() => history(false)}><Undo2 /></Button>
+          <Button variant="ghost" size="icon" aria-label="Повторить изменение" title="Повторить изменение" disabled={busy || unresolved || textFocused || !future.length} onClick={() => history(true)}><Redo2 /></Button></>}
         <Button variant="ghost" size="sm" aria-controls="intake-preview" onClick={openPreview}>Проверить</Button>
         {editable && <>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void save(false)}>Сохранить черновик</Button>
+          <Button size="sm" variant="outline" disabled={busy || incompleteLinks} onClick={() => void save(false)}>Сохранить черновик</Button>
           <Dialog>
-            <DialogTrigger asChild><Button size="sm" disabled={busy || entryOccupied}>Опубликовать</Button></DialogTrigger>
+            <DialogTrigger asChild><Button size="sm" disabled={busy || entryOccupied || incompleteLinks}>Опубликовать</Button></DialogTrigger>
             <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-4 sm:p-6"
               onCloseAutoFocus={() => {
                 if (!publishOnClose.current) return;
@@ -297,57 +468,65 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
     {query.isPending && <p className="p-4" role="status">Загрузка сценария…</p>}
     {query.isError && <div className="p-4" role="alert">Не удалось загрузить сценарий. <Button variant="outline" onClick={() => void query.refetch()}>Повторить</Button></div>}
     {data && !draft && <div className="space-y-3 p-4"><p>У клиники пока нет сценария обращения.</p>
-      {editable && <Button variant="outline" onClick={() => { change(data.template); openStep(data.template.first); }}>Создать черновик из шаблона</Button>}</div>}
+      {editable && <Button variant="outline" onClick={() => {
+        if (!intakeBaselines.has(clinic)) intakeBaselines.set(clinic, { flow: structuredClone(data.template), revision: data.revision });
+        commit(data.template); openStep(data.template.first);
+      }}>Создать черновик из шаблона</Button>}</div>}
     {draft && data && <div className="flex min-h-0 flex-1 overflow-hidden">
       <aside id="intake-structure" aria-label="Структура сценария" className={(panel === "steps" ? "flex " : "hidden ") + (outlineOpen ? "@3xl:flex " : "@3xl:hidden ") + "min-h-0 w-full flex-col border-r bg-sidebar @3xl:w-52 @5xl:w-64"}>
-        <IntakeNavigation map={map} setMap={v => { setMap(v); setPanel("edit") }} flow={draft} selected={selectedKey} openStep={openStep} openDestination={openDestination} openSource={focusEditor} stepLabels={stepLabels} onAdd={editable && !busy ? () => {
+        <IntakeNavigation map={map} setMap={v => { setMap(v); setPanel("edit") }} flow={draft} selected={selectedKey} openStep={openStep} openDestination={openDestination} openSource={focusEditor} stepLabels={stepLabels} onAdd={editable && !busy && !unresolved ? () => {
           const key = "s" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
           const newStep: Step = { name: "Новый шаг", action: "message", text: "", label: "", target: "", options: [] };
-          change({ ...draft, steps: { ...draft.steps, [key]: newStep } }); openStep(key);
+          commit({ ...draft, steps: { ...draft.steps, [key]: newStep } }, key); openStep(key);
         } : undefined} />
       </aside>
       <div ref={editorPanel} id="intake-editor" className={(panel === "edit" ? "block " : "hidden ") + scrollPanel + " @3xl:block"}>
         {map ? <div className="flex h-full flex-col"><header className="flex items-center justify-between border-b bg-card px-4 py-2"><h2 className="text-sm font-semibold">Карта сценария</h2><Button variant="ghost" size="sm" onClick={() => setMap(false)}>К редактору</Button></header><ScenarioMap flow={draft} selected={selectedKey} openStep={openStep}
           openDestination={(source, target, linkId) => openDestination(source, target, linkId, true)} /></div> :
           <div className="mx-auto max-w-3xl space-y-5 text-sm [&_label]:block [&_label]:space-y-1 p-4 @5xl:p-6">
-            <fieldset disabled={!editable || busy} className="grid min-w-0 gap-3 border-b pb-4 sm:grid-cols-2">
+            <fieldset disabled={!editable || busy || unresolved} className="grid min-w-0 gap-3 border-b pb-4 sm:grid-cols-2">
               <div>
                 <label>Вход в сценарий<select id="intake-entry" className={selectClass} value={draft.entry || ""} {...fieldAttributes("entry")}
-                  onChange={e => { setOccupiedEntry(undefined); change({ ...draft, entry: e.target.value }); }}><option value="">Выберите команду или кнопку</option>
+                  onChange={e => { setOccupiedEntry(undefined); commit({ ...draft, entry: e.target.value }); }}><option value="">Выберите команду или кнопку</option>
                   {Object.entries(data.entry_details).map(([key, info]) => <option key={key} value={key}>{info.label}</option>)}</select></label>
                 {fieldMessage("entry")}
               </div>
-              <div><label>Первый шаг{target("first", draft.first, first => change({ ...draft, first }))}</label>{fieldMessage("first")}</div>
+              <div><label>Первый шаг{target("first", draft.first, first => commit({ ...draft, first }))}</label>{fieldMessage("first")}</div>
             </fieldset>
-            {step && <fieldset disabled={!editable || busy} className="min-w-0 space-y-3">
+            {step && <fieldset disabled={!editable || busy || unresolved} className="min-w-0 space-y-3">
               <div><p className="text-xs text-muted-foreground">{stepTypes[step.action]}</p>
                 <h2 id="intake-heading" tabIndex={-1} className="rounded-sm wrap-anywhere text-xl font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">{step.name || "Шаг без названия"}</h2></div>
               <div className="grid gap-3 sm:grid-cols-2">
-                <div><label>Название шага<Input id="intake-name" value={step.name} maxLength={80} {...fieldAttributes("name")} onChange={e => edit({ name: e.target.value })} /></label>{fieldMessage("name")}</div>
-                <label>Действие<select className={selectClass} value={step.action} onChange={e => edit({ action: e.target.value as Step["action"] })}>
+                <div><label>Название шага<Input id="intake-name" value={step.name} maxLength={80} {...fieldAttributes("name")} onChange={e => { const next = withStep({ name: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("name")}</div>
+                <label>Действие<select className={selectClass} value={step.action} onChange={e => { const next = withStep({ action: e.target.value as Step["action"] }); if (next) commit(next); }}>
                   {Object.entries(actions).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
               </div><div><label>Текст шага<Textarea rows={4} id="intake-text" maxLength={4096} value={step.text} {...fieldAttributes("text")}
-                onChange={e => edit({ text: e.target.value })} /></label>{fieldMessage("text")}</div>
+                onChange={e => { const next = withStep({ text: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("text")}</div>
               {(step.action === "choice" || step.action === "question") && <div><label>Подпись ответа<Input id="intake-label"
-                maxLength={80} value={step.label ?? ""} {...fieldAttributes("label")} onChange={e => edit({ label: e.target.value })} /></label>{fieldMessage("label")}</div>}
-              {["question", "message"].includes(step.action) && <div><label>Следующий шаг{target("target", step.target, target => edit({ target }))}</label>{fieldMessage("target")}</div>}
+                maxLength={80} value={step.label ?? ""} {...fieldAttributes("label")} onChange={e => { const next = withStep({ label: e.target.value }); if (next) editText(next); }} /></label>{fieldMessage("label")}</div>}
+              {["question", "message"].includes(step.action) && <div><label>Следующий шаг{target("target", step.target, value => { const next = withStep({ target: value }); if (next) commit(next); })}</label>{fieldMessage("target")}</div>}
               {step.action === "choice" && <div className="space-y-3">{options.map((option, i) => {
-                function update(patch: Partial<typeof option>) { edit({ options: options.map((o, j) => i === j ? { ...o, ...patch } : o) }); }
+                function update(patch: Partial<typeof option>) {
+                  const next = withStep({ options: options.map((item, index) => i === index ? { ...item, ...patch } : item) });
+                  if (!next) return;
+                  if ("text" in patch) editText(next);
+                  else commit(next);
+                }
                 return <div key={i} className="grid items-start gap-2 border-t pt-3 sm:grid-cols-[1fr_1fr_auto]">
                   <div><label>Вариант {i + 1}<Input id={"intake-option-" + i} maxLength={80}
                     value={option.text} {...fieldAttributes("option-" + i)} onChange={e => update({ text: e.target.value })} /></label>{fieldMessage("option-" + i)}</div>
                   <div><label>Шаг после выбора{target("target-" + i, option.target, target => update({ target }))}</label>{fieldMessage("target-" + i)}</div>
-                  {editable && <Button aria-label={"Удалить вариант " + (i + 1)} size="icon" variant="ghost" className="sm:mt-6" onClick={() => edit({ options: options.filter((_, j) => j !== i) })}><Trash2 /></Button>}</div>;
+                  {editable && <Button aria-label={"Удалить вариант " + (i + 1)} size="icon" variant="ghost" className="sm:mt-6" onClick={() => { const next = withStep({ options: options.filter((_, index) => index !== i) }); if (next) commit(next); }}><Trash2 /></Button>}</div>;
               })}{editable && <div className="flex flex-wrap items-center gap-2">
                 <Button id="intake-options" variant="outline" disabled={options.length >= maxOptions} {...fieldAttributes("options", "intake-option-limit")}
-                  onClick={() => edit({ options: [...options, { text: "", target: "" }] })}>Добавить вариант</Button>
+                  onClick={() => { const next = withStep({ options: [...options, { text: "", target: "" }] }); if (next) commit(next); }}>Добавить вариант</Button>
                 <p id="intake-option-limit" className="text-xs text-muted-foreground">
                   {options.length >= maxOptions ? `Достигнут лимит в ${maxOptions} вариантов.` : `Варианты: ${options.length} из ${maxOptions}`}
                 </p>
                 {fieldMessage("options")}
               </div>}</div>}
               {editable && <div className="pt-3"><IntakeStepRemoval key={selectedKey} flow={draft} selected={selectedKey} stepLabels={stepLabels}
-                onInspect={focusEditor} onRemove={next => { change(next); openStep(next.first); }} /></div>}
+                onInspect={focusEditor} onRemove={next => { commit(next, next.first); openStep(next.first); }} /></div>}
             </fieldset>}
             {entry && <p>После публикации {entry.label} запустит опрос. Текущий ответ: {entry.replaces}</p>}
             {entryOccupied && !hasFieldError("entry") && <p role="alert">Вход {entry?.label} использует действующий сценарий.</p>}
@@ -358,9 +537,8 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
       </aside>
     </div>}
     <p aria-live="assertive" aria-atomic="true" className="sr-only">{fieldError?.message}</p>
-    <p className="shrink-0 bg-muted px-4 py-2 text-sm empty:hidden" role="status">{notice}</p>
-    {reloadNeeded && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-card px-3 py-2">
-      <p className="text-sm">Загрузка сохранённого сценария заменит локальные правки.</p>
+    {comparison && draft && <RevisionComparison session={comparison} draft={draft} busy={busy} incompleteLinks={incompleteLinks} onChoose={chooseConflict} onCopy={copyServerField} />}
+    {reloadNeeded && editable && <div className="shrink-0 border-t bg-card px-3 py-2">
       <Dialog>
         <DialogTrigger asChild><Button variant="outline" size="sm" disabled={busy}>Загрузить сохранённый сценарий</Button></DialogTrigger>
         <DialogContent showCloseButton={false} onCloseAutoFocus={() => {
@@ -379,5 +557,104 @@ function ScenarioSettings({ clinic, editable }: { clinic: string; editable: bool
         </DialogContent>
       </Dialog>
     </div>}
+    <p className="shrink-0 bg-muted px-4 py-2 text-sm empty:hidden" role="status">{notice}</p>
+  </section>;
+}
+
+const conflictFields = { name: "название", action: "действие", text: "текст", label: "подпись ответа", target: "следующий шаг" };
+
+function comparisonLabels(primary: Flow, extras: Flow[]) {
+  const steps: Flow["steps"] = {};
+  for (const flow of extras) {
+    for (const [id, step] of Object.entries(flow.steps)) if (!steps[id]) steps[id] = step;
+  }
+  for (const [id, step] of Object.entries(primary.steps)) steps[id] = step;
+  return intakeStepLabels(steps);
+}
+
+function formatField(field: string, value: string) {
+  if (!value) return "Пусто";
+  return field === "action" && value in actions ? actions[value as Step["action"]] : value;
+}
+
+function formatStep(step: Step | null) {
+  if (!step) return "Шаг удалён";
+  const options = (step.options ?? []).map((option, index) => `вариант ${index + 1}: ${option.text || "пусто"} → ${option.target || "не выбран"}`);
+  return [step.name, actions[step.action], step.text, step.label, step.target, ...options].filter(Boolean).join(" · ");
+}
+
+function formatOption(option: { text: string; target: string } | null) {
+  return option ? `${option.text || "пусто"} → ${option.target || "не выбран"}` : "Вариант удалён";
+}
+
+function conflictTitle(conflict: RevisionConflict | IntakeCopy, labels: ReadonlyMap<string, string>) {
+  if (conflict.kind === "field" && conflict.field === "entry") return "Вход в сценарий";
+  if (conflict.kind === "field" && conflict.field === "first") return "Первый шаг";
+  const stepName = labels.get(conflict.stepId ?? "") ?? conflict.stepId ?? "Шаг";
+  if (conflict.kind === "step") return `Шаг «${stepName}»`;
+  if (conflict.kind === "option") return `Шаг «${stepName}»: вариант ${conflict.index + 1}`;
+  const suffix = conflict.index === undefined
+    ? conflictFields[conflict.field as keyof typeof conflictFields]
+    : `вариант ${conflict.index + 1}, ${conflict.field === "text" ? "текст" : "переход"}`;
+  return `Шаг «${stepName}»: ${suffix}`;
+}
+
+function conflictSides(conflict: RevisionConflict | IntakeCopy) {
+  if (conflict.kind === "step") return { local: formatStep(conflict.local), server: formatStep(conflict.server) };
+  if (conflict.kind === "option") return { local: formatOption(conflict.local), server: formatOption(conflict.server) };
+  return { local: formatField(conflict.field, conflict.local), server: formatField(conflict.field, conflict.server) };
+}
+
+function RevisionComparison({ session, draft, busy, incompleteLinks, onChoose, onCopy }: {
+  session: ComparisonSession;
+  draft: Flow;
+  busy: boolean;
+  incompleteLinks: boolean;
+  onChoose: (id: string, side: "local" | "server") => void;
+  onCopy: (copy: IntakeCopy) => void;
+}) {
+  const labels = session.kind === "merge"
+    ? comparisonLabels(session.local, [session.baseline, session.server])
+    : comparisonLabels(draft, session.server ? [session.server] : []);
+  const copies = session.kind === "manual" && session.server ? listIntakeDifferences(draft, session.server) : [];
+  const resolved = session.kind === "merge" && session.conflicts.every(conflict => session.choices[conflict.id]);
+  return <section aria-label="Разбор конфликта" className="max-h-72 shrink-0 space-y-3 overflow-y-auto border-t bg-card px-3 py-3 text-sm">
+    <h2 className="font-semibold">Разбор конфликта</h2>
+    <p>Локальный черновик сохранён. Сравнение с ревизией {session.comparedRevision}. Сохранение и публикация остаются отдельными действиями.</p>
+    {session.kind === "manual" ? <>
+      <p>Исходный снимок ревизии не найден. Автоматического объединения нет. Скопируйте нужные поля в свой черновик. Пока поле не скопировано, оно не меняется.</p>
+      {!session.server && <p>На сервере нет черновика.</p>}
+      {session.server && !copies.length && <p>Сравниваемые поля совпадают. Ни одно поле не перезаписано.</p>}
+      {copies.map(copy => {
+        const title = conflictTitle(copy, labels);
+        const sides = conflictSides(copy);
+        return <div key={copy.id} className="space-y-1 border-t pt-2">
+          <h3 className="font-medium">{title}</h3>
+          <p className="whitespace-pre-wrap wrap-anywhere">Ваша версия: {sides.local}</p>
+          <p className="whitespace-pre-wrap wrap-anywhere">Сохранённая версия: {sides.server}</p>
+          <Button type="button" variant="outline" size="sm" className="h-auto whitespace-normal" disabled={busy || copy.blocked} onClick={() => onCopy(copy)}>Скопировать в черновик · {title}</Button>
+          {copy.blocked && <p>Сначала скопируйте предыдущие варианты ответа.</p>}
+        </div>;
+      })}
+    </> : <>
+      {!session.conflicts.length && <p>Пересечений нет. Обе правки уже в редакторе. Сохраните черновик или опубликуйте отдельно.</p>}
+      {!!session.conflicts.length && !resolved && <p>Выберите результат каждой конфликтной правки. Черновик не сохраняется, пока выбор не сделан.</p>}
+      {resolved && <p>{incompleteLinks
+        ? "После удаления шага назначьте в редакторе первый шаг и все переходы без назначения. Затем сохраните черновик или опубликуйте."
+        : "Итог показан в редакторе. Проверьте его, затем отдельно сохраните черновик или опубликуйте."}</p>}
+      {session.conflicts.map(conflict => {
+        const title = conflictTitle(conflict, labels);
+        const sides = conflictSides(conflict);
+        return <fieldset key={conflict.id} disabled={busy} className="space-y-1 border-t pt-2">
+          <legend className="font-medium">{title}</legend>
+          <p className="whitespace-pre-wrap wrap-anywhere">Ваша версия: {sides.local}</p>
+          <p className="whitespace-pre-wrap wrap-anywhere">Сохранённая версия: {sides.server}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant={session.choices[conflict.id] === "local" ? "secondary" : "outline"} size="sm" className="h-auto whitespace-normal" aria-pressed={session.choices[conflict.id] === "local"} onClick={() => onChoose(conflict.id, "local")}>Оставить свою · {title}</Button>
+            <Button type="button" variant={session.choices[conflict.id] === "server" ? "secondary" : "outline"} size="sm" className="h-auto whitespace-normal" aria-pressed={session.choices[conflict.id] === "server"} onClick={() => onChoose(conflict.id, "server")}>Взять сохранённую · {title}</Button>
+          </div>
+        </fieldset>;
+      })}
+    </>}
   </section>;
 }

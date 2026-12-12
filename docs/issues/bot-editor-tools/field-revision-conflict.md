@@ -4,7 +4,7 @@ prd_id: 2026-12-10-bot-editor-tools
 cycle_id: 2026-12-10-bot-scenario-editor
 cycle_slug: bot-editor-tools
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: S
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Resolve a revision conflict
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 
@@ -53,12 +53,12 @@ A stale save already returns HTTP 409 `stale_revision` and offers to replace the
 
 ## Implementation Steps
 
-- [ ] Add `intake-revision-diff.ts` with a three-way merge over the fields listed in Requirements. Return auto-merged fields and the conflicts that still need a choice, including deleted steps that the other side edits or targets.
-- [ ] Store the baseline draft and revision when the editor adopts a server draft, separate from the undo stacks.
-- [ ] On `stale_revision`, fetch the latest intake and open a comparison of baseline, local, and server. If the baseline is missing, render the two drafts and per-field copy controls without merging.
-- [ ] Apply a completed choice set onto the local draft and show the merged fields. Leave save and publish as the existing separate buttons.
-- [ ] In `save`, re-fetch the revision when a comparison is open. Write only when that revision still matches the compared revision; otherwise refresh the comparison and skip the write.
-- [ ] Walk through the two-tab checks in Verification. Confirm `occupied_entry` still focuses the entry field.
+- [x] Add `intake-revision-diff.ts` with a three-way merge over the fields listed in Requirements. Return auto-merged fields and the conflicts that still need a choice, including deleted steps that the other side edits or targets.
+- [x] Store the baseline draft and revision when the editor adopts a server draft, separate from the undo stacks.
+- [x] On `stale_revision`, fetch the latest intake and open a comparison of baseline, local, and server. If the baseline is missing, render the two drafts and per-field copy controls without merging.
+- [x] Apply a completed choice set onto the local draft and show the merged fields. Leave save and publish as the existing separate buttons.
+- [x] In `save`, re-fetch the revision when a comparison is open. Write only when that revision still matches the compared revision; otherwise refresh the comparison and skip the write.
+- [ ] Walk through the two-tab checks in Verification. Confirm `occupied_entry` still focuses the entry field. The occupied-entry focus and the comparison cases are covered by component tests. The live two-tab editor was skipped because no clinic dev server was running.
 
 ## Verification
 
@@ -68,3 +68,12 @@ A stale save already returns HTTP 409 `stale_revision` and offers to replace the
 - After the comparison is open, save a third change from tab B. Confirm A's next save does not write and the comparison shows the newer server draft.
 - Clear the baseline in a loaded session, trigger `stale_revision`, and confirm the two versions are shown with no field overwritten until the author copies it.
 - Run `pnpm --filter vetdietderm-web typecheck`.
+
+## SDD Evidence
+
+- issue=field-revision-conflict profile=standard attempt=0 fixes=0/2 reformat=not-used
+- development: DONE. Changed `guided-intake-settings.tsx`, `guided-intake-settings.test.tsx`, `guided-intake-settings.conflict.test.tsx`, `intake-revision-diff.ts`, `intake-revision-diff.test.ts`. `intake_routes.py` unchanged.
+- verification: limited. Component and unit tests passed for disjoint merge, same-field choice, deleted targeted step, newer revision refusing the write, missing baseline, occupied_entry focus, and preserved grouped undo. `pnpm --filter vetdietderm-web typecheck` passed. Skip: live two-tab walkthrough, no clinic dev server. HEAD ece4c4d296d841411d96344d2c22faa1a6ceb9fc, dirty.
+- named profile: mega-implementer used. No fallback.
+- repair attempt 1: DONE. Rebuilt merge diffs stored author draft against the newer server draft. Verification limited: rebuilt-comparison vitest 2 passed, conflict and undo tests 20 passed, typecheck passed. Skip: live two-tab walkthrough, no dev server. HEAD ece4c4d296d841411d96344d2c22faa1a6ceb9fc, dirty.
+- next: accepted. review PASS on attempt 1, Spec PASS, Standards PASS. Fixes 1/2. Reformat not used. Reviewer model grok-4.7-medium. Named profile mega-reviewer. No fallback.

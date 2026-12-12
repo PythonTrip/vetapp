@@ -7,6 +7,36 @@ import { Input } from "@/shared/ui/input";
 
 type Schema = components["schemas"];
 type Turn = { text: string; source?: string };
+type Recorded = { kind: Schema["IntakeEvent"]["kind"]; value: string; caption: string };
+
+function acceptsClientMessage(draft: Schema["IntakeFlow"], state: Schema["IntakeState"]) {
+  if ((state.status ?? "active") !== "active") return false;
+  const stepId = state.path.at(-1)?.step;
+  const step = stepId ? draft.steps[stepId] : undefined;
+  if (!step || !stepId) return false;
+  if (step.action === "question") return true;
+  return step.action === "choice" && !state.hinted?.includes(stepId);
+}
+
+function fittingEvent(draft: Schema["IntakeFlow"], response: Schema["PreviewOutput"], recorded: Recorded) {
+  if (recorded.kind === "button") {
+    const isOption = recorded.value.startsWith("option-");
+    const button = response.prompt.buttons.find(item =>
+      item.text === recorded.caption &&
+      (isOption ? item.value.startsWith("option-") : item.value === recorded.value)
+    );
+    return button ? { kind: "button" as const, value: button.value } : undefined;
+  }
+  if (!acceptsClientMessage(draft, response.state) || !recorded.value.trim()) return undefined;
+  return { kind: "text" as const, value: recorded.value };
+}
+
+function requestPreview(flow: Schema["IntakeFlow"], events: Schema["IntakeEvent"][], runId?: string) {
+  return apiRequest<Schema["PreviewOutput"]>("/clinic-bot/intake/preview", {
+    method: "POST", body: { draft: flow, events, run_id: runId },
+  });
+}
+
 export function IntakePreview({ draft, headingRef, onError, onSource }: {
   draft: Schema["IntakeFlow"];
   headingRef: Ref<HTMLHeadingElement>;
@@ -14,6 +44,7 @@ export function IntakePreview({ draft, headingRef, onError, onSource }: {
   onSource: (key: string) => void;
 }) {
   const [events, setEvents] = useState<Schema["IntakeEvent"][]>([]);
+  const [recorded, setRecorded] = useState<Recorded[]>([]);
   const [messages, setMessages] = useState<Turn[]>([]);
   const [result, setResult] = useState<Schema["PreviewOutput"]>();
   const [answer, setAnswer] = useState("");
@@ -21,22 +52,56 @@ export function IntakePreview({ draft, headingRef, onError, onSource }: {
   const [snapshot, setSnapshot] = useState<Schema["IntakeFlow"]>();
   const [previous, setPrevious] = useState<Turn[][]>([]);
   const stale = !!snapshot && replaceEqualDeep(snapshot, draft) !== snapshot;
+  function showReply(response: Schema["PreviewOutput"], turns: Turn[]) {
+    if (response.emitted) turns.push({ text: "Бот · " + response.prompt.text, source: response.state.path.at(-1)?.step });
+  }
   async function send(event?: Schema["IntakeEvent"], caption?: string) {
+    const flow = event ? snapshot : draft;
+    if (!flow) return;
     setBusy(true);
     const next = event ? [...events, event] : [];
+    const remembered = event ? [...recorded, { kind: event.kind, value: event.value, caption: caption ?? event.value }] : [];
     try {
-      const response = await apiRequest<Schema["PreviewOutput"]>("/clinic-bot/intake/preview", {
-        method: "POST", body: { draft: event ? snapshot : draft, events: next, run_id: event ? result?.state.run_id : undefined },
-      });
-      if (!event) {
-        if (messages.length) setPrevious(runs => [...runs, messages]);
-        setSnapshot(draft);
-      }
+      const response = await requestPreview(flow, next, event ? result?.state.run_id : undefined);
+      if (!event && messages.length) setPrevious(runs => [...runs, messages]);
       const turns: Turn[] = event ? [...messages, { text: "Клиент · " + (caption ?? event.value) }] : [];
-      if (response.emitted) turns.push({ text: "Бот · " + response.prompt.text, source: response.state.path.at(-1)?.step });
+      showReply(response, turns);
+      if (!event) setSnapshot(draft);
       setMessages(turns);
       setResult(response);
       setEvents(next);
+      setRecorded(remembered);
+      setAnswer("");
+    } catch (cause) { onError(cause); }
+    finally { setBusy(false); }
+  }
+  async function replay() {
+    if (!recorded.length || !stale) return;
+    setBusy(true);
+    const prior = messages;
+    const pending = recorded;
+    const flow = draft;
+    try {
+      let response = await requestPreview(flow, []);
+      const turns: Turn[] = [];
+      showReply(response, turns);
+      const applied: Schema["IntakeEvent"][] = [];
+      const kept: Recorded[] = [];
+      for (const item of pending) {
+        const event = fittingEvent(flow, response, item);
+        if (!event) break;
+        applied.push(event);
+        response = await requestPreview(flow, applied, response.state.run_id);
+        turns.push({ text: "Клиент · " + item.caption });
+        showReply(response, turns);
+        kept.push({ kind: event.kind, value: event.value, caption: item.caption });
+      }
+      if (prior.length) setPrevious(runs => [...runs, prior]);
+      setSnapshot(flow);
+      setMessages(turns);
+      setResult(response);
+      setEvents(applied);
+      setRecorded(kept);
       setAnswer("");
     } catch (cause) { onError(cause); }
     finally { setBusy(false); }
@@ -50,9 +115,12 @@ export function IntakePreview({ draft, headingRef, onError, onSource }: {
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 scrollbar-thin">
       {previous.map((turns, i) => <details key={i} className="text-sm"><summary>Проверка {i + 1}</summary><ol className="space-y-2 py-2">{transcript(turns)}</ol></details>)}
       {stale && <p role="status" className="text-sm text-muted-foreground">Проверена предыдущая редакция. Начните новую проверку, чтобы проверить изменения.</p>}
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => void send()}>
-        {stale ? "Начать новую проверку" : result ? "Начать заново" : "Проверить как клиент"}
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void send()}>
+          {stale ? "Начать новую проверку" : result ? "Начать заново" : "Проверить как клиент"}
+        </Button>
+        {recorded.length > 0 && stale && <Button variant="outline" size="sm" disabled={busy} onClick={() => void replay()}>Повторить проверку</Button>}
+      </div>
       <ol aria-live="polite" className="space-y-2">{transcript(messages)}</ol>
       {result && <fieldset disabled={busy || stale} className="space-y-3">
         <div className="flex flex-wrap gap-2">{result.prompt.buttons.map(b =>
@@ -65,8 +133,8 @@ export function IntakePreview({ draft, headingRef, onError, onSource }: {
           <Button disabled={!answer.trim()}>Отправить сообщение</Button>
         </form>}
         {result.result && <section><h4 className="font-semibold">Итог для сотрудника</h4>
-          <dl>{result.result.answers.map((answer, index) => <div key={index}><dt>{answer.label}</dt>
-            <dd className="whitespace-pre-wrap break-words">{answer.value}</dd></div>)}</dl>
+          <dl>{result.result.answers.map((item, index) => <div key={index}><dt>{item.label}</dt>
+            <dd className="whitespace-pre-wrap break-words">{item.value}</dd></div>)}</dl>
         </section>}
       </fieldset>}
     </div>

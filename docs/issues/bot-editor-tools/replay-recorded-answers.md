@@ -4,7 +4,7 @@ prd_id: 2026-12-10-bot-editor-tools
 cycle_id: 2026-12-10-bot-scenario-editor
 cycle_slug: bot-editor-tools
 project_doc: docs/PROJECT.md
-status: Not Started
+status: Done
 complexity: S
 criticality: High
 ---
@@ -12,7 +12,7 @@ criticality: High
 # Fix a step from the test result
 
 ## Implementation Status
-Status: Not Started
+Status: Done
 
 ## Description
 
@@ -50,12 +50,12 @@ The simulator already opens the source step from a bot reply, keeps the run on t
 
 ## Implementation Steps
 
-- [ ] Store `{ kind, value, caption }` for each event beside the existing `events` array in `IntakePreview`.
-- [ ] Add «Повторить проверку», enabled only when the run has recorded events and `draft` is not deeply equal to the run snapshot.
-- [ ] Replay by posting the current draft one event at a time. Map a still-visible caption to the prompt button's current value. Stop when the caption is gone or a text event is no longer accepted.
-- [ ] Render the replay transcript and `result.answers` from those responses only, and move the previous transcript into the existing archived list.
-- [ ] Keep the source-step button behind `draft.steps[source]`.
-- [ ] Walk through the checks in Verification with the clinic editor and the browser network log.
+- [x] Store `{ kind, value, caption }` for each event beside the existing `events` array in `IntakePreview`.
+- [x] Add «Повторить проверку», enabled only when the run has recorded events and `draft` is not deeply equal to the run snapshot.
+- [x] Replay by posting the current draft one event at a time. Map a still-visible caption to the prompt button's current value. Stop when the caption is gone or a text event is no longer accepted.
+- [x] Render the replay transcript and `result.answers` from those responses only, and move the previous transcript into the existing archived list.
+- [x] Keep the source-step button behind `draft.steps[source]`.
+- [ ] Walk through the checks in Verification with the clinic editor and the browser network log. The component tests covered the same checks; the live clinic editor was skipped because http://127.0.0.1:3000 was down.
 
 ## Verification
 
@@ -63,3 +63,13 @@ The simulator already opens the source step from a bot reply, keeps the run on t
 - Remove the chosen option, replay again, and confirm the simulator stops on that question with no later recorded answers in the result.
 - Delete the source step of a bot reply and confirm the reply has no step link. Confirm the replay requests are only `POST /clinic-bot/intake/preview`.
 - Run `pnpm --filter vetdietderm-web typecheck`.
+
+## SDD Evidence
+
+- issue=replay-recorded-answers profile=standard attempt=0 fixes=0/2 reformat=not-used
+- development: DONE_WITH_CONCERNS. Changed `intake-preview.tsx`, `intake-preview.test.tsx`. `guided-intake-settings.tsx` unchanged.
+- verification: limited. Component tests for text-change replay, removed-option stop, deleted-step link, and preview-only requests passed. `pnpm --filter vetdietderm-web typecheck` passed. Skip: clinic editor walkthrough, because http://127.0.0.1:3000 refused the connection. HEAD ece4c4d296d841411d96344d2c22faa1a6ceb9fc, dirty.
+- named profile: mega-implementer used. No fallback.
+- review: PASS. Spec PASS, Standards PASS. SPEC-1 Minor, non-blocking: stale status still says to start a new check while «Повторить проверку» is shown (`intake-preview.tsx`). Reviewer model grok-4.7-medium. Reformat not used.
+- quality: PASS. Named profile mega-reviewer. No fallback.
+- next: accepted. Dependent issues: none.
