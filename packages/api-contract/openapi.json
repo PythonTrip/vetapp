@@ -2076,11 +2076,116 @@
         "title": "BotFlow",
         "type": "object"
       },
+      "BuilderRead": {
+        "properties": {
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/Workspace"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/CommandReplyFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "menu_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Menu Error"
+          },
+          "occupied": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Occupied",
+            "type": "array"
+          },
+          "published": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "published",
+          "base",
+          "draft",
+          "files",
+          "occupied",
+          "menu_error"
+        ],
+        "title": "BuilderRead",
+        "type": "object"
+      },
+      "BuilderWrite": {
+        "properties": {
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/Workspace"
+          },
+          "publish": {
+            "default": false,
+            "title": "Publish",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "base",
+          "draft"
+        ],
+        "title": "BuilderWrite",
+        "type": "object"
+      },
       "Button": {
         "properties": {
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
           },
           "value": {
             "title": "Value",
@@ -6130,8 +6235,23 @@
             "title": "First",
             "type": "string"
           },
+          "introductions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Introductions",
+            "type": "array"
+          },
+          "routes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 200,
+            "title": "Routes",
+            "type": "object"
+          },
           "steps": {
-            "maxProperties": 40,
+            "maxProperties": 400,
             "patternProperties": {
               "^[a-z][a-z0-9_]{0,31}$": {
                 "$ref": "#/components/schemas/IntakeStep"
@@ -6206,6 +6326,11 @@
       },
       "IntakeState": {
         "properties": {
+          "destination": {
+            "default": "",
+            "title": "Destination",
+            "type": "string"
+          },
           "hinted": {
             "items": {
               "type": "string"
@@ -6237,7 +6362,8 @@
               "active",
               "review",
               "confirmed",
-              "cancelled"
+              "cancelled",
+              "ended"
             ],
             "title": "Status",
             "type": "string"
@@ -6256,10 +6382,31 @@
               "message",
               "choice",
               "question",
-              "handoff"
+              "handoff",
+              "transition",
+              "end"
             ],
             "title": "Action",
             "type": "string"
+          },
+          "document": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReplyDocument"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "File Ids",
+            "type": "array"
           },
           "label": {
             "default": "",
@@ -6279,6 +6426,11 @@
             "maxItems": 12,
             "title": "Options",
             "type": "array"
+          },
+          "owner": {
+            "default": "",
+            "title": "Owner",
+            "type": "string"
           },
           "target": {
             "default": "",
@@ -9816,6 +9968,32 @@
         "title": "VisitSummarySection",
         "type": "string"
       },
+      "Workspace": {
+        "properties": {
+          "commands": {
+            "items": {
+              "$ref": "#/components/schemas/BotCommandWrite"
+            },
+            "maxItems": 100,
+            "minItems": 2,
+            "title": "Commands",
+            "type": "array"
+          },
+          "fallback": {
+            "$ref": "#/components/schemas/UnknownCommandReplyWrite"
+          },
+          "flow": {
+            "$ref": "#/components/schemas/IntakeFlow"
+          }
+        },
+        "required": [
+          "commands",
+          "fallback",
+          "flow"
+        ],
+        "title": "Workspace",
+        "type": "object"
+      },
       "vetdietderm_api__appointments__schemas__VisitType": {
         "enum": [
           "primary",
@@ -11098,6 +11276,88 @@
           }
         },
         "summary": "Save Clinic Bot",
+        "tags": [
+          "clinic-bot"
+        ]
+      }
+    },
+    "/clinic-bot/builder": {
+      "get": {
+        "operationId": "load_clinic_bot_builder_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "published",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Published",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuilderRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Load",
+        "tags": [
+          "clinic-bot"
+        ]
+      },
+      "put": {
+        "operationId": "save_clinic_bot_builder_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuilderWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuilderRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save",
         "tags": [
           "clinic-bot"
         ]

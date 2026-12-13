@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from vetdietderm_api.attachments import storage
 from vetdietderm_bot_builder.dialog import consume_callback, transition
-from vetdietderm_bot_builder.intake_runtime import guided_transition
+from vetdietderm_bot_builder.intake_runtime import guided_transition, interrupt_intake, navigate_command
 from vetdietderm_bot_builder.models import IntakeRun
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
@@ -242,12 +242,13 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
         return
 
     if isinstance(button, CommandContactButton):
+        interrupt_intake(session, conversation.uuid)
         _queue_bot_reply(session, update, conversation.uuid, chat_id, key, CONTACT_ACKNOWLEDGEMENT)
         return
 
     target = commands.get(button.command_name) if isinstance(button, CommandNavigationButton) else None
     if target is not None and target.enabled:
-        _queue_command_parts(session, update, conversation.uuid, chat_id, update.uuid, key, target)
+        navigate_command(session, bot, conversation, update, chat_id, target.name)
     else:
         _queue_bot_reply(
             session, update, conversation.uuid, chat_id, key, "Этот раздел больше недоступен.",

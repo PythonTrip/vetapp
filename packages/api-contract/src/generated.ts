@@ -317,6 +317,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/clinic-bot/builder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Load */
+        get: operations["load_clinic_bot_builder_get"];
+        /** Save */
+        put: operations["save_clinic_bot_builder_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/clinic-bot/commands": {
         parameters: {
             query?: never;
@@ -3682,10 +3700,46 @@ export interface components {
                 [key: string]: components["schemas"]["FlowState"];
             };
         };
+        /** BuilderRead */
+        BuilderRead: {
+            /** Base */
+            base: string;
+            draft: components["schemas"]["Workspace"];
+            /** Files */
+            files: components["schemas"]["CommandReplyFile"][];
+            /** Menu Error */
+            menu_error: string | null;
+            /** Occupied */
+            occupied: string[];
+            /** Published */
+            published: number | null;
+            /** Revision */
+            revision: number;
+            /**
+             * Stale
+             * @default false
+             */
+            stale?: boolean;
+        };
+        /** BuilderWrite */
+        BuilderWrite: {
+            /** Base */
+            base: string;
+            draft: components["schemas"]["Workspace"];
+            /**
+             * Publish
+             * @default false
+             */
+            publish?: boolean;
+            /** Revision */
+            revision: number;
+        };
         /** Button */
         Button: {
             /** Text */
             text: string;
+            /** Url */
+            url?: string | null;
             /** Value */
             value: string;
         };
@@ -5026,6 +5080,12 @@ export interface components {
             entry?: string;
             /** First */
             first: string;
+            /** Introductions */
+            introductions?: string[];
+            /** Routes */
+            routes?: {
+                [key: string]: string;
+            };
             /** Steps */
             steps: {
                 [key: string]: components["schemas"]["IntakeStep"];
@@ -5048,6 +5108,11 @@ export interface components {
         };
         /** IntakeState */
         IntakeState: {
+            /**
+             * Destination
+             * @default
+             */
+            destination?: string;
             /** Hinted */
             hinted?: string[];
             /** Path */
@@ -5067,7 +5132,7 @@ export interface components {
              * @default active
              * @enum {string}
              */
-            status?: "active" | "review" | "confirmed" | "cancelled";
+            status?: "active" | "review" | "confirmed" | "cancelled" | "ended";
         };
         /** IntakeStep */
         IntakeStep: {
@@ -5075,7 +5140,10 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "message" | "choice" | "question" | "handoff";
+            action: "message" | "choice" | "question" | "handoff" | "transition" | "end";
+            document?: components["schemas"]["ReplyDocument"] | null;
+            /** File Ids */
+            file_ids?: string[];
             /**
              * Label
              * @default
@@ -5085,6 +5153,11 @@ export interface components {
             name: string;
             /** Options */
             options?: components["schemas"]["Option"][];
+            /**
+             * Owner
+             * @default
+             */
+            owner?: string;
             /**
              * Target
              * @default
@@ -6309,6 +6382,13 @@ export interface components {
          * @enum {string}
          */
         VisitSummarySection: "diagnoses" | "plan" | "prescriptions";
+        /** Workspace */
+        Workspace: {
+            /** Commands */
+            commands: components["schemas"]["BotCommandWrite"][];
+            fallback: components["schemas"]["UnknownCommandReplyWrite"];
+            flow: components["schemas"]["IntakeFlow"];
+        };
     };
     responses: never;
     parameters: never;
@@ -7210,6 +7290,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClinicBotRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    load_clinic_bot_builder_get: {
+        parameters: {
+            query?: {
+                published?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuilderRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_clinic_bot_builder_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BuilderWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuilderRead"];
                 };
             };
             /** @description Validation Error */

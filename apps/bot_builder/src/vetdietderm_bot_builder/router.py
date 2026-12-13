@@ -15,11 +15,13 @@ from vetdietderm_api.owners.schemas import (
 )
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_api.settings import get_settings
+from vetdietderm_bot_builder.builder import router as builder_router
 from vetdietderm_bot_builder.intake_routes import router as intake_router
 from vetdietderm_bot_builder.intake_runtime import published_version
 
 router = APIRouter(tags=["clinic-bot"], dependencies=[Depends(csrf)])
 router.include_router(intake_router)
+router.include_router(builder_router)
 Version = Annotated[str | None, Header(alias="If-Match", description='Current quoted flow revision')]
 DraftId = Annotated[UUID | None, Form(description="Editor draft that owns the upload until it is saved")]
 
@@ -138,7 +140,9 @@ def set_flow_runtime(body: RuntimeWrite, request: Request, response: Response, d
         if bot.status != "connected" or not bot.flow:
             raise HTTPException(409, "Connect a bot and configure a flow before starting")
         published = published_version(db, bot.clinic_id)
-        if published and (entry := published.definition["entry"]) in bot.flow["entries"]:
+        occupied = set(bot.flow["entries"])
+        if published and (overlap := occupied.intersection(published.definition.get("routes") or [published.definition["entry"]])):
+            entry = sorted(overlap)[0]
             raise HTTPException(409, f"Команду /{entry} использует опубликованный сценарий обращения.")
         settings = get_settings()
         token = decrypt_credential(bot.token, settings.CLINIC_BOT_ENCRYPTION_KEY)

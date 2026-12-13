@@ -39,7 +39,7 @@ class BuilderGateway(BaseHTTPMiddleware):
         max_body = _REQUEST_LIMIT
         if command_upload:
             max_body = CONVERSATION_MAX_BYTES + _REQUEST_LIMIT
-        elif command_path == "/clinic-bot/commands" and request.method == "PUT":
+        elif command_path in {"/clinic-bot/commands", "/clinic-bot/builder", "/clinic-bot/intake/preview"} and request.method in {"PUT", "POST"}:
             max_body = _COMMAND_LIST_LIMIT
         body = bytearray()
         async for chunk in request.stream():

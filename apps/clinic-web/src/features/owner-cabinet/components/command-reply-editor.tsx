@@ -207,9 +207,8 @@ export function CommandReplyEditor({ document, editable, savedText, onChange }: 
   }
 
   if (!editable) {
-    const formatted = document.blocks.some(block => block.quote || block.marks.length > 0);
     return <div aria-label="Ответ бота" role="group">
-      <ReplyPreview reply_text={savedText} parse_mode={formatted ? "HTML" : null} />
+      <ReplyPreview reply_text={savedText} parse_mode={null} />
     </div>;
   }
 

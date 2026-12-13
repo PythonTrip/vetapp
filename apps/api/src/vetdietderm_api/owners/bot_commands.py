@@ -132,7 +132,7 @@ def _validated_reply_text(document: ReplyDocument, file_ids: list[UUID], *, requ
 
 
 def validated_commands(
-    commands: list[BotCommandWrite], *, stored_names: list[str] | None = None,
+    commands: list[BotCommandWrite], *, stored_names: list[str] | None = None, dialogue_only: set[str] | None = None,
 ) -> list[BotCommand]:
     if len(commands) > MAX_COMMANDS:
         raise HTTPException(422, COMMAND_LIMIT_ERROR)
@@ -152,7 +152,7 @@ def validated_commands(
             raise HTTPException(422, "Текст содержит недопустимый нулевой символ")
         if not used_files.isdisjoint(command.file_ids):
             raise HTTPException(422, "Файл указан дважды")
-        reply_text = _validated_reply_text(command.reply_document, command.file_ids)
+        reply_text = _validated_reply_text(command.reply_document, command.file_ids, required=name not in (dialogue_only or set()))
         used_files.update(command.file_ids)
         by_name[name] = BotCommand(name=name, menu_label=command.menu_label,
                                    reply_document=command.reply_document, reply_text=reply_text,
@@ -240,6 +240,13 @@ def _ensure_unknown_reply(db: Session, clinic: UUID) -> None:
 
 
 def save_unknown_reply(db: Session, clinic: UUID, draft: UnknownCommandReplyWrite) -> UnknownCommandReply:
+    result, removed_keys = stage_unknown_reply(db, clinic, draft)
+    db.commit()
+    _delete_unreferenced_files(db, removed_keys)
+    return result
+
+
+def stage_unknown_reply(db: Session, clinic: UUID, draft: UnknownCommandReplyWrite):
     reply_text = _validated_reply_text(draft.reply_document, draft.file_ids, required=draft.enabled)
     # Use the command writer and intake's bot lock order.
     db.get(ClinicBot, clinic, with_for_update=True)
@@ -270,9 +277,7 @@ def save_unknown_reply(db: Session, clinic: UUID, draft: UnknownCommandReplyWrit
         buttons=buttons, file_ids=draft.file_ids,
         files=[CommandReplyFile.model_validate(files[file_id]) for file_id in draft.file_ids],
     )
-    db.commit()
-    _delete_unreferenced_files(db, removed_keys)
-    return result
+    return result, removed_keys
 
 
 def upload_command_file(
@@ -324,6 +329,7 @@ def _delete_unreferenced_files(db: Session, keys: set[str]) -> None:
 def sweep_draft_files(db: Session) -> None:
     """Delete uploads of drafts that have had no new upload for the configured TTL."""
     cutoff = utc_now() - timedelta(seconds=get_settings().BOT_COMMAND_DRAFT_FILE_TTL_SECONDS)
+    from vetdietderm_bot_builder.models import IntakeDraft, IntakeVersion
     removed_keys = set()
     for file_model, link in FILE_LINKS:
         newer = aliased(file_model)
@@ -335,6 +341,12 @@ def sweep_draft_files(db: Session) -> None:
         for file in db.scalars(select(file_model).where(
             getattr(file_model, link).is_(None), file_model.created_at < cutoff, ~active_draft,
         ).with_for_update(skip_locked=True)):
+            # Saved workspace uploads and immutable message attachments survive the draft TTL.
+            if any(db.scalar(select(model.clinic_id).where(
+                model.clinic_id == file.clinic_id,
+                model.definition.contains({"retained_files": [str(file.uuid)]}),
+            ).limit(1)) for model in (IntakeDraft, IntakeVersion)):
+                continue
             removed_keys.add(file.storage_key)
             db.delete(file)
     db.commit()
@@ -437,13 +449,14 @@ def _store_commands(
 
 def replace_commands(
     db: Session, clinic: UUID, drafts: list[BotCommandWrite], *, duplicate_command: str | None = None,
-    draft_id: UUID | None = None,
+    draft_id: UUID | None = None, unknown: UnknownCommandReplyWrite | None = None,
+    dialogue_only: set[str] | None = None,
 ) -> BotCommandsRead:
     bot = db.get(ClinicBot, clinic, with_for_update=True)
     stored_names = list(db.scalars(select(ClinicBotCommand.name).where(
         ClinicBotCommand.clinic_id == clinic,
     ).order_by(ClinicBotCommand.sort_order)))
-    commands = validated_commands(drafts, stored_names=stored_names)
+    commands = validated_commands(drafts, stored_names=stored_names, dialogue_only=dialogue_only)
     duplicate_source = None
     if duplicate_command is not None:
         if len(commands) == MAX_COMMANDS:
@@ -459,6 +472,10 @@ def replace_commands(
     try:
         removed_keys = _store_commands(db, clinic, commands, duplicate_source=duplicate_source,
                                        copied_keys=copied_keys, draft_id=draft_id)
+        if unknown is not None:
+            db.flush()
+            _, removed = stage_unknown_reply(db, clinic, unknown)
+            removed_keys.update(removed)
         if bot:
             bot.command_menu_status = "unsent"
             bot.command_menu_error = None

@@ -1,7 +1,7 @@
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert
@@ -14,7 +14,7 @@ from vetdietderm_api.owners.schemas import CommandUrlButton, CommandNavigationBu
 from vetdietderm_api.owners.sessions import DB
 from vetdietderm_bot_builder.intake_flow import (
     ConfirmedIntake, FieldIssue, IntakeEvent, IntakeFlow, IntakeState, Prompt, Visit, advance, confirmed_intake,
-    present, template, validate_flow,
+    enter, present, template, validate_flow,
 )
 from vetdietderm_bot_builder.models import IntakeDraft, IntakeVersion
 
@@ -118,7 +118,13 @@ def read_intake(request: Request, db: DB) -> IntakeRead:
 def write(body: IntakeWrite, request: Request, db: DB, publish: bool):
     clinic_bots.require_bot_admin(request.state.user)
     clinic = UUID(str(request.state.tenant_id))
-    definition = body.draft.model_dump()
+    if body.draft.routes or body.draft.introductions or any(
+        step.file_ids or step.document or step.target.startswith("/") or any(
+            o.target.startswith(("/", "https://")) for o in step.options
+        ) for step in body.draft.steps.values()
+    ):
+        raise HTTPException(422, "Сохраните диалоги в конструкторе.")
+    definition = body.draft.model_dump(mode="json")
     if publish:
         db.get(ClinicBot, clinic, with_for_update=True)
     db.execute(insert(IntakeDraft).values(clinic_id=clinic, revision=0, definition=definition)
@@ -127,6 +133,8 @@ def write(body: IntakeWrite, request: Request, db: DB, publish: bool):
     if row.revision != body.revision:
         db.rollback()
         return conflict_error(request, "stale_revision", "Черновик изменён в другой вкладке.")
+    if row.definition.get("workspace") or row.definition.get("routes"):
+        raise HTTPException(409, "Откройте актуальный конструктор диалогов.")
     commands = entries(db, clinic)
     if publish:
         issue = validate_flow(body.draft, list(commands))
@@ -162,7 +170,8 @@ def preview_intake(body: PreviewInput, request: Request):
     issue = validate_flow(body.draft, None)
     if issue:
         return field_error(request, issue)
-    state = IntakeState(run_id=body.run_id, path=[Visit(step=body.draft.first)])
+    state = IntakeState(run_id=body.run_id, path=[])
+    enter(body.draft, state, body.draft.first)
     emitted = True
     for event in body.events:
         emitted = advance(body.draft, state, event)

@@ -6,11 +6,12 @@ from sqlalchemy.orm import Session
 
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
-from vetdietderm_api.owners.bot_commands import BOT_AUTHOR, CONTACT_ACKNOWLEDGEMENT, EXACT_COMMAND, active_commands
-from vetdietderm_api.owners.models import ClinicBot
+from vetdietderm_api.owners.bot_commands import BOT_AUTHOR, CONTACT_ACKNOWLEDGEMENT, EXACT_COMMAND, active_commands, read_unknown_reply
+from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommandFile
+from vetdietderm_api.owners.command_replies import reply_parse_mode
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_bot_builder.intake_flow import (
-    IntakeEvent, IntakeFlow, IntakeState, Visit, advance, confirmed_intake, present,
+    IntakeEvent, IntakeFlow, IntakeState, advance, confirmed_intake, enter, present,
 )
 from vetdietderm_bot_builder.models import IntakeDraft, IntakeRun, IntakeVersion
 
@@ -48,17 +49,31 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
         IntakeRun.conversation_uuid == conversation.uuid, IntakeRun.clinic_id == bot.clinic_id,
         IntakeRun.bot_id == event.bot_id, IntakeRun.active,
     ).with_for_update())
+    group = None
+    offset = 0
     if entry is not None:
         version = published_version(db, bot.clinic_id)
-        if not version or version.definition["entry"] != entry:
+        flow = IntakeFlow.model_validate(version.definition) if version else None
+        if entry.startswith("cmd:") and (not flow or entry not in flow.starts()):
             return False
-        if command and not any(c.enabled and c.name == entry for c in active_commands(db, bot.clinic_id)):
+        source = next((c for c in active_commands(db, bot.clinic_id) if c.enabled and c.name == entry), None)
+        if command and not source and not read_unknown_reply(db, bot.clinic_id).enabled:
             return False
         if run:
             stop_run(run)
             db.flush()
-        flow = IntakeFlow.model_validate(version.definition)
-        state = IntakeState(path=[Visit(step=flow.first)])
+        if not flow or entry not in flow.starts():
+            return False
+        if not entry.startswith("cmd:") and not source:
+            return False
+        if source and entry in flow.introductions:
+            from vetdietderm_api.messaging.intake import _queue_command_parts
+            group = uuid4()
+            offset = len(source.files) + int(bool(source.reply_text))
+            _queue_command_parts(db, event, conversation.uuid, chat_id, group,
+                                 f"intro:{event.bot_id}:{event.update_id}:{entry}", source)
+        state = IntakeState(path=[])
+        enter(flow, state, flow.starts()[entry])
         run = IntakeRun(uuid=state.run_id, conversation_uuid=conversation.uuid, clinic_id=bot.clinic_id,
                         revision=version.revision, bot_id=event.bot_id)
         db.add(run)
@@ -82,6 +97,9 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
     run.active = state.status in ("active", "review")
     run.state = state.model_dump(mode="json")
     run.cursor = uuid4().hex
+    if state.destination:
+        db.flush()
+        return navigate_command(db, bot, conversation, event, chat_id, state.destination)
     result = confirmed_intake(flow, state)
     if result is not None:
         run.result = result.model_dump(mode="json")
@@ -103,15 +121,56 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
         ))
         return True
     prompt = present(flow, state)
-    keyboard = [[{"text": b.text, "callback_data": f"intake:{run.cursor}:{b.value}"}] for b in prompt.buttons]
+    keyboard = [[{"text": b.text, **({"url": b.url} if b.url else {
+        "callback_data": f"intake:{run.cursor}:{b.value}"})}] for b in prompt.buttons]
+    step = flow.steps[state.path[-1].step]
+    message = step.action == "message" and state.status == "active"
+    mode = reply_parse_mode(step.document) if message and step.document else None
+    files = step.file_ids if message else []
+    if files and not group:
+        group = uuid4()
+    for i, file_id in enumerate(files):
+        file = db.get_one(ClinicBotCommandFile, file_id)
+        if file.clinic_id != bot.clinic_id:
+            raise ValueError("Invalid dialogue attachment")
+        db.add(ConversationMessage(
+            clinic_id=bot.clinic_id, conversation_uuid=conversation.uuid, direction="outbound",
+            channel="telegram", origin="telegram", occurred_at=utc_now(), author_label=BOT_AUTHOR,
+            telegram_chat_id=chat_id, target_bot_id=event.bot_id, delivery_status="queued",
+            attachment_storage_key=file.storage_key, attachment_content_type=file.content_type,
+            attachment_byte_size=file.byte_size, attachment_kind=file.attachment_kind,
+            attachment_file_name=file.file_name, reply_group=group, reply_index=offset+i,
+            reply_markup={"inline_keyboard": keyboard} if not prompt.text and i == len(files)-1 else None,
+            idempotency_key=f"intake:{event.bot_id}:{event.update_id}:file{i}",
+        ))
     chunks = [prompt.text[start:start + 4096] for start in range(0, len(prompt.text), 4096)]
     for i, chunk in enumerate(chunks):
         db.add(ConversationMessage(
             clinic_id=bot.clinic_id, conversation_uuid=conversation.uuid, direction="outbound",
             channel="telegram", origin="telegram", occurred_at=utc_now(), author_label=BOT_AUTHOR,
-            telegram_chat_id=chat_id, target_bot_id=event.bot_id, body=chunk, delivery_status="queued",
+            telegram_chat_id=chat_id, target_bot_id=event.bot_id, body=chunk, body_parse_mode=mode, delivery_status="queued",
+            reply_group=group, reply_index=offset+len(files)+i if group else None,
             reply_markup={"inline_keyboard": keyboard} if keyboard and i == len(chunks) - 1 else None,
             idempotency_key=f"intake:{event.bot_id}:{event.update_id}:{i}",
         ))
     return True
 
+
+def navigate_command(db: Session, bot: ClinicBot, conversation: ClinicConversation,
+                     event: TelegramUpdate, chat_id: int, name: str) -> bool:
+    from vetdietderm_api.messaging.intake import _queue_bot_reply, _queue_command_parts
+    # Legacy command buttons opened the saved reply unless their callback was
+    # itself bound to intake. Unified publications use the command's full path.
+    version = published_version(db, bot.clinic_id)
+    if version and version.definition.get("routes") and guided_transition(
+        db, bot, conversation, event, chat_id, None, None, entry=name,
+    ):
+        return True
+    interrupt_intake(db, conversation.uuid)
+    target = next((c for c in active_commands(db, bot.clinic_id) if c.enabled and c.name == name), None)
+    key = f"callback-reply:{event.bot_id}:{event.update_id}"
+    if target:
+        _queue_command_parts(db, event, conversation.uuid, chat_id, event.uuid, key, target)
+    else:
+        _queue_bot_reply(db, event, conversation.uuid, chat_id, key, "Этот раздел больше недоступен.")
+    return True

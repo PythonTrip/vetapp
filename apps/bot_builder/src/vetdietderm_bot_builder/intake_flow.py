@@ -4,6 +4,8 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
+from vetdietderm_api.owners.schemas import ReplyDocument
+
 Key = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")]
 Label = Annotated[str, Field(max_length=80)]
 Text = Annotated[str, Field(max_length=4096)]
@@ -16,17 +18,25 @@ class Option(BaseModel):
 
 class IntakeStep(BaseModel):
     name: Label
-    action: Literal["message", "choice", "question", "handoff"]
+    action: Literal["message", "choice", "question", "handoff", "transition", "end"]
     text: Text
     label: Label = ""
     target: str = ""
+    owner: str = ""
+    document: ReplyDocument | None = None
+    file_ids: list[UUID] = Field(default_factory=list, max_length=5)
     options: list[Option] = Field(default_factory=list, max_length=12)
 
 
 class IntakeFlow(BaseModel):
     entry: str = ""
     first: str
-    steps: dict[Key, IntakeStep] = Field(max_length=40)
+    steps: dict[Key, IntakeStep] = Field(max_length=400)
+    routes: dict[str, str] = Field(default_factory=dict, max_length=200)
+    introductions: list[str] = Field(default_factory=list)
+
+    def starts(self) -> dict[str, str]:
+        return self.routes or ({self.entry: self.first} if self.entry else {})
 
 
 def template() -> IntakeFlow:
@@ -49,9 +59,9 @@ class FieldIssue(BaseModel):
 
 
 def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | None:
-    if entries is not None and flow.entry not in entries:
+    if entries is not None and (not flow.starts() or any(k not in entries for k in flow.starts())):
         return FieldIssue(field="entry", message="Выберите доступную команду или кнопку запуска.")
-    if flow.first not in flow.steps:
+    if flow.first not in flow.steps or any(k not in flow.steps for k in flow.routes.values()):
         return FieldIssue(field="first", message="Выберите первый шаг.")
     edges: dict[str, list[str]] = {}
     for key, step in flow.steps.items():
@@ -59,12 +69,12 @@ def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | N
             return FieldIssue(step=key, field=field, message=message)
         if not step.name.strip():
             return error("name", "Укажите название шага.")
-        if not step.text.strip():
+        if step.action != "transition" and not step.text.strip() and not (step.action == "message" and step.file_ids):
             return error("text", "Введите текст шага.")
         if step.action in ("choice", "question") and not step.label.strip():
             return error("label", "Укажите подпись ответа.")
         targets = []
-        if step.action == "choice":
+        if step.action == "choice" or (step.action == "message" and step.options):
             if not step.options:
                 return error("options", "Добавьте вариант ответа.")
             labels = set()
@@ -72,22 +82,47 @@ def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | N
                 if not option.text.strip() or option.text.strip() in labels:
                     return error(f"option-{i}", "Введите уникальное название варианта.")
                 labels.add(option.text.strip())
+                if step.action == "message" and option.target.startswith("https://"):
+                    continue
+                if option.target.startswith("/") and (entries is None or option.target[1:] in entries):
+                    continue
                 if option.target not in flow.steps:
                     return error(f"target-{i}", "Выберите следующий шаг для варианта.")
                 targets.append(option.target)
-        elif step.action != "handoff":
+        elif step.action not in ("handoff", "end"):
+            if step.target.startswith("/") and (entries is None or step.target[1:] in entries):
+                edges[key] = []
+                continue
             if step.target not in flow.steps:
                 return error("target", "Выберите следующий шаг.")
             targets.append(step.target)
         edges[key] = targets
     reachable = set()
-    pending = [flow.first]
+    pending = [flow.first, *flow.routes.values()]
     while pending:
         key = pending.pop()
         if key not in reachable:
             reachable.add(key)
             pending.extend(edges[key])
-    finished = {key for key in reachable if flow.steps[key].action == "handoff"}
+    for key in flow.steps:
+        if key not in reachable and flow.routes:
+            return FieldIssue(step=key, field="target", message="Соедините шаг с началом диалога.")
+        seen = set()
+        cursor = key
+        while cursor in flow.steps and flow.steps[cursor].action == "transition":
+            if cursor in seen:
+                return FieldIssue(step=key, field="target", message="Уберите бесконечный переход.")
+            seen.add(cursor)
+            cursor = flow.steps[cursor].target
+            if cursor.startswith("/"):
+                cursor = flow.starts().get(cursor[1:], "")
+    # Client-driven navigation can cycle. Every interactive prompt offers Cancel.
+    # Retain the original mandatory handoff check on the single-intake API.
+    if flow.routes:
+        return None
+    finished = {key for key in reachable if flow.steps[key].action in ("handoff", "end")
+                or flow.steps[key].target.startswith("/")
+                or any(o.target.startswith("/") for o in flow.steps[key].options)}
     while True:
         previous = len(finished)
         finished.update(key for key in reachable if any(t in finished for t in edges[key]))
@@ -115,7 +150,8 @@ class IntakeState(BaseModel):
     path: list[Visit]
     hinted: set[str] = Field(default_factory=set)
     showing_hint: bool = False
-    status: Literal["active", "review", "confirmed", "cancelled"] = "active"
+    destination: str = ""
+    status: Literal["active", "review", "confirmed", "cancelled", "ended"] = "active"
 
     def current_branch(self) -> list[Visit]:
         # Keep the full walk for Back. Re-entering a step replaces its old branch in the summary.
@@ -149,7 +185,21 @@ def confirmed_intake(flow: IntakeFlow, state: IntakeState) -> ConfirmedIntake | 
     return ConfirmedIntake(run_id=state.run_id, reason=reason, answers=state.answers())
 
 
+def enter(flow: IntakeFlow, state: IntakeState, target: str) -> None:
+    # Automatic transitions never become correction stops.
+    while not target.startswith("/") and flow.steps[target].action == "transition":
+        target = flow.steps[target].target
+    if target.startswith("/"):
+        state.destination = target[1:]
+        state.status = "ended"
+        return
+    state.path.append(Visit(step=target))
+    if flow.steps[target].action == "end":
+        state.status = "ended"
+
+
 class Button(BaseModel):
+    url: str | None = None
     text: str
     value: str
 
@@ -160,10 +210,14 @@ class Prompt(BaseModel):
 
 
 def present(flow: IntakeFlow, state: IntakeState) -> Prompt:
+    if state.destination:
+        return Prompt(text="", buttons=[])
     step = flow.steps[state.path[-1].step]
     buttons = []
     text = step.text
     reviewing = state.status == "review" or step.action == "handoff"
+    if state.status == "ended":
+        return Prompt(text=text, buttons=[])
     if state.status == "cancelled":
         return Prompt(text="Опрос отменён.", buttons=[])
     if state.status == "confirmed":
@@ -179,7 +233,11 @@ def present(flow: IntakeFlow, state: IntakeState) -> Prompt:
                 text = "Выберите вариант ответа.\n" + text
             buttons.append(Button(value="handoff", text="Передать сотруднику"))
     elif step.action == "message":
-        buttons.append(Button(value="next", text="Далее"))
+        for i, option in enumerate(step.options):
+            url = option.target if option.target.startswith("https://") else None
+            buttons.append(Button(value=f"option-{i}", text=option.text, url=url))
+        if not step.options:
+            buttons.append(Button(value="next", text="Далее"))
     if len(state.path) > 1 or state.status == "review":
         buttons.append(Button(value="back", text="Исправить" if reviewing else "Назад"))
     buttons.append(Button(value="cancel", text="Отменить"))
@@ -188,13 +246,13 @@ def present(flow: IntakeFlow, state: IntakeState) -> Prompt:
 
 def advance(flow: IntakeFlow, state: IntakeState, event: IntakeEvent) -> bool:
     """Mutate this run only. False suppresses a duplicate hint or an inapplicable event."""
-    if state.status in ("cancelled", "confirmed"):
+    if state.status in ("cancelled", "confirmed", "ended"):
         return False
     visit = state.path[-1]
     step = flow.steps[visit.step]
     target = step.target
     if event.kind == "button":
-        if event.value not in {b.value for b in present(flow, state).buttons}:
+        if event.value not in {b.value for b in present(flow, state).buttons if not b.url}:
             return False
         state.showing_hint = False
         if event.value == "cancel":
@@ -213,9 +271,10 @@ def advance(flow: IntakeFlow, state: IntakeState, event: IntakeEvent) -> bool:
                 state.path.pop()
             state.path[-1].answer = None
             return True
-        if step.action == "choice":
+        if event.value.startswith("option-"):
             option = step.options[int(event.value.removeprefix("option-"))]
-            visit.answer = Answer(label=step.label, value=option.text)
+            if step.action == "choice":
+                visit.answer = Answer(label=step.label, value=option.text)
             target = option.target
     elif state.status == "review":
         return False
@@ -229,6 +288,6 @@ def advance(flow: IntakeFlow, state: IntakeState, event: IntakeEvent) -> bool:
         return True
     else:
         return False
-    state.path.append(Visit(step=target))
+    enter(flow, state, target)
     return True
 
