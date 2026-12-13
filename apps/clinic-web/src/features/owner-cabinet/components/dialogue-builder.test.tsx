@@ -227,3 +227,65 @@ it("undoes and redoes graph edits without publishing them", async () => {
   expect(screen.getByLabelText("Подпись ответа")).toBeVisible();
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it("keeps the viewport fixed on selection and commits just one move per drag", async () => {
+  await mount();
+  const card = document.querySelector<HTMLElement>('[data-node="#"]')!;
+  const initial = card.style.left;
+  const view = card.closest(".overflow-auto")!;
+  const scroll = vi.fn();
+  Object.defineProperty(view, "scrollTo", { value: scroll });
+  fireEvent.click(within(card).getByTitle("Hello start"));
+  fireEvent.click(within(card).getByRole("button", { name: "Сообщение" }));
+  expect(scroll).not.toHaveBeenCalled();
+  expect(card.style.left).toBe(initial);
+  const grip = within(card).getByLabelText(/Переместить/);
+  Object.defineProperty(grip, "setPointerCapture", { value: vi.fn() });
+  const down = () => fireEvent.pointerDown(grip, { pointerId: 1, button: 0, clientX: 10, clientY: 50 });
+  const move = (x: number) => fireEvent.pointerMove(grip, { pointerId: 1, clientX: x, clientY: 50 });
+  down();
+  move(12);
+  fireEvent.pointerUp(grip, { pointerId: 1 });
+  expect(localStorage.length).toBe(0);
+  down();
+  move(80);
+  fireEvent.pointerCancel(grip, { pointerId: 1 });
+  expect(card.style.left).toBe(initial);
+  down();
+  move(50);
+  move(110);
+  fireEvent.pointerUp(grip, { pointerId: 1 });
+  expect(parseFloat(card.style.left)).toBe(parseFloat(initial) + 100);
+  expect(scroll).not.toHaveBeenCalled();
+  fireEvent.click(button("Отменить изменение"));
+  expect(card.style.left).toBe(initial);
+  fireEvent.click(button("Повторить изменение"));
+  expect(parseFloat(card.style.left)).toBe(parseFloat(initial) + 100);
+});
+
+it("clones a cyclic branch once and preserves the original route", async () => {
+  const snapshot = fixture();
+  snapshot.draft.flow = {
+    entry: "start",
+    first: "menu",
+    routes: { start: "menu" },
+    steps: {
+      menu: { name: "Menu", action: "message", owner: "start", text: "Choose", target: "again" },
+      again: { name: "Again", action: "message", owner: "start", text: "Return", target: "menu" },
+    },
+  };
+  await mount(snapshot);
+  fireEvent.click(button("Menu"));
+  fireEvent.click(button("Копировать ветку"));
+  expect(document.querySelectorAll("article[data-node]")).toHaveLength(5);
+  request.mockResolvedValueOnce(snapshot);
+  fireEvent.click(button("Сохранить"));
+  const body = request.mock.calls.at(-1)![1]!.body as { draft: Snapshot["draft"] };
+  const { steps, routes } = body.draft.flow;
+  expect(routes?.start).toBe("menu");
+  const root = Object.keys(steps).find((id) => steps[id].name.includes("копия"))!;
+  expect(steps[root].target).not.toBe("again");
+  expect(steps[steps[root].target!].target).toBe(root);
+  expect(steps.again.target).toBe("menu");
+  await waitFor(() => expect(screen.queryByText("Не сохранено")).toBeNull());
+});

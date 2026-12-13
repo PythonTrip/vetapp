@@ -126,6 +126,9 @@ export function DialogueGraph({
   writable,
   playing,
   storage,
+  layout,
+  saveLayout,
+  highlight,
   select,
   connect,
   add,
@@ -139,6 +142,9 @@ export function DialogueGraph({
   writable: boolean;
   playing?: string;
   storage: string;
+  layout?: Record<string, Point>;
+  saveLayout: (before: Record<string, Point>, after: Record<string, Point>) => void;
+  highlight: (id: string) => void;
   select: (id: string) => void;
   connect: (p: Port, id: string) => void;
   add: (type: Action, p?: Port) => void;
@@ -146,18 +152,28 @@ export function DialogueGraph({
 }) {
   const view = useRef<HTMLDivElement>(null);
   const pan = useRef<Point | null>(null);
-  const drag = useRef<{ id: string; dx: number; dy: number } | null>(null);
+  const drag = useRef<{ id: string; pointer: number; x: number; y: number; dx: number; dy: number } | null>(
+    null,
+  );
   const [zoom, setZoom] = useState(() =>
     Object.values(d.flow.steps).some((s) => s.owner === c.name && (s.options?.length ?? 0) > 1) ? 0.92 : 1,
   );
-  const [manual, setManual] = useState<Record<string, Point>>(() => {
+  const [initial] = useState<Record<string, Point>>(() => {
     try {
       return JSON.parse(localStorage.getItem(storage) || "{}");
     } catch {
       return {};
     }
   });
-  const [moving, setMoving] = useState<string>();
+  const manual = layout ?? initial;
+  useEffect(() => {
+    if (layout)
+      try {
+        localStorage.setItem(storage, JSON.stringify(layout));
+      } catch {
+        /* Private browsing */
+      }
+  }, [layout, storage]);
   const [link, setLink] = useState<Port>();
   const [menu, setMenu] = useState<Port | null>();
   const wire = useRef<Port | null>(null);
@@ -195,12 +211,18 @@ export function DialogueGraph({
     edges,
     width: w,
     height: h,
-  } = useMemo(() => graphGeometry(nodes, manual, moving), [nodes, manual, moving]);
+  } = useMemo(() => graphGeometry(nodes, manual), [nodes, manual]);
+  // Keep the plane origin fixed when a drop extends the right edge.
+  const [initialWidth] = useState(w);
+  const inset = "max(0px, (100cqw - " + initialWidth * zoom + "px)/2)";
   const origin = link && nodes.find((n) => n.id === link.id);
   const center = playing || selected;
   const x0 = positions[center]?.x,
     y0 = positions[center]?.y;
+  const lastFocus = useRef<number>(-1);
   useEffect(() => {
+    if (!playing && lastFocus.current === focus) return;
+    lastFocus.current = focus;
     const el = view.current;
     if (el && x0 !== undefined && !drag.current)
       el.scrollTo?.({
@@ -208,14 +230,21 @@ export function DialogueGraph({
         top: y0 * zoom - 60,
         behavior: "instant",
       });
-  }, [center, focus, zoom, x0, y0]);
-  function store(next: Record<string, Point>) {
-    setManual(next);
-    try {
-      localStorage.setItem(storage, JSON.stringify(next));
-    } catch {
-      /* Private browsing */
-    }
+  }, [playing, center, focus, zoom, x0, y0]);
+  function finishDrag(e: React.PointerEvent<HTMLButtonElement>, commit: boolean) {
+    const a = drag.current;
+    if (!a || a.pointer !== e.pointerId) return;
+    drag.current = null;
+    e.currentTarget.closest("article")!.style.transform = "";
+    if (!commit || !writable || (!a.dx && !a.dy)) return;
+    const start = positions[a.id];
+    const next = Object.fromEntries(
+      Object.entries(positions).map(([key, p]) => [key, { x: p.x - gutter, y: p.y }]),
+    );
+    next[a.id] = { x: start.x + a.dx - gutter, y: start.y + a.dy };
+    const drop = graphGeometry(nodes, next, a.id).positions[a.id];
+    next[a.id] = { x: drop.x - gutter, y: drop.y };
+    if (drop.x !== start.x || drop.y !== start.y) saveLayout(manual, { ...manual, ...next });
   }
   function pick(id: string) {
     if (writable && link && id !== "@" && id !== "#") {
@@ -226,7 +255,7 @@ export function DialogueGraph({
   return (
     <div className="relative min-w-0 flex-1 bg-muted/40">
       <div
-        className="absolute inset-0 overflow-auto"
+        className="absolute inset-0 overflow-auto [container-type:inline-size] [overflow-anchor:none] [scrollbar-gutter:stable]"
         ref={view}
         onPointerDown={(e) => {
           if (e.pointerType !== "mouse" || e.button !== 0 || (e.target as HTMLElement).closest("article"))
@@ -249,15 +278,17 @@ export function DialogueGraph({
           backgroundSize: "18px 18px",
         }}
       >
-        <div style={{ width: w * zoom, height: h * zoom, minWidth: "100%", overflow: "hidden" }}>
+        <div
+          style={{ width: "calc(" + w * zoom + "px + " + inset + ")", height: h * zoom, minWidth: "100%" }}
+        >
           <div
             ref={plane}
-            className="relative mx-auto origin-top-left"
+            className="relative origin-top-left"
             style={{
               width: w,
               height: h,
               transform: "scale(" + zoom + ")",
-              marginLeft: "max(0px, (100% - " + w * zoom + "px)/2)",
+              marginLeft: inset,
             }}
           >
             <svg width={w} height={h} className="pointer-events-none absolute inset-0" aria-hidden>
@@ -376,31 +407,34 @@ export function DialogueGraph({
                     <button
                       className="touch-none cursor-grab p-1 text-muted-foreground"
                       aria-label={"Переместить " + n.title}
+                      disabled={!writable}
                       onPointerDown={(e) => {
+                        if (e.button !== 0 || drag.current) return;
+                        e.preventDefault();
                         e.currentTarget.setPointerCapture(e.pointerId);
-                        setMoving(n.id);
                         drag.current = {
                           id: n.id,
-                          dx: e.clientX / zoom - pos.x,
-                          dy: e.clientY / zoom - pos.y,
+                          pointer: e.pointerId,
+                          x: e.clientX,
+                          y: e.clientY,
+                          dx: 0,
+                          dy: 0,
                         };
                       }}
                       onPointerMove={(e) => {
                         const a = drag.current;
-                        if (a?.id === n.id)
-                          setManual({
-                            ...manual,
-                            [n.id]: {
-                              x: Math.max(48, e.clientX / zoom - a.dx) - gutter,
-                              y: Math.max(48, e.clientY / zoom - a.dy),
-                            },
-                          });
+                        if (!a || a.pointer !== e.pointerId || a.id !== n.id) return;
+                        const dx = e.clientX - a.x,
+                          dy = e.clientY - a.y;
+                        if (!a.dx && !a.dy && Math.hypot(dx, dy) < 4) return;
+                        a.dx = Math.max(48 - pos.x, dx / zoom);
+                        a.dy = Math.max(48 - pos.y, dy / zoom);
+                        e.currentTarget.closest("article")!.style.transform =
+                          "translate(" + a.dx + "px," + a.dy + "px)";
                       }}
-                      onLostPointerCapture={() => {
-                        drag.current = null;
-                        setMoving(undefined);
-                        store({ ...manual, [n.id]: { x: positions[n.id].x - gutter, y: positions[n.id].y } });
-                      }}
+                      onPointerUp={(e) => finishDrag(e, true)}
+                      onPointerCancel={(e) => finishDrag(e, false)}
+                      onLostPointerCapture={(e) => finishDrag(e, false)}
                     >
                       <GripHorizontal size={18} />
                     </button>
@@ -412,7 +446,8 @@ export function DialogueGraph({
                       (n.type === "entry" ? "text-muted-foreground" : "")
                     }
                     title={n.body}
-                    onClick={() => pick(n.id)}
+                    onClick={() => (link ? pick(n.id) : highlight(n.id))}
+                    onDoubleClick={() => select(n.id)}
                   >
                     <span
                       style={{ WebkitLineClamp: Math.max(1, (n.bodyHeight - 4) / 20) }}
@@ -581,7 +616,8 @@ export function DialogueGraph({
           variant="ghost"
           aria-label="Авторасстановка"
           title="Авторасстановка"
-          onClick={() => store({})}
+          disabled={!writable}
+          onClick={() => saveLayout(manual, {})}
         >
           <LayoutDashboard />
         </Button>

@@ -7,13 +7,13 @@ from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
 from loguru import logger
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.delivery import BOT_CHANGED
-from vetdietderm_api.messaging.models import ConversationMessage
+from vetdietderm_api.messaging.models import ConversationMessage, StaffTelegram
 from vetdietderm_api.owners import bot_commands, telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential, encrypt_secret, scrub_secrets
 from vetdietderm_api.owners.models import ClinicBot, JoinCode
@@ -154,6 +154,7 @@ def _save_clinic_bot(body: ClinicBotWrite, clinic: UUID, db: Session) -> ClinicB
     if registered and previous_cleanup_failed:
         row.last_error = scrub_secrets(PREVIOUS_WEBHOOK_ERROR, (body.token, secret, previous_token, previous_secret))
     if bot_changed:
+        db.execute(delete(StaffTelegram).where(StaffTelegram.clinic_id == clinic))
         row.flow_running = False
         row.flow_revision += 1
         db.execute(
@@ -238,6 +239,7 @@ def _disconnect_clinic_bot(clinic: UUID, db: Session) -> ClinicBotRead:
     row.flow_revision += 1
     row.token = None
     row.webhook_secret_ciphertext = None
+    db.execute(delete(StaffTelegram).where(StaffTelegram.clinic_id == clinic))
     row.status = ClinicBotStatus.disconnected
     row.command_menu_status = "unsent"
     row.command_menu_error = None

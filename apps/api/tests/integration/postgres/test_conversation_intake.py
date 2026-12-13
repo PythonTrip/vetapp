@@ -1297,6 +1297,8 @@ def test_command_keyboards_and_callbacks(api_app, staff_client, monkeypatch):
 
         monkeypatch.setattr(telegram, "send_bot_message", send)
         assert process_next_delivery(factory)
+        # Exercise delivery to clients whose previous Telegram screen cannot be edited.
+        monkeypatch.setattr(telegram, "update_bot_message", lambda *_: "rejected")
         sent_keyboard = sends[0][2]["reply_markup"]["inline_keyboard"]
         old_help_callback = "cmd:" + UUID(open_help["id"]).hex
         assert sent_keyboard[0] == [

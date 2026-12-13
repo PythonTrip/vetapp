@@ -174,7 +174,15 @@ class ConversationMessagePage(BaseModel):
     has_earlier: bool
 
 
+RequestStatus = Literal["new", "in_progress", "waiting", "closed"]
+
+
+class ConversationStatus(BaseModel):
+    status: RequestStatus
+
+
 class InboxConversationRead(BaseModel):
+    status: RequestStatus = "new"
     requires_reply: bool = False
     assignee_user_id: UUID | None = None
     contact_uuid: UUID

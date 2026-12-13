@@ -93,6 +93,14 @@ export function problems(d: Draft, occupied: string[]) {
   }
   const valid = new Set(d.commands.filter((c) => c.enabled !== false).map((c) => "/" + c.name));
   const sources = new Set<string>();
+  const owners = new Set(entries(d).map((c) => c.name));
+  for (const step of Object.values(steps)) {
+    if (step.owner && !owners.has(step.owner))
+      issues.push({ name: d.commands[0].name, id: "@", text: "Команда шага удалена · " + step.name });
+  }
+  for (const intro of d.flow.introductions)
+    if (!Object.hasOwn(routes, intro) || !owners.has(intro))
+      issues.push({ name: d.commands[0].name, id: "@", text: "Нет входа после сообщения · " + intro });
   const automaticLoop = (id: string) => {
     const seen = new Set<string>();
     while (Object.hasOwn(steps, id) && steps[id].action === "transition") {
@@ -108,6 +116,7 @@ export function problems(d: Draft, occupied: string[]) {
     const fail = (id: string, text: string) => issues.push({ name, id, text });
     if (name !== fallback) {
       sources.add(name);
+      if (d.commands.filter((v) => v.name === name).length > 1) fail("@", "Имя команды повторяется");
       if (!/^[a-z0-9_]{1,32}$/.test(name)) fail("@", "Проверьте имя команды");
       if (c.show_in_menu !== false && !c.menu_label.trim()) fail("@", "Укажите название в меню");
       if (occupied.includes(name) && Object.hasOwn(routes, name))
@@ -149,7 +158,7 @@ export function problems(d: Draft, occupied: string[]) {
           !(
             Object.hasOwn(steps, o.target) ||
             valid.has(o.target) ||
-            (s.action === "message" && o.target.startsWith("https://"))
+            (s.action === "message" && s.options?.length && o.target.startsWith("https://"))
           )
         )
           fail(id, "Выберите назначение · " + o.text);

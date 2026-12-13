@@ -98,7 +98,7 @@ def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | N
             targets.append(step.target)
         edges[key] = targets
     reachable = set()
-    pending = [flow.first, *flow.routes.values()]
+    pending = list(flow.routes.values()) if flow.routes else [flow.first]
     while pending:
         key = pending.pop()
         if key not in reachable:
@@ -240,6 +240,8 @@ def present(flow: IntakeFlow, state: IntakeState) -> Prompt:
             buttons.append(Button(value="next", text="Далее"))
     if len(state.path) > 1 or state.status == "review":
         buttons.append(Button(value="back", text="Исправить" if reviewing else "Назад"))
+    if flow.routes and not any(b.text.casefold() == "главное меню" for b in buttons):
+        buttons.append(Button(value="menu", text="Главное меню"))
     buttons.append(Button(value="cancel", text="Отменить"))
     return Prompt(text=text, buttons=buttons)
 
@@ -255,6 +257,9 @@ def advance(flow: IntakeFlow, state: IntakeState, event: IntakeEvent) -> bool:
         if event.value not in {b.value for b in present(flow, state).buttons if not b.url}:
             return False
         state.showing_hint = False
+        if event.value == "menu":
+            enter(flow, state, "/start")
+            return True
         if event.value == "cancel":
             state.status = "cancelled"
             return True

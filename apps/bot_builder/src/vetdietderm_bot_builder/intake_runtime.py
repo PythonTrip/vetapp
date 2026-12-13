@@ -102,6 +102,8 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
         return navigate_command(db, bot, conversation, event, chat_id, state.destination)
     result = confirmed_intake(flow, state)
     if result is not None:
+        from vetdietderm_api.messaging.staff_telegram import needs_reply
+        needs_reply(db, conversation, event)
         run.result = result.model_dump(mode="json")
         lines = [f"{a.label}: {a.value}" for a in result.answers]
         reason = f"Причина: {result.reason or 'не указана'}"
@@ -117,6 +119,7 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
             clinic_id=bot.clinic_id, conversation_uuid=conversation.uuid, direction="outbound",
             channel="telegram", origin="telegram", occurred_at=utc_now(), author_label=BOT_AUTHOR,
             telegram_chat_id=chat_id, target_bot_id=event.bot_id, body=CONTACT_ACKNOWLEDGEMENT,
+            edit_target_id=event.callback_message_id,
             delivery_status="queued", idempotency_key=f"handoff-ack:{run.uuid}",
         ))
         return True
@@ -149,6 +152,7 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
             clinic_id=bot.clinic_id, conversation_uuid=conversation.uuid, direction="outbound",
             channel="telegram", origin="telegram", occurred_at=utc_now(), author_label=BOT_AUTHOR,
             telegram_chat_id=chat_id, target_bot_id=event.bot_id, body=chunk, body_parse_mode=mode, delivery_status="queued",
+            edit_target_id=event.callback_message_id if not group and len(chunks) == 1 else None,
             reply_group=group, reply_index=offset+len(files)+i if group else None,
             reply_markup={"inline_keyboard": keyboard} if keyboard and i == len(chunks) - 1 else None,
             idempotency_key=f"intake:{event.bot_id}:{event.update_id}:{i}",

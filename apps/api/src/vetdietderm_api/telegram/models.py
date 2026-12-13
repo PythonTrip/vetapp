@@ -46,3 +46,11 @@ class TelegramUpdate(Base):
     transport_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     business_consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    @property
+    def callback_message_id(self) -> int | None:
+        if self.update_kind != "callback_query":
+            return None
+        message = self.payload["callback_query"]["message"]
+        value = message.get("message_id")
+        return value if type(value) is int and 0 < value < 2**63 else None

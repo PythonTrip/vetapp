@@ -122,6 +122,7 @@ function seedRows() {
 function installGets() {
   clientApi.get.mockImplementation((url: string) => {
     if (url === "/clinic-bot") return Promise.resolve({ status: "connected" });
+    if (url === "/inbox/staff") return Promise.resolve([{ user_id: "doctor", label: "Доктор" }]);
     if (url === "/inbox/conversations") {
       if (state.conversationsError) return Promise.reject(state.conversationsError);
       return Promise.resolve(state.rows);
@@ -306,8 +307,7 @@ it("shows the API error and retry", async () => {
   expect(await screen.findByRole("button", { name: /Анна/ })).toBeInTheDocument();
 });
 
-// Cached rows currently suppress the refresh error and the retry control.
-it.fails("shows a retry when refreshing the conversation list fails after a successful load", async () => {
+it("shows a retry when refreshing the conversation list fails after a successful load", async () => {
   seedRows();
   renderList();
   await screen.findByRole("button", { name: /Анна/ });
@@ -365,4 +365,19 @@ it("shares the unread count between the heading and both navigation badges", asy
     }
     view.unmount();
   }
+});
+
+it("combines status and assignee filters with the existing search", async () => {
+  seedRows();
+  state.rows[0] = row({ status: "waiting", assignee_user_id: "doctor" });
+  state.rows[1] = { ...state.rows[1], status: "waiting" };
+  renderList();
+  await screen.findByRole("option", { name: "Доктор" });
+  fireEvent.change(screen.getByLabelText("Фильтр по статусу"), { target: { value: "waiting" } });
+  expect(screen.queryByRole("button", { name: /Вера/ })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Фильтр по ответственному"), { target: { value: "doctor" } });
+  expect(screen.getByRole("button", { name: /Анна/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Борис/ })).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Борис" } });
+  expect(screen.getByText("Диалоги не найдены")).toBeVisible();
 });

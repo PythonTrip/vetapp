@@ -113,6 +113,8 @@ def validate(config: Workspace, bot: ClinicBot | None):
         raise HTTPException(409, "Вход занят действующим сценарием.")
     enabled = {c.name for c in commands if c.enabled}
     for step in flow.steps.values():
+        if step.owner and step.owner != "?" and step.owner not in names:
+            raise HTTPException(422, f"{step.name} · Команда шага удалена.")
         for target in [step.target, *(o.target for o in step.options)]:
             if target.startswith("/") and target[1:] not in enabled:
                 raise HTTPException(422, f"{step.name} · Выберите активную команду.")

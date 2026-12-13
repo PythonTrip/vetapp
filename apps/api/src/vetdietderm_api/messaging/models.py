@@ -57,6 +57,8 @@ class ClinicConversation(Base):
     clinic_id: Mapped[UUID]
     contact_uuid: Mapped[UUID] = mapped_column(ForeignKey("clinic_contacts.uuid", ondelete="CASCADE"))
     assignee_user_id: Mapped[UUID | None]
+    status: Mapped[str] = mapped_column(String(16), server_default="new")
+    request_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -132,6 +134,7 @@ class ConversationMessage(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     is_internal_note: Mapped[bool] = mapped_column(server_default=false())
     opens_reply_request: Mapped[bool] = mapped_column(server_default=false())
+    edit_target_id: Mapped[int | None] = mapped_column(BigInteger)
     reply_telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
     reply_source: Mapped[dict | None] = query_expression()
     body: Mapped[str | None] = mapped_column(Text)
@@ -212,3 +215,31 @@ class ConversationReadState(Base):
         ForeignKey("conversation_messages.uuid", ondelete="SET NULL"),
     )
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class StaffTelegram(Base):
+    __tablename__ = "staff_telegram"
+    __table_args__ = (UniqueConstraint("bot_id", "chat_id", name="uq_staff_telegram_chat"),)
+
+    clinic_id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(primary_key=True)
+    bot_id: Mapped[int] = mapped_column(BigInteger)
+    chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    challenge: Mapped[str | None] = mapped_column(String(64))
+    expires: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    preferences: Mapped[dict] = mapped_column(JSONB)
+    linked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StaffNotice(Base):
+    __tablename__ = "staff_telegram_notices"
+    __table_args__ = (UniqueConstraint("clinic_id", "user_id", "event_key", name="uq_staff_notice"),)
+
+    uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
+    clinic_id: Mapped[UUID]
+    user_id: Mapped[UUID]
+    conversation_uuid: Mapped[UUID] = mapped_column(ForeignKey("clinic_conversations.uuid", ondelete="CASCADE"))
+    event_key: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)

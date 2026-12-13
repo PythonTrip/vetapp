@@ -12,7 +12,8 @@ from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
-from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
+from vetdietderm_api.messaging.staff_telegram import deliver_notice
+from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage, StaffTelegram
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
 from vetdietderm_api.owners.models import ClinicBot
@@ -146,6 +147,12 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
     if token is None or chat_id is None:
         _fail(message, "Недоступны данные для отправки через Telegram")
         return
+    if db.scalar(select(StaffTelegram.user_id).where(
+        StaffTelegram.clinic_id == message.clinic_id, StaffTelegram.bot_id == message.target_bot_id,
+        StaffTelegram.chat_id == chat_id, StaffTelegram.linked_at.is_not(None),
+    )):
+        _fail(message, "Этот Telegram-аккаунт подключён для служебных уведомлений")
+        return
     attachment = None
     file_name = message.attachment_file_name
     if message.attachment_storage_key and message.attachment_content_type:
@@ -196,14 +203,47 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
         options["body_parse_mode"] = "HTML"
     if attachment is not None and message.reply_group is not None and message.author_user_id is None:
         options["command_file"] = True
+    if message.edit_target_id and message.author_user_id is None and attachment is None:
+        source = db.scalar(select(ConversationMessage).where(
+            ConversationMessage.clinic_id == message.clinic_id,
+            ConversationMessage.conversation_uuid == message.conversation_uuid,
+            ConversationMessage.bot_id == message.target_bot_id,
+            ConversationMessage.telegram_chat_id == chat_id,
+            ConversationMessage.telegram_message_id == message.edit_target_id,
+            ConversationMessage.author_user_id.is_(None),
+            ConversationMessage.direction == "outbound",
+            ConversationMessage.delivery_status == "sent",
+            ConversationMessage.attachment_storage_key.is_(None),
+            ConversationMessage.deleted_at.is_(None),
+        ).with_for_update())
+        if source:
+            payload = {"chat_id": chat_id, "message_id": message.edit_target_id, "text": message.body,
+                       "reply_markup": message.reply_markup or {"inline_keyboard": []}}
+            if message.body_parse_mode == "HTML":
+                payload["parse_mode"] = "HTML"
+            outcome = telegram.update_bot_message(token, "editMessageText", payload)
+            if outcome in {"confirmed", "not_modified"}:
+                # Keep the original screen in history. Only its latest revision is replyable.
+                source.telegram_message_id = None
+                db.flush()
+                _finish_attempt(db, message, telegram.BotSendResult("sent", message.edit_target_id))
+                return
+            if outcome != "rejected":
+                return  # The edit may already have succeeded. Never send a duplicate.
     result = telegram.send_bot_message(token, secret, chat_id, message.body, attachment,
                                        message.attachment_kind, file_name, **options)
     _finish_attempt(db, message, result)
 
 
+def _delivery_cycle() -> bool:
+    factory = get_session_factory()
+    processed = process_next_delivery(factory)
+    return deliver_notice(factory) or processed
+
+
 async def run_delivery_worker() -> None:
     while True:
-        future = asyncio.get_running_loop().run_in_executor(None, lambda: process_next_delivery(get_session_factory()))
+        future = asyncio.get_running_loop().run_in_executor(None, _delivery_cycle)
         try:
             processed = await asyncio.shield(future)
         except asyncio.CancelledError:

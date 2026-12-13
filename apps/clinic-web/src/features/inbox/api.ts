@@ -7,6 +7,9 @@ export type ContactLinkEvent = Schemas["ContactLinkEventRead"];
 export type ConversationMessage = Schemas["ConversationMessageRead"];
 export type ConversationMessagePage = Schemas["ConversationMessagePage"];
 export type ClinicBotRecord = Schemas["ClinicBotRead"];
+export const requestStatuses = {
+  new: "Новое", in_progress: "В работе", waiting: "Ожидает ответа клиента", closed: "Закрыто",
+} satisfies Record<Schemas["ConversationStatus"]["status"], string>;
 export type InboxConversation = Schemas["InboxConversationRead"];
 export type InboxUnreadCount = Schemas["InboxUnreadCount"];
 export type ConversationStaffMember = Schemas["ConversationStaffMember"];
@@ -80,6 +83,13 @@ export const inboxApi = {
       method: "POST", headers: { "Idempotency-Key": key, "Content-Type": "application/json" },
       body: JSON.stringify({ body }),
     }, "Не удалось добавить заметку"),
+  status: (contactId: string, status: keyof typeof requestStatuses) =>
+    api.put<Schemas["ConversationStatus"]>(`/contacts/${contactId}/status`, { status }, "Не удалось изменить статус"),
+  telegram: () => api.get<Schemas["TelegramSettings"]>("/inbox/telegram"),
+  link: () => api.post<{url:string}>("/inbox/telegram/link", {}),
+  confirm: (chat_id: string) => api.post<Schemas["TelegramSettings"]>("/inbox/telegram/confirm", {chat_id}),
+  preferences: (body: Schemas["TelegramPreferences"]) => api.put<Schemas["TelegramSettings"]>("/inbox/telegram", body),
+  unlink: () => api.delete("/inbox/telegram"),
   staff: () => api.get<ConversationStaffMember[]>("/inbox/staff", "Не удалось загрузить сотрудников клиники"),
   assign: (contactId: string, userId: string | null) =>
     api.put<Schemas["ConversationAssignment"]>(`/contacts/${contactId}/assignee`, { user_id: userId }, "Не удалось назначить ответственного"),

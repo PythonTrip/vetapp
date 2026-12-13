@@ -69,6 +69,7 @@ def transition(db: Session, bot: ClinicBot, conversation: ClinicConversation, ev
         channel="telegram", origin="telegram", occurred_at=utc_now(), author_label=BOT_AUTHOR,
         telegram_chat_id=chat_id, target_bot_id=event.bot_id, body=state.text, delivery_status="queued",
         reply_markup={"inline_keyboard": keyboard} if keyboard else None,
+        edit_target_id=event.callback_message_id,
         idempotency_key=f"flow:{event.bot_id}:{event.update_id}",
     ))
     return True

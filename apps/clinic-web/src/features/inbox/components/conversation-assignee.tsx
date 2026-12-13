@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { inboxApi, type InboxConversation } from "@/features/inbox/api";
+import { inboxApi, requestStatuses, type InboxConversation } from "@/features/inbox/api";
 import { inboxConversationsQueryKey, useInboxStaff } from "@/features/inbox/inbox-context";
 import { apiErrorMessage } from "@/shared/api/error-message";
 
@@ -12,6 +12,10 @@ export function ConversationAssignee({ conversation, canWrite }: { conversation:
   const staff = useInboxStaff(canWrite || Boolean(conversation.assignee_user_id));
   const assignee = staff.data?.find((member) => member.user_id === conversation.assignee_user_id);
   const fieldId = React.useId();
+  const status = useMutation({
+    mutationFn: (value: keyof typeof requestStatuses) => inboxApi.status(contactId, value),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: inboxConversationsQueryKey, exact: true }),
+  });
   const assignment = useMutation({
     mutationFn: (userId: string | null) => inboxApi.assign(contactId, userId),
     onSuccess: async ({ user_id }) => {
@@ -24,6 +28,12 @@ export function ConversationAssignee({ conversation, canWrite }: { conversation:
 
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1.5 text-xs text-muted-foreground md:px-4">
+      {canWrite ? <select className="max-w-full rounded-md border bg-background px-2 py-1 text-foreground any-pointer-coarse:min-h-9"
+        aria-label="Статус обращения" value={conversation.status ?? "new"} disabled={status.isPending}
+        onChange={(event) => status.mutate(event.target.value as keyof typeof requestStatuses)}>
+        {Object.entries(requestStatuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select> : <span>{requestStatuses[conversation.status ?? "new"]}</span>}
+      {status.isError && <span role="alert" className="text-destructive">{apiErrorMessage(status.error)}</span>}
       {canWrite ? (
         <>
           <label htmlFor={fieldId}>Ответственный</label>

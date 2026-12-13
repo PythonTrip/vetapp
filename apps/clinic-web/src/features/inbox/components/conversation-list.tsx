@@ -5,7 +5,8 @@ import { Search } from "lucide-react";
 import { useInboxBot } from "./bot-status";
 import { ContactAvatar } from "./contact-avatar";
 import { useQuery } from "@tanstack/react-query";
-import { inboxApi, inboxUnreadCountQueryKey, type InboxConversation } from "@/features/inbox/api";
+import { TelegramNotifications } from "./telegram-notifications";
+import { inboxApi, requestStatuses, inboxUnreadCountQueryKey, type InboxConversation } from "@/features/inbox/api";
 import { isNarrowClinicShell, useInbox, useInboxConversations, useInboxStaff } from "@/features/inbox/inbox-context";
 import { unreadDialogLabel } from "@/features/inbox/plural";
 import { apiErrorMessage } from "@/shared/api/error-message";
@@ -98,6 +99,7 @@ function ConversationRow({ row }: { row: InboxConversation }) {
           </span>
           {time ? <time className="shrink-0 text-xs text-muted-foreground" dateTime={row.latest_at ?? undefined}>{time}</time> : null}
         </span>
+        {row.status && <span className="text-xs text-muted-foreground">{requestStatuses[row.status]}</span>}
         {row.requires_reply && <span className="text-xs font-semibold text-primary">Требует ответа</span>}
         {row.assignee_user_id !== undefined && <span className="truncate text-xs text-muted-foreground">
           {assignee?.label ?? (row.assignee_user_id && !staff.isSuccess ? "" : "Без ответственного")}
@@ -119,7 +121,10 @@ function ConversationRow({ row }: { row: InboxConversation }) {
 export function ConversationList() {
   const [search, setSearch] = React.useState("");
   const [filter, setFilter] = React.useState<InboxListFilter>("all");
+  const [status, setStatus] = React.useState("");
+  const [assignee, setAssignee] = React.useState("");
   const conversations = useInboxConversations();
+  const staff = useInboxStaff(Boolean(conversations.data?.some((row) => row.assignee_user_id)));
   const bot = useInboxBot();
   const { contactId } = useInbox();
   const unread = useQuery({
@@ -128,7 +133,8 @@ export function ConversationList() {
     retry: retryUnlessClientError,
   });
   const rows = conversations.data ?? [];
-  const visible = rows.filter((row) => matchesSearch(row, search) && matchesFilter(row, filter));
+  const visible = rows.filter((row) => matchesSearch(row, search) && matchesFilter(row, filter)
+    && (!status || row.status === status) && (!assignee || (row.assignee_user_id ?? "none") === assignee));
   const listFailed = conversations.isError && conversations.data === undefined;
   const count = unread.data?.count;
 
@@ -169,13 +175,14 @@ export function ConversationList() {
       <div className="shrink-0 space-y-3 border-b border-border px-4 pt-5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-2">
           <h1 className="workspace-title">Сообщения</h1>
+          <TelegramNotifications />
           {typeof count === "number" && count > 0 ? (
             <p className="text-xs text-muted-foreground">{unreadDialogLabel(count)}</p>
           ) : null}
         </div>
-        {unread.isError && !listFailed ? (
+        {(unread.isError || conversations.isError) && !listFailed ? (
           <div className="space-y-2">
-            <p role="alert" className="text-sm text-destructive">{apiErrorMessage(unread.error)}</p>
+            <p role="alert" className="text-sm text-destructive">{apiErrorMessage(conversations.error ?? unread.error)}</p>
             <Button type="button" variant="outline" className="h-11 min-h-11" onClick={retry}>Повторить</Button>
           </div>
         ) : null}
@@ -189,6 +196,17 @@ export function ConversationList() {
             aria-label={SEARCH_LABEL}
             className="pl-9"
           />
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <select aria-label="Фильтр по статусу" className="min-w-0 rounded-md border bg-background p-1.5" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">Все статусы</option>
+            {Object.entries(requestStatuses).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+          <select aria-label="Фильтр по ответственному" className="min-w-0 rounded-md border bg-background p-1.5" value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+            <option value="">Все сотрудники</option>
+            <option value="none">Без ответственного</option>
+            {staff.data?.map((member) => <option key={member.user_id} value={member.user_id}>{member.label}</option>)}
+          </select>
         </div>
         <TabsList aria-label="Фильтр диалогов" className="w-full gap-0.5 overflow-x-auto">
           {FILTERS.map((item) => (

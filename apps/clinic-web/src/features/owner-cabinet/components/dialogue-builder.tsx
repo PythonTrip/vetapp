@@ -52,12 +52,14 @@ function Workspace({ clinic, initial, editable }: { clinic: string; initial: Sna
   const [d, setDraft] = useState(() => normalize(initial.draft));
   const [files, setFiles] = useState(initial.files);
   const [baseline, setBaseline] = useState(d);
-  type Frame = { draft: Draft; index: number; selected: string };
+  type Layout = Record<string, { x: number; y: number }>;
+  const [layouts, setLayouts] = useState<Record<string, Layout>>({});
+  type Frame = { layouts: typeof layouts; draft: Draft; index: number; selected: string };
   const [past, setPast] = useState<Frame[]>([]);
   const [future, setFuture] = useState<Frame[]>([]);
   const dirty = d !== baseline;
   function remember(): Frame {
-    return { draft: d, index, selected };
+    return { layouts, draft: d, index, selected };
   }
   function playback(undo: boolean) {
     const history = undo ? past : future;
@@ -70,9 +72,12 @@ function Workspace({ clinic, initial, editable }: { clinic: string; initial: Sna
       setFuture(history.slice(0, -1));
       setPast([...past, remember()]);
     }
+    setLayouts(frame.layouts);
     setDraft(frame.draft);
     setNotice("");
-    open(frame.selected, frame.index, "graph");
+    setIndex(frame.index);
+    setSelected(frame.selected);
+    setPanel("graph");
   }
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -213,6 +218,31 @@ function Workspace({ clinic, initial, editable }: { clinic: string; initial: Sna
       }
     });
     open(id);
+  }
+  function duplicate(branch: boolean) {
+    const root = newId();
+    function newId() {
+      return "s" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+    }
+    change(({ flow: { steps } }) => {
+      const ids = new Map([[selected, root]]);
+      // Register before traversing so loops and shared descendants stay intact.
+      for (const [id] of ids) {
+        if (!branch) break;
+        const step = steps[id];
+        for (const { target } of [step, ...(step.options ?? [])])
+          if (target && Object.hasOwn(steps, target) && steps[target].owner === name && !ids.has(target))
+            ids.set(target, newId());
+      }
+      for (const [id, next] of ids) {
+        const copy = structuredClone(steps[id]);
+        if (id === selected) copy.name = (copy.name.slice(0, 48) + " (копия)").trim();
+        for (const out of [copy, ...(copy.options ?? [])])
+          if (out.target) out.target = ids.get(out.target) ?? out.target;
+        steps[next] = copy;
+      }
+    });
+    open(root);
   }
   function remove(id: string) {
     if (!window.confirm("Удалить шаг и разорвать его связи?")) return;
@@ -528,6 +558,17 @@ function Workspace({ clinic, initial, editable }: { clinic: string; initial: Sna
         <DialogueGraph
           key={name}
           storage={"dialogue:v1:" + clinic + ":" + name}
+          layout={layouts[name]}
+          saveLayout={(before, after) => {
+            if (!writable) return;
+            setPast([...past.slice(-99), { ...remember(), layouts: { ...layouts, [name]: before } }]);
+            setFuture([]);
+            setLayouts({ ...layouts, [name]: after });
+          }}
+          highlight={(id) => {
+            if (!testing) setSelected(id);
+          }}
+
           d={d}
           c={c}
           selected={selected}
@@ -542,7 +583,8 @@ function Workspace({ clinic, initial, editable }: { clinic: string; initial: Sna
               if (destination >= 0) open("@", destination, "graph");
               return;
             }
-            open(id);
+            setSelected(id);
+            setPanel("edit");
           }}
           connect={(p, id) => {
             change((draft) => connect(draft, p, id));
@@ -596,6 +638,16 @@ function Workspace({ clinic, initial, editable }: { clinic: string; initial: Sna
                 </Button>
               </div>
               <div className="flex-1 overflow-y-auto" key={index + selected}>
+                {writable && Object.hasOwn(d.flow.steps, selected) && (
+                  <div className="flex flex-wrap gap-1 px-3 pt-3">
+                    <Button variant="outline" size="sm" onClick={() => duplicate(false)}>
+                      Копировать блок
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => duplicate(true)}>
+                      Копировать ветку
+                    </Button>
+                  </div>
+                )}
                 {current.map((e, i) => (
                   <p key={i} className="px-4 pt-2 text-destructive">
                     {e.text}

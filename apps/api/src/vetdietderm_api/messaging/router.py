@@ -1,6 +1,6 @@
 from datetime import timedelta
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from loguru import logger
@@ -15,6 +15,8 @@ from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
 from vetdietderm_api.encounters import visit_summary
 from vetdietderm_api.encounters.models import Encounter, VisitSummaryArtifact
+from vetdietderm_api.messaging import staff_telegram
+from vetdietderm_api.messaging.schemas import ConversationStatus
 from vetdietderm_api.messaging.audit import change_client_link, list_link_events
 from vetdietderm_api.messaging.attachment_kind import AttachmentKind
 from vetdietderm_api.messaging.content import (
@@ -508,9 +510,7 @@ def add_internal_note(
 def list_assignable_staff(request: Request) -> list[ConversationStaffMember]:
     staff = []
     for member in organization_members(request):
-        if not isinstance(member, dict) or member.get("org_role") not in {"owner", "admin", "member"}:
-            continue
-        if member.get("account_status", "active") != "active" or member.get("status", "active") != "active":
+        if not staff_telegram.eligible(member):
             continue
         label = member.get("display_name") or member.get("email")
         if isinstance(label, str) and label and member.get("user_id"):
@@ -525,8 +525,22 @@ def assign_conversation(
     if body.user_id is not None and all(member.user_id != body.user_id for member in list_assignable_staff(request)):
         raise HTTPException(422, "Выберите действующего сотрудника клиники с правом отвечать")
     _, conversation_id = get_clinic_contact(contact_id, UUID(str(request.state.tenant_id)), db, for_update=True)
-    conversation = db.get_one(ClinicConversation, conversation_id)
-    conversation.assignee_user_id = body.user_id
+    conversation = db.get_one(ClinicConversation, conversation_id, with_for_update=True)
+    if conversation.assignee_user_id != body.user_id:
+        conversation.assignee_user_id = body.user_id
+        if body.user_id:
+            if conversation.status == "new":
+                conversation.status = "in_progress"
+            staff_telegram.enqueue(db, conversation, "assigned", f"assign:{uuid4()}")
+    db.commit()
+    return body
+
+
+@contacts.put("/{contact_id}/status")
+def change_status(contact_id: UUID, body: ConversationStatus, request: Request, db: DatabaseSession) -> ConversationStatus:
+    _, thread = get_clinic_contact(contact_id, UUID(str(request.state.tenant_id)), db, for_update=True)
+    conversation = db.get_one(ClinicConversation, thread, with_for_update=True)
+    conversation.status = body.status
     db.commit()
     return body
 
@@ -905,7 +919,8 @@ def list_inbox_conversations(request: Request, db: DatabaseSession) -> list[Inbo
         listed.append(InboxConversationRead(
             contact_uuid=contact.uuid,
             conversation_uuid=conversation.uuid,
-            requires_reply=bool(pending),
+            requires_reply=bool(pending) and conversation.status not in {"closed", "waiting"},
+            status=conversation.status,
             assignee_user_id=conversation.assignee_user_id,
             local_name=contact.local_name,
             profile_name=contact.profile_name,
@@ -1006,6 +1021,7 @@ def list_messaging_recipients(
 
 router.include_router(contacts)
 router.include_router(messages)
+inbox.include_router(staff_telegram.router)
 router.include_router(inbox)
 router.include_router(reply_templates)
 router.include_router(patient_conversations)

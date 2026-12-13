@@ -25,6 +25,7 @@ from vetdietderm_api.messaging.models import (
     ClinicConversation,
     ConversationMessage,
 )
+from vetdietderm_api.messaging.staff_telegram import consume_staff, needs_reply
 from vetdietderm_api.messaging.repository import find_callback_conversation, open_contact
 from vetdietderm_api.owners.bot_commands import (
     BOT_AUTHOR,
@@ -58,6 +59,9 @@ def _telegram_id(value: object) -> int | None:
 
 def _consume_update(session: Session, update: TelegramUpdate) -> None:
     if update.business_consumed_at is not None:
+        return
+    if consume_staff(session, update):
+        update.business_consumed_at = utc_now()
         return
     if update.update_kind == "callback_query":
         if not consume_callback(session, update):
@@ -155,6 +159,8 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
                 elif _queue_command_reply(session, update, bot, stored, body):
                     handled = True
             stored.opens_reply_request = not handled
+            if not handled:
+                needs_reply(session, conversation, update)
     update.business_consumed_at = utc_now()
 
 
@@ -243,6 +249,7 @@ def _consume_command_callback(session: Session, update: TelegramUpdate) -> None:
 
     if isinstance(button, CommandContactButton):
         interrupt_intake(session, conversation.uuid)
+        needs_reply(session, conversation, update)
         _queue_bot_reply(session, update, conversation.uuid, chat_id, key, CONTACT_ACKNOWLEDGEMENT)
         return
 
@@ -318,6 +325,7 @@ def _queue_bot_reply(
         direction="outbound", channel="telegram", origin="telegram", occurred_at=utc_now(),
         telegram_chat_id=chat_id, target_bot_id=update.bot_id, body=body, body_parse_mode=parse_mode,
         author_label=BOT_AUTHOR, delivery_status="queued", idempotency_key=f"{key}:{index}" if index else key,
+        edit_target_id=update.callback_message_id if body and not index and not key.startswith("intro:") else None,
         reply_markup=reply_markup, reply_group=group, reply_index=index,
     )
     session.add(message)
