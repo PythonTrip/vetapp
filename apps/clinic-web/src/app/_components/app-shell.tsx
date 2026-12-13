@@ -118,8 +118,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const activeSection = sectionFromPathname(pathname);
 
   return (
-    <div className="fixed inset-0 grid grid-rows-[minmax(0,1fr)] overflow-hidden bg-background md:grid-cols-[clamp(10rem,14vw,14rem)_minmax(0,1fr)]">
-        <aside className="hidden h-full min-h-0 min-w-0 flex-col overflow-hidden border-r bg-sidebar row-start-1 col-start-1 md:flex">
+    <div className="group/shell fixed inset-0 grid has-[[data-bot-workspace][data-expanded=true]]:grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden bg-background md:grid-cols-[clamp(10rem,14vw,14rem)_minmax(0,1fr)]">
+        <aside className="group-has-[[data-bot-workspace][data-expanded=true]]/shell:hidden hidden h-full min-h-0 min-w-0 flex-col overflow-hidden border-r bg-sidebar row-start-1 col-start-1 md:flex">
           <Link href="/" className="flex h-[4.25rem] shrink-0 items-center gap-2.5 px-4">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground">
               <PawPrint className="h-5 w-5" />
@@ -172,8 +172,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
 
-        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden row-start-1 md:col-start-2">
-          <header className="z-30 flex h-14 shrink-0 items-center justify-between border-b bg-sidebar px-4 md:hidden">
+        <div className="flex min-h-0 min-w-0 flex-col overflow-hidden row-start-1 md:col-start-2 group-has-[[data-bot-workspace][data-expanded=true]]/shell:col-start-1">
+          <header className="group-has-[[data-bot-workspace][data-expanded=true]]/shell:hidden z-30 flex h-14 shrink-0 items-center justify-between border-b bg-sidebar px-4 md:hidden">
             <Link href="/" className="flex items-center gap-2">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
                 <PawPrint className="h-4 w-4" />
@@ -183,7 +183,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <ThemeToggle />
           </header>
 
-          <nav className="grid shrink-0 grid-cols-3 gap-1 border-b bg-sidebar px-2 py-1.5 min-[520px]:grid-cols-6 md:hidden" aria-label="Основная навигация">
+          <nav className="group-has-[[data-bot-workspace][data-expanded=true]]/shell:hidden grid shrink-0 grid-cols-3 gap-1 border-b bg-sidebar px-2 py-1.5 min-[520px]:grid-cols-6 md:hidden" aria-label="Основная навигация">
             {NAV_ITEMS.map((item) => {
               const active = activeSection === item.id;
               return (

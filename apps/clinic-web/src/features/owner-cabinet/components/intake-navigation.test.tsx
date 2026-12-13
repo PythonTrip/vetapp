@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { components } from "@vetdietderm/api-contract";
 import { expect, it, vi } from "vitest";
-import { IntakeNavigation, intakeStepLabels } from "./intake-navigation";
+import { IntakeNavigation, intakeStepLabels, ScenarioMap } from "./intake-navigation";
 
 type Flow = components["schemas"]["IntakeFlow"];
 
@@ -132,4 +132,14 @@ it("lists incoming links instead of a step's own outgoing routes", () => {
   fireEvent.click(screen.getByRole("button", { name: "Старт · К передаче" }));
   expect(openSource).toHaveBeenLastCalledWith("a", "target-1");
   expect(flow).toEqual(snapshot);
+});
+
+it("opens steps and preserves the return link on the standalone scenario map", () => {
+  const openStep = vi.fn(), openDestination = vi.fn();
+  render(<ScenarioMap flow={fortyStepDraft()} selected="s1" openStep={openStep} openDestination={openDestination} />);
+  const map = within(screen.getByRole("region", { name: "Карта сценария" }));
+  fireEvent.click(map.getByLabelText("Открыть Жалоба"));
+  expect(openStep).toHaveBeenCalledWith("s1");
+  fireEvent.click(map.getByTitle("Кожный зуд → Передача врачу"));
+  expect(openDestination).toHaveBeenCalledWith("s1", "s39", "intake-map-route-s1-0");
 });

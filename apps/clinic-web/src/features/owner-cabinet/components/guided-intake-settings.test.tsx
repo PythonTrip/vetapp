@@ -72,6 +72,21 @@ afterEach(() => {
   cleanup();
 });
 
+it("creates a step and connects the chosen branch in a single undo operation", async () => {
+  openEditor();
+  await screen.findByRole("heading", { name: "Середина" });
+  clickStep("Вопрос");
+  fireEvent.click(screen.getByRole("button", { name: "Создать шаг для варианта 1" }));
+  expect(screen.getByRole("heading", { name: "Новый шаг" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Следующий шаг")).toHaveValue("mid");
+  fireEvent.click(undoButton());
+  expect(screen.getByLabelText("Шаг после выбора")).toHaveValue("mid");
+  expect(stepList().queryByText("Новый шаг")).toBeNull();
+  fireEvent.click(redoButton());
+  clickStep("Вопрос");
+  expect(screen.getByLabelText("Шаг после выбора")).toHaveDisplayValue("Новый шаг");
+});
+
 it("undoes and redoes an added step, a changed destination, and a deleted step", async () => {
   openEditor();
   expect(await screen.findByRole("heading", { name: "Середина" })).toBeInTheDocument();

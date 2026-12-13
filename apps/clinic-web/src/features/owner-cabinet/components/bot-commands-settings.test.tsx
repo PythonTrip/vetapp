@@ -38,19 +38,21 @@ it("keeps local scenario edits while saving commands and refreshes the launch op
     if (path === "/clinic-bot/intake") return { revision: 1, draft, entry_details: {
       start: { label: "/start", replaces: saved ? "Новый ответ" : "Здравствуйте" },
     } };
+    if (path === "/clinic-bot/unknown-command") return { enabled: false, reply_document: plain(""), reply_text: "" };
     if (options?.method === "PUT") saved = true;
     return { commands, command_menu_status: "unsent" };
   });
   render(<QueryClientProvider client={new QueryClient()}><BotBuilderPage /></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть Передача" }));
   fireEvent.change(await screen.findByLabelText("Текст шага"), { target: { value: "Мы свяжемся с вами" } });
   expect(within(screen.getByLabelText("Предпросмотр")).getByText("Мы свяжемся с вами")).toBeTruthy();
-  expect(mock.request).toHaveBeenCalledTimes(1);
+  expect(mock.request.mock.calls.map(([url]) => url).sort()).toEqual(["/clinic-bot/commands", "/clinic-bot/intake", "/clinic-bot/unknown-command"]);
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Команды" }), { button: 0 });
   fireEvent.click(await screen.findByRole("button", { name: "Сохранить команды" }));
   await screen.findByText("Команды сохранены");
   fireEvent.mouseDown(screen.getByRole("tab", { name: "Сценарий" }), { button: 0 });
   expect(screen.getByLabelText("Текст шага")).toHaveValue("Мы свяжемся с вами");
-  fireEvent.click(screen.getByText("Начало диалога"));
+  fireEvent.click(screen.getByText("Начало диалога", { selector: "summary" }));
   expect(await screen.findByText(/Текущий ответ: Новый ответ/)).toBeTruthy();
 });
 
@@ -363,11 +365,11 @@ it("показывает несохранённый ответ и не пише�
   const helpEditor = within(screen.getByRole("group", { name: "/help" }));
   fireEvent.change(helpEditor.getByLabelText("Ответ бота"), { target: { value: "Черновик помощи" } });
   fireEvent.click(simulator().getByRole("button", { name: "Помощь" }));
-  expect(simulator().getByText("/help")).toBeTruthy();
+  expect(simulator().getByDisplayValue("/help")).toBeTruthy();
   expect(simulator().getByText("Черновик помощи")).toBeTruthy();
   expect(helpEditor.getByDisplayValue("Черновик помощи")).toBeTruthy();
   fireEvent.click(simulator().getByRole("button", { name: "К началу" }));
-  expect(simulator().getByText("/start")).toBeTruthy();
+  expect(simulator().getByDisplayValue("/start")).toBeTruthy();
   expect(simulator().getByText("Здравствуйте")).toBeTruthy();
   fireEvent.click(simulator().getByRole("button", { name: "Помощь" }));
   expect(simulator().getByText("Черновик помощи")).toBeTruthy();
@@ -375,7 +377,7 @@ it("показывает несохранённый ответ и не пише�
 
   fireEvent.click(simulator().getByRole("button", { name: "В клинику" }));
   expect(simulator().getByRole("status").textContent).toBe("Запрос передан клинике. Сотрудник ответит в этом чате.");
-  expect(simulator().getByText("/start")).toBeTruthy();
+  expect(simulator().getByDisplayValue("/start")).toBeTruthy();
   expect(simulator().getByText("Здравствуйте")).toBeTruthy();
 
   fireEvent.click(simulator().getByRole("button", { name: "Сайт" }));
@@ -487,8 +489,97 @@ it("открывает скрытую, выключенную и ещё не с�
   fireEvent.change(added.getByLabelText("Текст кнопки"), { target: { value: "Цены" } });
   fireEvent.change(added.getByLabelText("Команда"), { target: { value: "prices" } });
   fireEvent.click(simulator().getByRole("button", { name: "Цены" }));
-  expect(simulator().getByText("/prices")).toBeTruthy();
+  expect(simulator().getByDisplayValue("/prices")).toBeTruthy();
   expect(simulator().getByText("Черновик цен")).toBeTruthy();
   expect(screen.queryByText("Команды сохранены")).toBeNull();
   expect(mock.request.mock.calls.map(([url]) => url)).toEqual(["/clinic-bot/commands"]);
+});
+
+it("проверяет команду напрямую без кнопки перехода из /start", async () => {
+  open("owner", commands);
+  await screen.findByRole("group", { name: "/help" });
+  fireEvent.change(simulator().getByLabelText("Команда для проверки"), { target: { value: "help" } });
+  expect(simulator().getByText("Напишите сообщение")).toBeInTheDocument();
+});
+
+it("связывает автоответ и команды на карте без публикации и сохраняет раскладку кнопок", async () => {
+  mock.role = "owner";
+  const fallback = { enabled: true, reply_document: plain("Нет команды"), reply_text: "Нет команды", buttons: [] };
+  mock.request.mockReset().mockImplementation(async (path, options) => {
+    if (path === "/clinic-bot/intake") return { revision: 0, draft: null, entry_details: {}, template: { steps: {} } };
+    if (path === "/clinic-bot/unknown-command") return { ...fallback, ...options?.body };
+    return { commands, command_menu_status: "unsent" };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><BotBuilderPage /></QueryClientProvider>);
+  const map = within(screen.getByRole("region", { name: "Карта бота" }));
+  fireEvent.click(await map.findByRole("button", { name: "Добавить переход из Автоответ" }));
+  fireEvent.click(map.getByRole("button", { name: "Связать с /help" }));
+  expect(screen.getByLabelText("Текст кнопки")).toHaveValue("/help");
+  fireEvent.change(screen.getByLabelText("Текст кнопки"), { target: { value: "Помощь" } });
+  fireEvent.click(map.getByRole("button", { name: "Добавить переход из Автоответ" }));
+  fireEvent.click(map.getByRole("button", { name: "Связать с /start" }));
+  fireEvent.click(screen.getByRole("button", { name: "Помощь" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сдвинуть вправо" }));
+  fireEvent.click(map.getByRole("button", { name: "Открыть /help" }));
+  fireEvent.change(within(screen.getByRole("group", { name: "/help" })).getByLabelText("Ответ бота"), { target: { value: "Редакция" } });
+  expect(map.getByText("Редакция")).toBeInTheDocument();
+  fireEvent.click(map.getByRole("button", { name: "Открыть Автоответ" }));
+  expect(mock.request.mock.calls.every(([, options]) => !options?.method)).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ответ" }));
+  await screen.findByText("Ответ сохранён");
+  const put = mock.request.mock.calls.find(([, options]) => options?.method === "PUT");
+  expect(put?.[1].body.buttons).toEqual([
+    { label: "Помощь", action: "command", command_name: "help", row: 0, order: 1 },
+    { label: "/start", action: "command", command_name: "start", row: 0, order: 0 },
+  ]);
+});
+
+it("opens a hidden incomplete command instead of submitting the entire menu", async () => {
+  mock.role = "owner";
+  mock.request.mockReset().mockImplementation(async path => {
+    if (path === "/clinic-bot/intake") return { revision: 0, draft: null, entry_details: {}, template: { steps: {} } };
+    if (path === "/clinic-bot/unknown-command") return { enabled: false, reply_document: plain("") };
+    return { commands, command_menu_status: "unsent" };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><BotBuilderPage /></QueryClientProvider>);
+  const map = within(screen.getByRole("region", { name: "Карта бота" }));
+  fireEvent.click(await map.findByRole("button", { name: "Открыть /help" }));
+  fireEvent.click(screen.getByRole("button", { name: "Добавить команду" }));
+  fireEvent.click(map.getByRole("button", { name: "Открыть /start" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить команды" }));
+  expect(await screen.findByText(/Проверьте имя команды/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Имя команды")).toHaveValue("");
+  expect(mock.request.mock.calls.every(([, options]) => !options?.method)).toBe(true);
+});
+
+it("keeps the viewport and selected command through filtering, renaming and saving", async () => {
+  mock.role = "owner";
+  const storage = "bot-map:v1:clinic";
+  localStorage.setItem(storage, JSON.stringify({ "cmd:info": { x: 123, y: 456 } }));
+  const items = [...commands, { ...commands[1], name: "info", menu_label: "Информация" }];
+  mock.request.mockReset().mockImplementation(async (path, options) => {
+    if (path === "/clinic-bot/intake") return { revision: 0, draft: null, entry_details: {}, template: { steps: {} } };
+    if (path === "/clinic-bot/unknown-command") return { enabled: false, reply_document: plain("") };
+    return { commands: options?.body.commands ?? items, command_menu_status: "unsent" };
+  });
+  render(<QueryClientProvider client={new QueryClient()}><BotBuilderPage /></QueryClientProvider>);
+  const map = within(screen.getByRole("region", { name: "Карта бота" }));
+  const info = await map.findByRole("button", { name: "Открыть /info" });
+  fireEvent.click(map.getByLabelText("Увеличить"));
+  const viewport = map.getByLabelText("Полотно карты");
+  fireEvent.keyDown(viewport, { key: "ArrowLeft" });
+  const transform = () => (viewport.firstElementChild as HTMLElement).style.transform;
+  const before = transform();
+  fireEvent.click(info);
+  expect(transform()).toBe(before);
+  fireEvent.change(screen.getByLabelText("Поиск команд"), { target: { value: "start" } });
+  expect(screen.getByLabelText("Имя команды")).toHaveValue("info");
+  fireEvent.change(screen.getByLabelText("Имя команды"), { target: { value: "details" } });
+  fireEvent.change(screen.getByLabelText("Поиск команд"), { target: { value: "zzz" } });
+  expect(screen.getByLabelText("Имя команды")).toHaveValue("details");
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить команды" }));
+  await screen.findByText("Команды сохранены");
+  expect(map.getByLabelText("Открыть /details").closest("article")).toHaveStyle({ left: "123px", top: "456px" });
+  expect(JSON.parse(localStorage.getItem(storage)!)).toEqual({ "cmd:details": { x: 123, y: 456 } });
+  localStorage.removeItem(storage);
 });

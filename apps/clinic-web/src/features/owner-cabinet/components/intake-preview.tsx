@@ -1,4 +1,5 @@
-import { useState, type Ref } from "react";
+import { ArrowUpRight, Bot, Play, RotateCcw } from "lucide-react";
+import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { components } from "@vetdietderm/api-contract";
 import { apiRequest } from "@/shared/api/client";
@@ -44,6 +45,7 @@ export function IntakePreview({ draft, selected, headingRef, onError, onSource }
   onError: (e: unknown) => void;
   onSource: (key: string) => void;
 }) {
+  const chat = useRef<HTMLDivElement>(null);
   const [events, setEvents] = useState<Schema["IntakeEvent"][]>([]);
   const [recorded, setRecorded] = useState<Recorded[]>([]);
   const [messages, setMessages] = useState<Turn[]>([]);
@@ -54,6 +56,9 @@ export function IntakePreview({ draft, selected, headingRef, onError, onSource }
   const [previous, setPrevious] = useState<Turn[][]>([]);
   const step = draft.steps[selected ?? draft.first];
   const stale = !!snapshot && replaceEqualDeep(snapshot, draft) !== snapshot;
+  useLayoutEffect(() => {
+    if (chat.current) chat.current.scrollTop = stale || !messages.length ? 0 : chat.current.scrollHeight;
+  }, [messages, stale, selected]);
   function showReply(response: Schema["PreviewOutput"], turns: Turn[]) {
     if (response.emitted) turns.push({ text: "Бот · " + response.prompt.text, source: response.state.path.at(-1)?.step });
   }
@@ -109,33 +114,32 @@ export function IntakePreview({ draft, selected, headingRef, onError, onSource }
     finally { setBusy(false); }
   }
   function transcript(turns: Turn[]) {
-    return turns.map((turn, i) => <li key={i} className={"w-fit max-w-[95%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm " + (turn.source ? "bg-muted" : "ml-auto bg-accent")}>
+    return turns.map((turn, i) => <li key={i} className={"w-fit max-w-[95%] whitespace-pre-wrap wrap-anywhere rounded-xl px-3 py-2 text-sm shadow-sm " + (turn.source ? "rounded-bl-sm bg-card" : "ml-auto rounded-br-sm bg-primary text-primary-foreground")}>
       {turn.text}{turn.source && draft.steps[turn.source] && <button className="mt-1 block text-left text-xs text-primary underline focus-visible:outline-ring" onClick={() => onSource(turn.source!)}>{draft.steps[turn.source].name || "Открыть шаг"} →</button>}</li>);
   }
   return <section aria-label="Предпросмотр" className="flex min-h-0 flex-1 flex-col">
-    <header className="border-b px-4 py-3"><h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Пробный диалог</h2><p className="text-xs text-muted-foreground">Пробный диалог виден только здесь.</p></header>
-    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 scrollbar-thin">
-      {step && (!result || stale) && <div className="space-y-2 rounded-xl bg-muted p-3">
-        <p className="text-xs font-medium text-muted-foreground">Выбранный шаг глазами клиента</p>
+    <header className="flex items-center gap-3 border-b px-4 py-3"><span className="grid size-9 place-items-center rounded-full bg-primary text-primary-foreground"><Bot className="size-5" /></span><div><h2 ref={headingRef} tabIndex={-1} className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">Пробный диалог</h2><p className="text-xs text-muted-foreground">Без отправки клиентам</p></div></header>
+    <div ref={chat} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-primary/[0.07] p-4 scrollbar-thin">
+      {step && (!result || stale) && <div className="space-y-1.5">
+        <p className="mb-3 text-center text-xs font-medium text-muted-foreground">Выбранный шаг</p>
         <div className="rounded-xl rounded-bl-sm bg-card p-3 text-sm whitespace-pre-wrap wrap-anywhere shadow-sm">
           {step.text.trim() || "Здесь появится текст сообщения"}
         </div>
         {step.action === "choice" && step.options?.map((option, index) =>
-          <div key={index} className="rounded-lg bg-primary/10 px-2 py-2 text-center text-sm font-medium wrap-anywhere">
-            {option.text || `Вариант ${index + 1}`}
-          </div>)}
+          <button key={index} type="button" aria-label={"Открыть переход по ответу «" + (option.text || `Вариант ${index + 1}`) + "»"}
+            disabled={busy || !option.target || !draft.steps[option.target]}
+            title={option.target && draft.steps[option.target] ? "Открыть шаг «" + draft.steps[option.target].name + "»" : "Выберите шаг в редакторе"}
+            onClick={() => { if (option.target) onSource(option.target); }}
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-card/80 px-2 py-2 text-center text-sm font-medium wrap-anywhere text-primary shadow-sm transition-colors enabled:hover:bg-card focus-visible:outline-ring disabled:opacity-60">
+            {option.text || `Вариант ${index + 1}`}<ArrowUpRight aria-hidden className="size-3.5 shrink-0" />
+          </button>)}
         {step.action === "question" && <p className="text-xs text-muted-foreground">Клиент напишет ответ в чате</p>}
       </div>}
       {previous.map((turns, i) => <details key={i} className="text-sm"><summary>Проверка {i + 1}</summary><ol className="space-y-2 py-2">{transcript(turns)}</ol></details>)}
       {stale && <p role="status" className="text-sm text-muted-foreground">Проверена предыдущая редакция. Начните новую проверку, чтобы проверить изменения.</p>}
-      <div className="flex flex-wrap gap-2">
-        {!result && <p className="text-xs text-muted-foreground">Проверка начнётся с первого шага. Клиентам ничего не отправится.</p>}
-        <Button className="w-full" variant="outline" disabled={busy} onClick={() => void send()}>
-          {stale ? "Начать новую проверку" : result ? "Начать заново" : "Проверить как клиент"}
-        </Button>
-        {recorded.length > 0 && stale && <Button variant="outline" size="sm" disabled={busy} onClick={() => void replay()}>Повторить проверку</Button>}
-      </div>
       <ol aria-live="polite" className="space-y-2">{transcript(messages)}</ol>
+    </div>
+    <div className="max-h-[50%] shrink-0 space-y-3 overflow-y-auto border-t p-3 text-sm">
       {result && <fieldset disabled={busy || stale} className="space-y-3">
         <div className="flex flex-wrap gap-2">{result.prompt.buttons.map(b =>
           <Button key={b.value} className="h-auto w-full whitespace-normal wrap-anywhere" variant="outline" onClick={() => void send({ kind: "button", value: b.value }, b.text)}>{b.text}</Button>)}</div>
@@ -151,6 +155,12 @@ export function IntakePreview({ draft, selected, headingRef, onError, onSource }
             <dd className="whitespace-pre-wrap break-words">{item.value}</dd></div>)}</dl>
         </section>}
       </fieldset>}
+      {!result && <p className="text-center text-xs text-muted-foreground">Проверка начнётся с первого шага.</p>}
+      <Button className="w-full" variant={result ? "ghost" : "outline"} disabled={busy} onClick={() => void send()}>
+        {result ? <RotateCcw /> : <Play />}
+        {stale ? "Начать новую проверку" : result ? "Начать заново" : "Проверить как клиент"}
+      </Button>
+      {recorded.length > 0 && stale && <Button className="w-full" variant="outline" size="sm" disabled={busy} onClick={() => void replay()}>Повторить проверку</Button>}
     </div>
   </section>;
 }

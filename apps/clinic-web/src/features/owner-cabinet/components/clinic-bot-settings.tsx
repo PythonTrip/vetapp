@@ -7,7 +7,9 @@ import { useAuth } from "@/features/authentication/auth-provider";
 import { apiRequest } from "@/shared/api/client";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { Button } from "@/shared/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/shared/ui/card";
+import { Bot, ExternalLink, Unplug } from "lucide-react";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/shared/ui/dialog";
+import { Card, CardContent } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
 import { Label } from "@/shared/ui/label";
 
@@ -85,26 +87,27 @@ export function ClinicBotSettings() {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Бот клиники</CardTitle>
-        <CardDescription>
-          Откройте @BotFather в Telegram и скопируйте токен бота клиники. Вставьте его ниже, чтобы подключить бота. Не передавайте токен посторонним.
-        </CardDescription>
-      </CardHeader>
       <CardContent className="space-y-4">
         {loading && <p role="status">Загрузка бота…</p>}
         {!loading && (bot || !loadError) && (
-          <div className="space-y-1 text-sm">
-            <p>{status}</p>
-            <p>{webhookStatus}</p>
-            {bot?.username && bot.public_url && (
-              <a href={bot.public_url} className="text-primary underline underline-offset-4">{bot.username}</a>
-            )}
+          <div className="flex items-center gap-3 rounded-lg bg-muted p-4">
+            <Bot className="size-7 shrink-0 text-primary" />
+            <div className="min-w-0 space-y-1 text-sm">
+              {bot?.username && bot.public_url && <a href={bot.public_url} target="_blank" rel="noreferrer"
+                className="flex items-center gap-1 font-semibold text-primary underline-offset-4 hover:underline">
+                <span className="truncate">{bot.username}</span><ExternalLink className="size-3.5" />
+              </a>}
+              <p className="font-medium">{status}</p>
+              <p className="text-muted-foreground">{webhookStatus}</p>
+            </div>
           </div>
         )}
         {shownError && <p role="alert" className="text-sm text-destructive">{shownError}</p>}
         {canManage && (
-          <form className="space-y-2" onSubmit={connect}>
+          <details className="border-y py-3" open={!canCheckBot}>
+            <summary className="cursor-pointer font-medium">{canCheckBot ? "Изменить подключение" : "Подключить Telegram-бота"}</summary>
+          <form className="mt-3 space-y-3" onSubmit={connect}>
+            <p className="text-sm text-muted-foreground">Скопируйте токен бота клиники в <a className="text-primary underline" href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a>. Не передавайте его посторонним.</p>
             <Label htmlFor="clinic-bot-token">Токен бота</Label>
             <div className="flex flex-wrap gap-2">
               <Input
@@ -123,6 +126,7 @@ export function ClinicBotSettings() {
               </Button>
             </div>
           </form>
+          </details>
         )}
         {canManage && canCheckBot && (
           <div className="flex flex-wrap gap-2">
@@ -133,13 +137,26 @@ export function ClinicBotSettings() {
             >
               Проверить
             </Button>
-            <Button
-              variant="outline"
-              disabled={busy || loading}
-              onClick={() => void updateBot(() => apiRequest<ClinicBot>("/clinic-bot/disconnect", { method: "POST" }))}
-            >
-              Отключить
-            </Button>
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="ghost" className="text-destructive" disabled={busy || loading}><Unplug />Отключить</Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Отключить бота клиники?</DialogTitle>
+                  <DialogDescription>Клиника перестанет получать сообщения через этого бота до повторного подключения.</DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <DialogClose asChild><Button variant="outline">Отмена</Button></DialogClose>
+                  <DialogClose asChild>
+                    <Button variant="destructive" disabled={busy || loading}
+                      onClick={() => void updateBot(() => apiRequest<ClinicBot>("/clinic-bot/disconnect", { method: "POST" }))}>
+                      Отключить бота
+                    </Button>
+                  </DialogClose>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </div>
         )}
         {loadError && (
@@ -151,7 +168,7 @@ export function ClinicBotSettings() {
           </div>
         )}
         <p className="text-sm text-muted-foreground">
-          Подключено — Telegram принял токен. Приём сообщений включён — Telegram сообщает адрес этого сервера.
+          Статус подключения показывает, принял ли Telegram токен. Статус приёма сообщений показывает, настроена ли доставка на этот сервер.
         </p>
       </CardContent>
     </Card>

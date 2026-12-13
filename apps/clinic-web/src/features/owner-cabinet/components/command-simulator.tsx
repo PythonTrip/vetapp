@@ -47,12 +47,13 @@ function isPreview(value: unknown): value is Preview {
   return typeof item.reply_text === "string" && (item.parse_mode === "HTML" || item.parse_mode === null);
 }
 
-export function CommandSimulator({ commands, savedCommands }: {
+export function CommandSimulator({ commands, savedCommands, initialKey }: {
+  initialKey?: string;
   commands: SimulatorCommand[];
   savedCommands: SavedCommand[];
 }) {
   const titleId = useId();
-  const [location, setLocation] = useState<Location | null>({ editorKey: "start", name: "start" });
+  const [location, setLocation] = useState<Location | null>({ editorKey: initialKey ?? "start", name: initialKey ?? "start" });
   const [notice, setNotice] = useState<string | null>(null);
   const [remote, setRemote] = useState<{ key: string; result: Preview } | null>(null);
   const [remoteError, setRemoteError] = useState("");
@@ -113,10 +114,21 @@ export function CommandSimulator({ commands, savedCommands }: {
   const remotePreview = remote?.key === previewKey ? remote.result : null;
 
   return (
-    <section role="region" aria-labelledby={titleId} className="space-y-3 rounded-md border p-3">
+    <section role="region" aria-labelledby={titleId} className="space-y-3 rounded-xl bg-primary/[0.07] p-4 text-sm wrap-anywhere">
       <h2 id={titleId} className="text-base font-medium">Проверка команд</h2>
       {command && localPreview ? <>
-        <p>{`/${command.name}`}</p>
+        <select aria-label="Команда для проверки" value={command.editorKey}
+          className="h-10 w-full rounded-md border bg-card px-2 text-sm font-medium focus-visible:outline-ring"
+          onChange={event => {
+            const target = commands.find(item => item.editorKey === event.target.value);
+            if (!target) return;
+            setNotice(null);
+            setLocation({ editorKey: target.editorKey, name: target.name });
+          }}>
+          {commands.map((item, index) => <option key={item.editorKey} value={item.editorKey}>
+            {item.name ? "/" + item.name : "Новая команда " + (index + 1)}
+          </option>)}
+        </select>
         {needsRemote
           ? remotePreview
             ? <ReplyPreview {...remotePreview} />
@@ -131,7 +143,7 @@ export function CommandSimulator({ commands, savedCommands }: {
           {buttonRows(command.buttons ?? []).map(({ row, items }) => (
             <div key={row} className="flex flex-wrap gap-2">
               {items.map((button, index) => (
-                <Button key={button.id ?? `${row}-${button.order}-${index}`} type="button" variant="outline"
+                <Button key={button.id ?? `${row}-${button.order}-${index}`} type="button" variant="outline" className="h-auto max-w-full whitespace-normal wrap-anywhere"
                   onClick={() => press(button)}>
                   {button.label}
                 </Button>

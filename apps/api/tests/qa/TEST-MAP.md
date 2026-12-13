@@ -1,6 +1,6 @@
 # Vet Space API — Test Map
 
-> Source: repository not supplied · ref `be72a1448236e94be1ec29ec7cf8e1a6b7005315`
+> Source: repository not supplied · ref `0a20e651471bc83dd533dee4885d7e391b1a1548`
 
 ## Short Review
 
@@ -9,7 +9,7 @@
 | Core domains | Clinical records and appointments · Reproducible nutrition plans · Clinic data isolation · Clinic Telegram conversations and replies |
 | Core selection approval | `pending` |
 | Scope approval | `pending` |
-| Plan | **10 features, 13 checks, 7 Core smoke** |
+| Plan | **14 features, 23 checks, 7 Core smoke** |
 | Execution status | **PLANNED only** — this map does not execute tests or prove PASS |
 
 ## Testing scope and boundaries
@@ -26,6 +26,10 @@
 | **PostgreSQL** | **Gate dependent web startup on migration and API readiness** (`FEAT-API-PG-READINESS`)<br>Checks: `CHECK-API-PG-COMPOSE-READINESS` | `infra/docker-compose.yml`<br>`apps/api/src/vetdietderm_api/main.py`<br>`apps/api/src/vetdietderm_api/db.py` | A reachable database with a pending migration cannot make the API healthy. The API is listening and can use the migrated database before the web services start. |
 | **Telegram** | **Accept private Telegram updates and persist a clinic conversation** (`FEAT-API-TELEGRAM-INBOUND`)<br>Checks: `CHECK-API-TELEGRAM-WEBHOOK`, `CHECK-API-TELEGRAM-CONVERSATION` | `apps/api/src/vetdietderm_api/telegram`<br>`apps/api/src/vetdietderm_api/messaging/intake.py`<br>`apps/api/src/vetdietderm_api/messaging/router.py` | The authorized private update is stored once, its latest accepted edit is visible in the clinic conversation, and another clinic cannot read that conversation. |
 | **Telegram** | **Deliver a staff reply once with a durable status** (`FEAT-API-TELEGRAM-OUTBOUND`)<br>Checks: `CHECK-API-TELEGRAM-DELIVERY`, `CHECK-API-TELEGRAM-UNCONFIRMED`, `CHECK-API-TELEGRAM-LIVE` | `apps/api/src/vetdietderm_api/messaging/router.py`<br>`apps/api/src/vetdietderm_api/messaging/delivery.py`<br>`apps/api/src/vetdietderm_api/owners/telegram.py`<br>`apps/api/src/vetdietderm_api/owners/clinic_bots.py` | A send with the current bot and a qualifying inbound message is queued once per idempotency key. Telegram acceptance marks it sent. An ambiguous attempt remains unconfirmed across restart. |
+| **Telegram** | **Command keyboards and draft files** (`FEAT-API-COMMANDS`)<br>Checks: `CHECK-API-KEYBOARD`, `CHECK-API-DRAFT-FILES` | `apps/api/src/vetdietderm_api/owners/bot_commands.py`<br>`apps/api/src/vetdietderm_api/owners/command_replies.py`<br>`apps/api/src/vetdietderm_api/messaging/intake.py`<br>`apps/api/src/vetdietderm_api/messaging/delivery.py` | Buttons retain their identity across edits and saving a draft removes only its unused uploads. |
+| **Telegram** | **Guided intake editing and publication** (`FEAT-API-INTAKE`)<br>Checks: `CHECK-API-EDITOR`, `CHECK-API-PUBLICATION` | `apps/api/src/vetdietderm_api/bot_builder_gateway.py`<br>`apps/api/src/vetdietderm_api/messaging/intake.py`<br>`apps/bot_builder/src/vetdietderm_bot_builder/router.py`<br>`apps/bot_builder/src/vetdietderm_bot_builder/intake_runtime.py` | Only authorized staff can publish a current draft. An ongoing dialogue follows its original publication. |
+| **Messaging** | **Clinic inbox visibility and staff replies** (`FEAT-API-INBOX`)<br>Checks: `CHECK-API-INBOX-LIST`, `CHECK-API-CURSOR`, `CHECK-API-INBOX-REPLY`, `CHECK-API-EDIT-RECOVERY` | `apps/api/src/vetdietderm_api/messaging/router.py`<br>`apps/api/src/vetdietderm_api/messaging/repository.py`<br>`apps/api/src/vetdietderm_api/messaging/read_state.py`<br>`apps/api/src/vetdietderm_api/messaging/delivery.py`<br>`apps/api/src/vetdietderm_api/messaging/intake.py` | Staff see clinic-scoped messages. Notes stay internal and only confirmed replies clear the reply requirement. |
+| **Clinical records** | **Use conversation evidence in patient records** (`FEAT-API-MESSAGE-LINKS`)<br>Checks: `CHECK-API-GALLERY`, `CHECK-API-ENCOUNTER-LINKS` | `apps/api/src/vetdietderm_api/encounters`<br>`apps/api/src/vetdietderm_api/attachments`<br>`apps/api/src/vetdietderm_api/messaging/router.py`<br>`apps/api/src/vetdietderm_api/patients` | Gallery imports preserve provenance and contact reassignment does not silently rewrite encounter links. |
 
 ### Included
 
@@ -33,6 +37,7 @@
 - Nutrition catalog, assessment and saved diet plan snapshots.
 - Clinic access controls and staff handling of stored owner visit requests.
 - Clinic bot webhook intake, Telegram conversation persistence and durable staff reply delivery.
+- Command keyboards, guided intake, clinic inbox operations and message links to patient records.
 - Targeted PostgreSQL correctness checks for competing writes, Alembic migrations, and API readiness during migration.
 
 ### Excluded / not Core
@@ -75,6 +80,9 @@
 | **PostgreSQL** | `CHECK-API-PG-COMPOSE-READINESS` | — | — | — | — | ✓ | — |
 | **Telegram** | `CHECK-API-TELEGRAM-WEBHOOK`, `CHECK-API-TELEGRAM-CONVERSATION`, `CHECK-API-TELEGRAM-DELIVERY`, `CHECK-API-TELEGRAM-UNCONFIRMED` | — | B | B | — | B | — |
 | **Telegram** | `CHECK-API-TELEGRAM-LIVE` | ✓ | — | — | — | — | — |
+| **Telegram** | `CHECK-API-KEYBOARD`, `CHECK-API-DRAFT-FILES`, `CHECK-API-EDITOR`, `CHECK-API-PUBLICATION` | — | ✓ | ✓ | — | ✓ | — |
+| **Messaging** | `CHECK-API-INBOX-LIST`, `CHECK-API-CURSOR`, `CHECK-API-INBOX-REPLY`, `CHECK-API-EDIT-RECOVERY` | — | ✓ | ✓ | — | ✓ | — |
+| **Clinical records** | `CHECK-API-GALLERY`, `CHECK-API-ENCOUNTER-LINKS` | — | ✓ | ✓ | — | ✓ | — |
 
 **Mandatory events:** `pull_request, main_push, release_candidate`. Execution evidence stays in ephemeral runner storage / CI, not in this map.
 
@@ -94,30 +102,40 @@ tests/
     authorization/
     postgresql/
     telegram/
+    messaging/
+    clinical-records/
   api/
     clinical-workflow/
     nutrition/
     authorization/
     postgresql/
     telegram/
+    messaging/
+    clinical-records/
   integration/
     clinical-workflow/
     nutrition/
     authorization/
     postgresql/
     telegram/
+    messaging/
+    clinical-records/
   e2e/
     clinical-workflow/
     nutrition/
     authorization/
     postgresql/
     telegram/
+    messaging/
+    clinical-records/
   secure/
     clinical-workflow/
     nutrition/
     authorization/
     postgresql/
     telegram/
+    messaging/
+    clinical-records/
   _support/                # disposable fixtures and cleanup
 ```
 
@@ -197,7 +215,7 @@ tests/
 
 **Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
 
-**Implementation:** `planned` · **test_ref:** `not implemented`
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_concurrent_writes.py::test_concurrent_as_fed_replacements`
 
 ## CHECK-API-PG-VISIT-CONFIRM-CONCURRENT — Use two authorized staff sessions to submit overlapping confirmations of one pending request, with different valid appointment times.
 
@@ -251,17 +269,17 @@ tests/
 
 **Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
 
-**Implementation:** `planned` · **test_ref:** `not implemented`
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_alembic.py::test_alembic_head_preserves_appointments`
 
-## CHECK-API-PG-COMPOSE-READINESS — Start Compose with the owner profile while a controlled PostgreSQL lock delays a real pending migration and ordinary SELECT 1 remains successful. Observe a healthcheck attempt before releasing the lock.
+## CHECK-API-PG-COMPOSE-READINESS — Start Compose with frontend and bot-builder while a controlled PostgreSQL lock delays a real pending migration and ordinary SELECT 1 remains successful. Observe a healthcheck attempt before releasing the lock.
 
 **Module / Feature:** PostgreSQL / `FEAT-API-PG-READINESS` · **Level:** `e2e` · **Core smoke:** `False`
 
-**Expected:** The API is not healthy and dependent web services do not start while migration is held. After release the database reaches head, the API responds to HTTP, and both web services can proxy a database-backed API request with a synthetic staff or owner session as appropriate.
+**Expected:** The API is not healthy and dependent web services do not start while migration is held. After release the database reaches head, the API responds to HTTP, and bot-builder becomes healthy and the clinic proxy returns the same join code as the staff API.
 
-**Independent oracle:** Project Alembic startup order and the API-health dependency declared by both web services. Compare observed container state, the independently read Alembic revision and proxied HTTP responses.
+**Independent oracle:** Project Alembic startup order and the API-health dependency declared by frontend and bot-builder. Compare observed container state, the independently read Alembic revision and proxied HTTP responses.
 
-**Test data:** Isolated Compose project and network, fresh attachment volume, test-only credentials, synthetic staff and owner and one controlled PostgreSQL lock released during cleanup.
+**Test data:** Isolated Compose project and network, fresh attachment volume, test-only credentials, a synthetic staff session and one controlled PostgreSQL lock released during cleanup.
 
 **real:** `Docker Compose`, `Alembic`, `PostgreSQL`, `Uvicorn`, `Web API proxies`
 
@@ -269,7 +287,7 @@ tests/
 
 **Schedule:** `release_candidate` · **Blocking:**
 
-**Implementation:** `planned` · **test_ref:** `not implemented`
+**Implementation:** `implemented` · **test_ref:** `tests/e2e/test_compose_readiness.py::test_compose_waits_for_migrated_api`
 
 ## CHECK-API-TELEGRAM-WEBHOOK — Send authorized and unauthorized webhook requests with private and non-private synthetic updates and replay a private update.
 
@@ -360,3 +378,183 @@ tests/
 **Schedule:** `local_change` · **Blocking:**
 
 **Implementation:** `planned` · **test_ref:** `not implemented`
+
+## CHECK-API-KEYBOARD — Edit a keyboard, submit invalid layouts and press an unavailable target.
+
+**Module / Feature:** Telegram / `FEAT-API-COMMANDS` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** Retained buttons keep their IDs, invalid layouts return 422 and an unavailable target yields a fallback keyboard.
+
+**Independent oracle:** Interactive bot commands PRD, saved button IDs and captured Telegram payloads.
+
+**Test data:** Commands with fixed rows, button targets and callback updates.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`, `Telegram Bot API`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_conversation_intake.py::test_command_keyboards_and_callbacks`
+
+## CHECK-API-DRAFT-FILES — Save commands with used and unused files from separate drafts.
+
+**Module / Feature:** Telegram / `FEAT-API-COMMANDS` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** The unused upload of the saved draft disappears from both storage and the database. Retained and unrelated files remain.
+
+**Independent oracle:** Initial file IDs and storage keys compared with database rows and directory contents.
+
+**Test data:** Two drafts with distinct file IDs and temporary storage.
+
+**real:** `FastAPI`, `PostgreSQL`, `Temporary attachment filesystem`
+
+**stubbed:** `module-auth`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_command_draft_files.py::test_saving_commands_discards_only_the_current_drafts_unused_uploads`
+
+## CHECK-API-EDITOR — Save and publish revisions, attempt stale and unauthorized writes and preview answers.
+
+**Module / Feature:** Telegram / `FEAT-API-INTAKE` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** Stale writes return 409, doctor writes return 403 and the preview uses corrected answers without creating live records.
+
+**Independent oracle:** Bot scenario editor PRD, original draft, preview text and independent table counts.
+
+**Test data:** Administrator and doctor sessions, two revisions and corrected answers.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_guided_intake.py::test_editor_permissions_conflict_and_preview`
+
+## CHECK-API-PUBLICATION — Publish a revised flow between two conversations and cancel one run while confirming the other.
+
+**Module / Feature:** Telegram / `FEAT-API-INTAKE` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** Each chat follows its publication. Only the confirmed run stores a result with the corrected answer and matching run ID.
+
+**Independent oracle:** Fixed prompts for each revision and direct reads of both intake runs.
+
+**Test data:** Two synthetic chats and two versions of the same intake flow.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_guided_intake.py::test_working_dialog_is_pinned_to_publication`
+
+## CHECK-API-INBOX-LIST — List conversations with tied timestamps, attachments and a foreign contact.
+
+**Module / Feature:** Messaging / `FEAT-API-INBOX` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** The inbox shows the expected newest-first order, text and image previews and unread state without the foreign contact.
+
+**Independent oracle:** Seeded contact IDs, timestamps and literal preview labels.
+
+**Test data:** Two clinics, linked patients and synthetic text and image messages.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/test_inbox_conversations.py::test_inbox_lists_newest_message_first_with_previews_and_unread_counts`
+
+## CHECK-API-CURSOR — Page before a known message and supply missing and unrelated cursors.
+
+**Module / Feature:** Messaging / `FEAT-API-INBOX` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** The cursor itself is excluded. Missing and unrelated cursors give the same not-found response.
+
+**Independent oracle:** Fixed message order and comparison of missing and foreign cursor responses.
+
+**Test data:** Two conversations with known message IDs and a nonexistent cursor.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/test_message_page.py::test_message_page_is_strictly_older_and_hides_foreign_cursors`
+
+## CHECK-API-INBOX-REPLY — Assign a thread, replay a private note and queue a contextual staff reply.
+
+**Module / Feature:** Messaging / `FEAT-API-INBOX` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** The note keeps one ID and produces no delivery. The thread requires a reply until the worker sends it with the original Telegram message ID.
+
+**Independent oracle:** Clinic inbox operations PRD, recorded transport calls and inbox reads before and after delivery.
+
+**Test data:** Inbound message 100, staff assignee, repeated note key and simulated send acceptance.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`, `Telegram Bot API`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_conversation_intake.py::test_inbox_staff_operations_keep_notes_private_and_track_confirmed_replies`
+
+## CHECK-API-EDIT-RECOVERY — Lose the Telegram edit response and submit the original text again.
+
+**Module / Feature:** Messaging / `FEAT-API-INBOX` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** The failed edit returns 503 without changing the stored text. Resubmission restores the remote text and records an edit.
+
+**Independent oracle:** Separate simulated remote body and stored message state after a lost acknowledgement.
+
+**Test data:** Sent message 200, two body values and a simulated transport failure.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`, `Telegram Bot API`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_outbound_delivery.py::test_staff_edit_reconciles_telegram_after_a_lost_response`
+
+## CHECK-API-GALLERY — Import a mixed invalid selection and then repeat a valid image and PDF import.
+
+**Module / Feature:** Clinical records / `FEAT-API-MESSAGE-LINKS` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** Invalid selections leave the gallery empty. Replay returns the same two entries with original message and contact IDs.
+
+**Independent oracle:** Source IDs from the conversation, fixed file kinds and subsequent gallery reads.
+
+**Test data:** Linked patient, synthetic inbound files and temporary gallery storage.
+
+**real:** `FastAPI`, `PostgreSQL`, `Temporary attachment filesystem`
+
+**stubbed:** `module-auth`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_conversation_intake.py::test_gallery_save_preserves_message_provenance_and_independent_files`
+
+## CHECK-API-ENCOUNTER-LINKS — Try mismatched links and viewer writes, relink the contact and remove one association.
+
+**Module / Feature:** Clinical records / `FEAT-API-MESSAGE-LINKS` · **Level:** `integration` · **Core smoke:** `False`
+
+**Expected:** Rejected writes and relinking preserve the original pairs. Removing one association leaves unrelated pairs intact.
+
+**Independent oracle:** Known patient and encounter IDs compared with persisted association pairs.
+
+**Test data:** Two encounters, tagged and untagged messages and a viewer session.
+
+**real:** `FastAPI`, `PostgreSQL`
+
+**stubbed:** `module-auth`
+
+**Schedule:** `pull_request`, `main_push`, `release_candidate` · **Blocking:**
+
+**Implementation:** `implemented` · **test_ref:** `tests/integration/postgres/test_encounter_message_links.py::test_links_replace_only_associations_and_survive_contact_relink`
