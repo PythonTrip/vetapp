@@ -1,6 +1,6 @@
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useMemo } from "react";
 import {
-  ArrowRight,
+  ArrowDown,
   CircleStop,
   CornerDownRight,
   GitFork,
@@ -14,6 +14,14 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
+import {
+  cardWidth as width,
+  graphGeometry,
+  gutter,
+  outputPoint,
+  roundedPath,
+  type Point,
+} from "./dialogue-routing";
 import { Button } from "@/shared/ui/button";
 import {
   callback,
@@ -28,6 +36,8 @@ import {
   type problems,
 } from "./dialogue";
 
+const headerHeight = 40;
+const rowHeight = 38;
 const icons = {
   entry: Play,
   message: MessageSquare,
@@ -46,16 +56,16 @@ const colors = {
   end: "text-muted-foreground",
   handoff: "text-emerald-700 dark:text-emerald-300",
 };
-type Point = { x: number; y: number };
+
 export type Port = { id: string; slot: number };
 type Card = {
   id: string;
   type: Action | "entry";
   title: string;
   body: string;
-  ports: { text: string; target?: string; fixed?: boolean }[];
+  ports: { text: string; target?: string; branch?: boolean; fixed?: boolean }[];
 };
-const width = 266;
+
 function cards(d: Draft, c: Command): Card[] {
   const name = c.name;
   const first = Object.hasOwn(d.flow.routes, name) ? d.flow.routes[name] : undefined;
@@ -73,6 +83,7 @@ function cards(d: Draft, c: Command): Card[] {
   ];
   if (reply) {
     const ports: Card["ports"] = (c.buttons ?? []).map((b) => ({
+      branch: true,
       text: b.label || "Новая кнопка",
       target:
         d.flow.routes[callback(b, name)] ??
@@ -98,7 +109,10 @@ function cards(d: Draft, c: Command): Card[] {
           s.action === "transition"
             ? "Автоматический переход"
             : s.text || (s.file_ids?.length ? "Вложения · " + s.file_ids.length : kinds[s.action]),
-        ports: outputs(s),
+        ports: outputs(s).map((port) => ({
+          ...port,
+          branch: s.action === "choice" || (s.action === "message" && !!s.options?.length),
+        })),
       });
   return list;
 }
@@ -143,51 +157,46 @@ export function DialogueGraph({
       return {};
     }
   });
+  const [moving, setMoving] = useState<string>();
   const [link, setLink] = useState<Port>();
   const [menu, setMenu] = useState<Port | null>();
   const wire = useRef<Port | null>(null);
   const [cursor, setCursor] = useState<Point>();
   const plane = useRef<HTMLDivElement>(null);
-  const nodes = cards(d, c);
-  const levels = new Map([["@", 0]]);
-  for (const [key, level] of levels) {
-    for (const port of nodes.find((n) => n.id === key)?.ports ?? [])
-      if (port.target && !levels.has(port.target) && nodes.some((n) => n.id === port.target))
-        levels.set(port.target, level + 1);
-  }
-  const error = (id: string) => issues.find((i) => i.name === c.name && i.id === id)?.text;
-  const bodyHeight = (n: Card) =>
-    n.type === "entry"
-      ? 28
-      : 24 +
-        20 *
-          Math.min(
-            5,
-            Math.max(
-              1,
-              n.body.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 29)), 0),
-            ),
-          );
-  const height = (n: Card) => 48 + bodyHeight(n) + n.ports.length * 38 + (error(n.id) ? 38 : 0);
-  const last = Math.max(...levels.values()) + 1;
-  const rows = Array.from({ length: last + 1 }, (_, i) =>
-    nodes.filter((n) => (levels.get(n.id) ?? last) === i),
+  const nodes = useMemo(
+    () =>
+      cards(d, c).map((n) => {
+        const error = issues.find((i) => i.name === c.name && i.id === n.id)?.text;
+        const bodyHeight =
+          n.type === "entry"
+            ? 28
+            : 24 +
+              20 *
+                Math.min(
+                  5,
+                  Math.max(
+                    1,
+                    n.body
+                      .split("\n")
+                      .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 29)), 0),
+                  ),
+                );
+        const ports = n.ports.map((p, i) => ({
+          ...p,
+          rowY: p.branch ? 1 + headerHeight + bodyHeight + (i + 0.5) * rowHeight : undefined,
+        }));
+        const height = 48 + bodyHeight + ports.length * rowHeight + (error ? 38 : 0);
+        return { ...n, ports, error, bodyHeight, height };
+      }),
+    [d, c, issues],
   );
-  const span = Math.max(...rows.map((r) => r.length)) * (width + 44);
-  let y = 32;
-  const positions: Record<string, Point> = {};
-  for (const row of rows) {
-    row.forEach(
-      (n, i) =>
-        (positions[n.id] = manual[n.id] ?? {
-          x: 28 + (span - row.length * (width + 44)) / 2 + i * (width + 44),
-          y,
-        }),
-    );
-    y += Math.max(0, ...row.map(height)) + 64;
-  }
-  const w = Math.max(...nodes.map((n) => positions[n.id].x + width + 54));
-  const h = Math.max(...nodes.map((n) => positions[n.id].y + height(n) + 120));
+  const {
+    positions,
+    edges,
+    width: w,
+    height: h,
+  } = useMemo(() => graphGeometry(nodes, manual, moving), [nodes, manual, moving]);
+  const origin = link && nodes.find((n) => n.id === link.id);
   const center = playing || selected;
   const x0 = positions[center]?.x,
     y0 = positions[center]?.y;
@@ -252,81 +261,53 @@ export function DialogueGraph({
             }}
           >
             <svg width={w} height={h} className="pointer-events-none absolute inset-0" aria-hidden>
-              <defs>
-                <marker id="tip" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-                  <path d="M0 0L6 3L0 6" fill="context-stroke" />
-                </marker>
-              </defs>
-              {nodes.flatMap((n) =>
-                n.ports.map((p, i) => {
-                  const to = p.target && Object.hasOwn(positions, p.target) && positions[p.target];
-                  if (!to || typeof to !== "object") return null;
-                  const from = positions[n.id],
-                    end = to.x + width / 2;
-                  const start = from.x + width,
-                    sy = from.y + 59 + bodyHeight(n) + i * 38;
-                  const lane = start + 12 + i * 5;
-                  const route =
-                    to.y === from.y && to.x > start
-                      ? "M" + start + " " + sy + " H" + lane + " V" + (to.y + 20) + " H" + (to.x - 4)
-                      : to.y > sy && to.y - from.y < height(n) + 160
-                        ? "M" +
-                          start +
-                          " " +
-                          sy +
-                          " H" +
-                          lane +
-                          " V" +
-                          (to.y - 30) +
-                          " H" +
-                          end +
-                          " V" +
-                          (to.y - 4)
-                        : "M" +
-                          start +
-                          " " +
-                          sy +
-                          " H" +
-                          (Math.max(start, to.x + width) + 36 + i * 3) +
-                          " V" +
-                          (to.y - 24) +
-                          " H" +
-                          end +
-                          " V" +
-                          (to.y - 4);
+              {edges.map(({ source, target, slot, points }) => {
+                const end = points.at(-1)!;
+                const path = roundedPath(points);
+                const active = selected === source || selected === target;
+                return (
+                  <g
+                    key={source + ":" + slot}
+                    data-edge={source + ":" + slot}
+                    data-target={target}
+                    className={active ? "text-primary" : "text-muted-foreground/80 hover:text-primary"}
+                  >
+                    <path d={path} fill="none" stroke="transparent" strokeWidth={14} pointerEvents="stroke" />
+                    <path d={path} fill="none" stroke="currentColor" strokeWidth={1.75} />
+                    <path d={`M${end.x - 4} ${end.y - 11}h8l-4 7z`} fill="currentColor" />
+                  </g>
+                );
+              })}
+              {cursor &&
+                link &&
+                origin &&
+                (() => {
+                  const offset = outputPoint(origin, link.slot);
+                  const x = positions[origin.id].x + offset.x,
+                    y = positions[origin.id].y + offset.y;
+                  const side = origin.ports[link.slot]?.branch;
+                  const turn = side
+                    ? Math.max(x + 24, (x + cursor.x) / 2)
+                    : Math.max(y + 20, (y + cursor.y) / 2);
+                  const bends = side
+                    ? [
+                        { x: turn, y },
+                        { x: turn, y: cursor.y },
+                      ]
+                    : [
+                        { x, y: turn },
+                        { x: cursor.x, y: turn },
+                      ];
                   return (
                     <path
-                      key={n.id + i}
-                      d={route}
-                      strokeWidth="2"
-                      strokeLinejoin="round"
-                      markerEnd="url(#tip)"
+                      stroke="var(--primary)"
                       fill="none"
-                      stroke={
-                        selected === n.id || selected === p.target
-                          ? "var(--primary)"
-                          : "var(--muted-foreground)"
-                      }
+                      strokeDasharray="5 3"
+                      strokeWidth="2"
+                      d={roundedPath([{ x, y }, ...bends, cursor])}
                     />
                   );
-                }),
-              )}
-              {cursor && link && positions[link.id] && (
-                <line
-                  stroke="var(--primary)"
-                  strokeDasharray="5 3"
-                  strokeWidth="2"
-                  x1={positions[link.id].x + width}
-                  y1={
-                    positions[link.id].y +
-                    59 +
-                    bodyHeight(nodes.find((n) => n.id === link.id)!) +
-                    link.slot * 38
-                  }
-                  x2={cursor.x}
-                  y2={cursor.y}
-                />
-              )}
+                })()}
             </svg>
             {nodes.map((n) => {
               const pos = positions[n.id],
@@ -345,9 +326,36 @@ export function DialogueGraph({
                           ? "ring-2 ring-primary/40"
                           : "hover:border-primary")
                   }
-                  style={{ left: pos.x, top: pos.y, width, height: height(n) }}
+                  style={{ left: pos.x, top: pos.y, width, height: n.height }}
                 >
-                  <div className="flex h-10 items-center gap-2 px-3">
+                  {n.id !== "@" &&
+                    (() => {
+                      const ports = edges
+                        .filter((edge) => edge.target === n.id)
+                        .map((edge) => edge.points.at(-1)!.x - pos.x);
+                      if (!ports.length) ports.push(width / 2);
+                      return ports.map((x, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          aria-label={"Вход · " + n.title + (ports.length > 1 ? " · " + (i + 1) : "")}
+                          title={link ? "Завершить соединение" : n.title}
+                          className="absolute -top-px flex size-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center"
+                          style={{ left: x - 1 }}
+                          onClick={() => pick(n.id)}
+                        >
+                          <span
+                            className={
+                              "rounded-full border-2 bg-card " +
+                              (link && n.id !== "#"
+                                ? "size-3 border-primary"
+                                : "size-2 border-muted-foreground")
+                            }
+                          />
+                        </button>
+                      ));
+                    })()}
+                  <div className="flex items-center gap-2 px-3" style={{ height: headerHeight }}>
                     <Icon className={"size-4 shrink-0 " + colors[n.type]} />
                     <button
                       className="min-w-0 flex-1 truncate text-left font-semibold"
@@ -370,6 +378,7 @@ export function DialogueGraph({
                       aria-label={"Переместить " + n.title}
                       onPointerDown={(e) => {
                         e.currentTarget.setPointerCapture(e.pointerId);
+                        setMoving(n.id);
                         drag.current = {
                           id: n.id,
                           dx: e.clientX / zoom - pos.x,
@@ -382,21 +391,22 @@ export function DialogueGraph({
                           setManual({
                             ...manual,
                             [n.id]: {
-                              x: Math.max(12, e.clientX / zoom - a.dx),
-                              y: Math.max(36, e.clientY / zoom - a.dy),
+                              x: Math.max(48, e.clientX / zoom - a.dx) - gutter,
+                              y: Math.max(48, e.clientY / zoom - a.dy),
                             },
                           });
                       }}
                       onLostPointerCapture={() => {
                         drag.current = null;
-                        store(manual);
+                        setMoving(undefined);
+                        store({ ...manual, [n.id]: { x: positions[n.id].x - gutter, y: positions[n.id].y } });
                       }}
                     >
                       <GripHorizontal size={18} />
                     </button>
                   </div>
                   <button
-                    style={{ height: bodyHeight(n) }}
+                    style={{ height: n.bodyHeight }}
                     className={
                       "block w-full px-3 pb-1 text-left leading-5 wrap-anywhere " +
                       (n.type === "entry" ? "text-muted-foreground" : "")
@@ -405,7 +415,7 @@ export function DialogueGraph({
                     onClick={() => pick(n.id)}
                   >
                     <span
-                      style={{ WebkitLineClamp: Math.max(1, (bodyHeight(n) - 4) / 20) }}
+                      style={{ WebkitLineClamp: Math.max(1, (n.bodyHeight - 4) / 20) }}
                       className="line-clamp-5"
                     >
                       {n.body}
@@ -413,11 +423,17 @@ export function DialogueGraph({
                   </button>
                   {n.ports.map((p, slot) => {
                     const port = { id: n.id, slot };
+                    const offset = outputPoint(n, slot);
+                    const handleStyle = { left: offset.x - 1, top: offset.y - 1 };
                     const target = p.target;
                     const external =
                       target?.startsWith("/") || target === "Сотрудник" || target?.startsWith("https:");
                     return (
-                      <div key={slot} className="flex h-[38px] items-center gap-1 border-t px-2 text-xs">
+                      <div
+                        key={slot}
+                        className="flex items-center gap-1 border-t pl-2 pr-3 text-xs"
+                        style={{ height: rowHeight }}
+                      >
                         <button
                           className={
                             "min-w-0 flex-1 truncate text-left font-medium " +
@@ -444,7 +460,13 @@ export function DialogueGraph({
                             <button
                               title="Соединить с шагом"
                               aria-label={"Соединить · " + p.text}
-                              className="touch-none cursor-crosshair rounded p-1 hover:bg-muted"
+                              style={handleStyle}
+                              className={
+                                "absolute flex size-4 -translate-x-1/2 -translate-y-1/2 touch-none cursor-crosshair items-center justify-center rounded-full border bg-card text-[10px] font-semibold hover:border-primary hover:bg-primary hover:text-primary-foreground " +
+                                (link?.id === n.id && link.slot === slot
+                                  ? "border-primary text-primary"
+                                  : "border-muted-foreground text-foreground")
+                              }
                               onPointerDown={(e) => {
                                 e.currentTarget.setPointerCapture(e.pointerId);
                                 wire.current = port;
@@ -483,7 +505,11 @@ export function DialogueGraph({
                                 }
                               }}
                             >
-                              <ArrowRight size={16} />
+                              {p.branch ? (
+                                <span className="size-1.5 rounded-full bg-current" />
+                              ) : (
+                                <ArrowDown size={12} />
+                              )}
                             </button>
                             <button
                               title="Добавить следующий шаг"
@@ -498,25 +524,22 @@ export function DialogueGraph({
                             </button>
                           </>
                         )}
-                        <span
-                          className={
-                            "absolute -right-1.5 size-2.5 rounded-full " +
-                            (target
-                              ? "bg-primary"
-                              : n.id === "#"
-                                ? "border-2 border-primary bg-card"
-                                : "bg-destructive")
-                          }
-                        />
+                        {(!writable || p.fixed) && !external && (
+                          <span
+                            aria-hidden
+                            style={handleStyle}
+                            className="absolute flex size-3 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-muted-foreground bg-card text-[10px]"
+                          />
+                        )}
                       </div>
                     );
                   })}
-                  {error(n.id) && (
+                  {n.error && (
                     <button
                       className="w-full truncate px-3 py-2 text-left text-xs text-destructive"
                       onClick={() => select(n.id)}
                     >
-                      {error(n.id)}
+                      {n.error}
                     </button>
                   )}
                 </article>
