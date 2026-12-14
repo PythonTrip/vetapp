@@ -12,6 +12,7 @@ from vetdietderm_api.tenancy import TenantOwned
 from vetdietderm_api.encounters.models import Encounter
 from vetdietderm_api.ids import uuid6
 from vetdietderm_api.patients.models import Patient
+from vetdietderm_api.messaging.models import ConversationMessage
 
 if TYPE_CHECKING:
     from vetdietderm_api.visits.models import VisitRequest
@@ -49,6 +50,19 @@ class Appointment(TenantOwned, Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    source_contact_uuid: Mapped[UUID | None] = mapped_column(
+        ForeignKey("clinic_contacts.uuid", ondelete="SET NULL"),
+    )
+    request_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_messages: Mapped[list[ConversationMessage]] = relationship(
+        order_by=(ConversationMessage.occurred_at, ConversationMessage.uuid),
+        passive_deletes=True,
+    )
+
+    @property
+    def source_message_ids(self) -> list[UUID]:
+        return [message.uuid for message in self.source_messages]
 
     patient: Mapped[Patient] = relationship()
     encounter: Mapped[Encounter | None] = relationship()

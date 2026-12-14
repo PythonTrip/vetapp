@@ -32,7 +32,7 @@ export function Simulator({
   files: Snapshot["files"];
   start: string;
   show: (name: string, id: string) => void;
-  close: () => void;
+  close?: () => void;
 }) {
   const [lines, setLines] = useState<Line[]>([]);
   const [text, setText] = useState("");
@@ -157,9 +157,9 @@ export function Simulator({
         <Button size="icon" variant="ghost" disabled={busy} aria-label="Начать заново" onClick={restart}>
           <RotateCcw />
         </Button>
-        <Button size="icon" variant="ghost" onClick={close} aria-label="Закрыть тест">
+        {close && <Button size="icon" variant="ghost" onClick={close} aria-label="Закрыть тест">
           <X />
-        </Button>
+        </Button>}
       </div>
       <div className="flex-1 space-y-2 overflow-auto bg-teal-100/60 p-3 dark:bg-teal-950/50" role="log">
         <p className="text-center text-xs text-muted-foreground">Без отправки в Telegram и «Сообщения»</p>

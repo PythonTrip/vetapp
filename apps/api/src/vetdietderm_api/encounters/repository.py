@@ -1,18 +1,32 @@
+from datetime import date
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.encounters.models import Encounter, EncounterMessageLink, utc_now
 from vetdietderm_api.encounters.schemas import EncounterMessageRead, EncounterMessageLinksWrite, EncounterUpdate, EncounterWrite
 from vetdietderm_api.messaging.models import ClinicContact, ConversationMessage
 from vetdietderm_api.messaging.repository import clinic_messages
+from vetdietderm_api.patients.models import Patient
 from vetdietderm_api.patients.repository import get_patient
 
 
 def _not_found(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+
+
+def list_open_work(session: Session, through: date):
+    due = and_(Encounter.follow_up_on <= through, Encounter.follow_up_done.is_(False))
+    return session.execute(
+        select(Encounter.uuid, Encounter.patient_uuid, Patient.name.label("patient_name"),
+               Encounter.status, Encounter.occurred_at, Encounter.chief_complaint,
+               Encounter.follow_up_on, Encounter.follow_up_task, Encounter.follow_up_done)
+        .join(Encounter.patient)
+        .where(or_(Encounter.status != "completed", due))
+        .order_by(Encounter.occurred_at.desc(), Encounter.uuid)
+    ).mappings().all()
 
 
 def list_encounters(session: Session, patient_uuid: UUID) -> list[Encounter]:

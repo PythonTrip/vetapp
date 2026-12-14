@@ -93,6 +93,16 @@ describe("audit clinical regressions", () => {
     });
   });
 
+  it("preserves the line breaks in the complaint from selected messages", async () => {
+    const notes = "Проверить динамику\n\nПосле визита";
+    vi.spyOn(appointmentsApi, "get").mockResolvedValue({
+      ...appointment, encounter_uuid: null, source_contact_uuid: "contact", source_message_ids: ["one", "two"], notes,
+    });
+    setup(<EncounterWorkspace initialAppointmentId={appointment.uuid} />);
+    expect(await screen.findByLabelText("Жалоба")).toHaveValue(notes);
+    expect(screen.getByRole("link", { name: "Сообщение 2" })).toHaveAttribute("href", "/messages?contact=contact&message=two");
+  });
+
   it.each([null, "   ", "Owner problem"])("uses only a nonblank owner problem for a new complaint (%s)", async problem => {
     const slot = { ...appointment, encounter_uuid: null, owner_problem: problem, notes: "Staff notes" };
     vi.spyOn(appointmentsApi, "get").mockResolvedValue(slot);

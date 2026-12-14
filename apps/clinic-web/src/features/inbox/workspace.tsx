@@ -132,7 +132,7 @@ export function InboxWorkspaceLayout(slots: ClientContextSlots) {
               ) : null}
             </div>
           ) : (
-            <ChatPanel key={contactId} conversation={conversations?.find((row) => row.contact_uuid === contactId)} renderHeader={(selectionButton) => (
+            <ChatPanel key={contactId} BookingEditor={slots.BookingEditor} conversation={conversations?.find((row) => row.contact_uuid === contactId)} renderHeader={(selectionButton) => (
               <header className="flex min-h-16 shrink-0 items-center gap-2 border-b bg-card px-2 py-1.5 md:px-4">
                 <Button ref={backButton} type="button" variant="ghost" size="icon" aria-label="К списку" className="size-11 shrink-0 md:hidden" onClick={() => setPanel("list")}>
                   <ArrowLeft />

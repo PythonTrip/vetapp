@@ -13,7 +13,7 @@ export function PlanEditor({ value, onChange }: PlanEditorProps) {
     <section className="rounded-2xl border bg-card p-4 sm:p-5">
       <Label htmlFor="encounter-plan" className="text-base font-semibold">План</Label>
       <p className="mt-1 text-xs text-muted-foreground">
-        Диагностика, назначения, рекомендации владельцу и контроль.
+        Диагностика и тактика лечения. Для владельца заполните рекомендации ниже.
       </p>
       <ClinicalTextarea
         id="encounter-plan"

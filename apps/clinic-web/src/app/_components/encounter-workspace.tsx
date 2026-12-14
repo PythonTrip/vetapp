@@ -11,8 +11,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/shared/ui/button";
+import { BookingSources } from "@/features/appointments/components/appointment-editor";
 import { EncounterMessages } from "@/app/_components/encounter-messages";
 import { VisitSummaryDialog } from "./visit-summary-dialog";
+import { ClinicalTextarea } from "@/shared/ui/clinical-textarea";
 import { PlanEditor } from "@/features/encounters/components/plan-editor";
 import { ClinicalFormBuilder } from "@/features/clinical-builder/components/clinical-form-builder";
 import { Input } from "@/shared/ui/input";
@@ -67,6 +69,10 @@ function emptyForm() {
     anamnesisDoc: createClinicalDocument(defaultTemplate("general", "anamnesis")),
     examDoc: createClinicalDocument(defaultTemplate("general", "exam")),
     plan: "",
+    recommendations: "",
+    followUpOn: "",
+    followUpTask: "",
+    followUpDone: false,
     diagnoses: "",
     vasScore: null as number | null,
   };
@@ -165,6 +171,10 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
         encounter.exam ?? "",
       ),
       plan: encounter.plan ?? "",
+      recommendations: encounter.recommendations ?? "",
+      followUpOn: encounter.follow_up_on ?? "",
+      followUpTask: encounter.follow_up_task ?? "",
+      followUpDone: encounter.follow_up_done ?? false,
       diagnoses: encounter.diagnoses.join(", "),
       vasScore: encounter.vas_score,
     };
@@ -191,7 +201,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       ...emptyForm(),
       type: "appointment" as EncounterType,
       occurredAt: toDateTimeLocal(selectedAppointment.starts_at),
-      chiefComplaint: selectedAppointment.owner_problem?.trim() ? selectedAppointment.owner_problem : "",
+      chiefComplaint: selectedAppointment.owner_problem?.trim() || (selectedAppointment.source_contact_uuid ? selectedAppointment.notes ?? "" : ""),
     };
     setForm(nextForm);
     lastPersistedForm.current = JSON.stringify(nextForm);
@@ -261,6 +271,10 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       },
       exam: form.examDoc.finalText.trim() || null,
       plan: form.plan.trim() || null,
+      recommendations: form.recommendations.trim() || null,
+      follow_up_on: form.followUpOn || null,
+      follow_up_task: form.followUpTask.trim() || null,
+      follow_up_done: Boolean(form.followUpOn && form.followUpDone),
       diagnoses: form.diagnoses.split(",").map((item) => item.trim()).filter(Boolean),
       vas_score: form.vasScore,
       occurred_at: form.occurredAt ? fromDateTimeLocal(form.occurredAt) : new Date().toISOString(),
@@ -454,13 +468,14 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
               <VisitSummaryDialog key={editingRecord.uuid} encounter={editingRecord} clientId={selectedPatient.client_uuid} />
             </div>
           )}
+          {!editingEncounterId && selectedAppointment && <BookingSources appointment={selectedAppointment} />}
           {editingEncounterId ? (
             <EncounterMessages key={editingEncounterId} encounterId={editingEncounterId} patientId={selectedPatient.uuid} />
           ) : null}
           <section className="grid min-w-0 grid-cols-1 gap-4 rounded-xl border bg-card p-4 [&>div]:min-w-0 sm:p-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
             <div className="space-y-2">
               <Label htmlFor="chief-complaint">Жалоба</Label>
-              <Input id="chief-complaint" value={form.chiefComplaint} onChange={(event) => setForm((current) => ({ ...current, chiefComplaint: event.target.value }))} placeholder="Основная причина обращения" />
+              <ClinicalTextarea rows={1} id="chief-complaint" value={form.chiefComplaint} onChange={(event) => setForm((current) => ({ ...current, chiefComplaint: event.target.value }))} placeholder="Основная причина обращения" />
             </div>
             <div className="space-y-2">
               <div className="flex items-center justify-between"><Label>VAS зуда</Label><span className="text-sm font-semibold text-primary">{form.vasScore ?? "—"}</span></div>
@@ -501,6 +516,30 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
             value={form.plan}
             onChange={(plan) => setForm((current) => ({ ...current, plan }))}
           />
+
+          <section className="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
+            <Label htmlFor="recommendations">Рекомендации владельцу</Label>
+            <ClinicalTextarea id="recommendations" value={form.recommendations}
+              placeholder="Что делать дома и когда обратиться повторно"
+              onChange={event => setForm(current => ({ ...current, recommendations: event.target.value }))} />
+            <div className="grid items-end gap-3 border-t pt-4 sm:grid-cols-[12rem_1fr]">
+              <div className="space-y-2">
+                <Label htmlFor="follow-up-on">Дата контроля</Label>
+                <Input id="follow-up-on" type="date" value={form.followUpOn}
+                  onChange={event => setForm(current => ({ ...current, followUpOn: event.target.value, followUpDone: false }))} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="follow-up-task">Что проверить</Label>
+                <Input id="follow-up-task" value={form.followUpTask}
+                  onChange={event => setForm(current => ({ ...current, followUpTask: event.target.value }))} />
+              </div>
+            </div>
+            {form.followUpOn ? <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={form.followUpDone}
+                onChange={event => setForm(current => ({ ...current, followUpDone: event.target.checked }))} />
+              Контроль выполнен
+            </label> : form.followUpTask && <p className="text-sm text-muted-foreground">Укажите дату, чтобы задача появилась на странице «Сегодня».</p>}
+          </section>
 
           <section className="rounded-xl border bg-card p-4 sm:p-5">
             <Label htmlFor="encounter-diagnoses">Диагнозы</Label>

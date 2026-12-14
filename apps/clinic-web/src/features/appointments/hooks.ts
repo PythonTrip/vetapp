@@ -4,10 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { appointmentsApi, type AppointmentWrite, type AppointmentPatch } from "@/features/appointments/api";
 import { retryUnlessClientError } from "@/shared/api/query";
 
-export function useAppointmentsQuery(params?: { patientId?: string; from?: string; to?: string }) {
+export function useAppointmentsQuery(params?: { patientId?: string; from?: string; to?: string }, refetchInterval?: number) {
   return useQuery({
     queryKey: ["appointments", params?.patientId ?? "all", params?.from ?? "", params?.to ?? ""],
     queryFn: () => appointmentsApi.list(params),
+    refetchInterval,
     retry: retryUnlessClientError,
   });
 }

@@ -15,7 +15,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 
 const sections = [
   { id: "account", label: "Аккаунт и клиника", icon: Building2 },
-  { id: "bot", label: "Telegram-бот", icon: Send },
   { id: "templates", label: "Шаблоны ответов", icon: MessageSquareText },
   { id: "questionnaire", label: "Анкета перед визитом", icon: ClipboardList },
   { id: "appearance", label: "Оформление", icon: Monitor },
@@ -49,37 +48,30 @@ export function SettingsModule() {
         orientation="vertical"
         className="grid gap-5 lg:grid-cols-[13.5rem_minmax(0,1fr)] lg:items-start lg:gap-8"
       >
-        <TabsList
-          aria-label="Разделы настроек"
-          className="w-full rounded-xl border bg-sidebar p-2 lg:sticky lg:top-4"
-        >
-          {sections.filter(({ id }) => id !== "templates" || canManageTemplates).map(({ id, label, icon: Icon }) => (
-            <TabsTrigger
-              key={id}
-              value={id}
-              className="min-h-11 w-full gap-2.5 whitespace-normal text-left hover:bg-sidebar-accent"
-            >
-              <Icon aria-hidden="true" />
-              {label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+        <div className="space-y-2 lg:sticky lg:top-4">
+          <TabsList
+            aria-label="Разделы настроек"
+            className="w-full rounded-xl border bg-sidebar p-2"
+          >
+            {sections.filter(({ id }) => id !== "templates" || canManageTemplates).map(({ id, label, icon: Icon }) => (
+              <TabsTrigger
+                key={id}
+                value={id}
+                className="min-h-11 w-full gap-2.5 whitespace-normal text-left hover:bg-sidebar-accent"
+              >
+                <Icon aria-hidden="true" />
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <Button asChild variant="outline" className="min-h-11 w-full justify-start">
+            <Link href="/settings/bot-builder"><Send />Telegram-бот клиники</Link>
+          </Button>
+        </div>
 
         <TabsContent value="account" forceMount className={panelClassName}>
           <Card className="px-4 py-5 shadow-none sm:p-6">
             <OrganizationSettings />
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="bot" forceMount className={panelClassName}>
-          <Card>
-            <CardHeader>
-              <CardTitle>Telegram-бот клиники</CardTitle>
-              <CardDescription>Настройте подключение, команды и автоответы. Соберите сценарий обращения и проверьте его от лица клиента.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Button asChild className="h-auto whitespace-normal"><Link href="/settings/bot-builder">Открыть редактор сценария</Link></Button>
-            </CardContent>
           </Card>
         </TabsContent>
 

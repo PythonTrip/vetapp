@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -62,6 +62,10 @@ class EncounterWrite(BaseModel):
     anamnesis: str | None = None
     anamnesis_data: AnamnesisData | None = None
     exam: str | None = None
+    recommendations: str | None = None
+    follow_up_on: date | None = None
+    follow_up_task: str | None = None
+    follow_up_done: bool = False
     plan: str | None = None
     diagnoses: list[str] = Field(default_factory=list)
     prescriptions: list[PrescriptionItem] = Field(default_factory=list)
@@ -72,7 +76,7 @@ class EncounterWrite(BaseModel):
         "chief_complaint",
         "anamnesis",
         "exam",
-        "plan",
+        "plan", "recommendations", "follow_up_task",
         mode="before",
     )
     @classmethod
@@ -99,6 +103,10 @@ class EncounterUpdate(BaseModel):
     anamnesis: str | None = None
     anamnesis_data: AnamnesisData | None = None
     exam: str | None = None
+    recommendations: str | None = None
+    follow_up_on: date | None = None
+    follow_up_task: str | None = None
+    follow_up_done: bool = False
     plan: str | None = None
     diagnoses: list[str] | None = None
     prescriptions: list[PrescriptionItem] | None = None
@@ -109,7 +117,7 @@ class EncounterUpdate(BaseModel):
         "chief_complaint",
         "anamnesis",
         "exam",
-        "plan",
+        "plan", "recommendations", "follow_up_task",
         mode="before",
     )
     @classmethod
@@ -138,6 +146,10 @@ class EncounterRead(BaseModel):
     anamnesis: str | None
     anamnesis_data: dict[str, Any] | None
     exam: str | None
+    recommendations: str | None = None
+    follow_up_on: date | None = None
+    follow_up_task: str | None = None
+    follow_up_done: bool = False
     plan: str | None
     diagnoses: list[str]
     prescriptions: list[dict[str, Any]]
@@ -145,6 +157,18 @@ class EncounterRead(BaseModel):
     occurred_at: datetime
     created_at: datetime
     updated_at: datetime
+
+
+class EncounterWorkItem(BaseModel):
+    uuid: UUID
+    patient_uuid: UUID
+    patient_name: str
+    status: EncounterStatus
+    occurred_at: datetime
+    chief_complaint: str | None
+    follow_up_on: date | None
+    follow_up_task: str | None
+    follow_up_done: bool
 
 
 class EncounterMessageRead(BaseModel):
@@ -164,6 +188,7 @@ class EncounterMessageLinksWrite(BaseModel):
 class VisitSummarySection(StrEnum):
     diagnoses = "diagnoses"
     plan = "plan"
+    recommendations = "recommendations"
     prescriptions = "prescriptions"
 
 

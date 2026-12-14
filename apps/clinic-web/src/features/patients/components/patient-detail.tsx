@@ -25,7 +25,7 @@ const PATIENT_TABS: { value: PatientTab; label: string }[] = [
   { value: "nutrition", label: "Питание" },
 ];
 
-export type RenderPatientTab = (tab: Exclude<PatientTab, "card">, patient: PatientRecord) => React.ReactNode;
+export type RenderPatientTab = (tab: PatientTab, patient: PatientRecord) => React.ReactNode;
 
 type PatientDetailProps = {
   renderTab: RenderPatientTab;
@@ -175,6 +175,7 @@ export function PatientDetail({ patientId, activeTab, onTabChange, onOpenPatient
 
         <TabsContent value="card" className="mt-0 min-h-0 overflow-y-auto">
           <PatientOverview
+            clinical={renderTab("card", patient)}
             patient={patient}
             editing={editing}
             pending={pending}
@@ -227,6 +228,7 @@ function PatientHeader({ patient, onOpenPatientList }: { patient: PatientRecord;
 }
 
 function PatientOverview({
+  clinical,
   patient,
   editing,
   pending,
@@ -239,6 +241,7 @@ function PatientOverview({
   onClientChange,
   onPatientChange,
 }: {
+  clinical: React.ReactNode;
   patient: PatientRecord;
   editing: boolean;
   pending: boolean;
@@ -308,6 +311,7 @@ function PatientOverview({
 
       <div className="grid gap-8 py-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
         <div className="min-w-0 space-y-7">
+          {clinical}
           <section aria-labelledby="patient-primary-data">
             <h3 id="patient-primary-data" className="mb-3 text-sm font-semibold">Основные данные</h3>
             <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -362,12 +366,12 @@ function OwnerPanel({ patient }: { patient: PatientRecord }) {
   const [choices, setChoices] = React.useState<PatientConversationLink[] | null>(null);
 
   React.useEffect(() => {
-    requestId.current += 1;
     pending.current = false;
     setLoading(false);
     setError(null);
     setEmpty(false);
     setChoices(null);
+    return () => { requestId.current += 1; };
   }, [patient.uuid]);
 
   function openConversation(contactUuid: string) {

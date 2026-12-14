@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ChatPanel } from "@/features/inbox/components/chat-panel";
+import { AppointmentEditor } from "@/features/appointments/components/appointment-editor";
 import { clearPendingSendKeys } from "@/features/inbox/components/composer";
 import { clearInboxDrafts, INBOX_REFRESH_MS, InboxProvider, setInboxDraft, useInbox } from "@/features/inbox/inbox-context";
 import { InboxWorkspaceLayout } from "@/features/inbox/workspace";
@@ -104,7 +105,7 @@ function renderChat(withWorkspace = false) {
     <QueryClientProvider client={client}>
       <InboxProvider>
         {withWorkspace ? <InboxWorkspaceLayout /> : <div className="flex h-96 min-h-0 flex-col">
-          <ChatPanel />
+          <ChatPanel BookingEditor={AppointmentEditor} />
         </div>}
         <Probe />
       </InboxProvider>
@@ -162,6 +163,7 @@ beforeEach(() => {
     if (url.startsWith("/encounter-message-links?")) return Promise.resolve(state.encounterLinks);
     if (url.endsWith("/encounters")) return Promise.resolve(state.encounters);
     if (url.startsWith("/patients")) return Promise.resolve(state.patients);
+    if (url.startsWith("/appointments?")) return Promise.resolve([{ status: "scheduled", visit_type: "primary", starts_at: "2030-12-01T10:00:00Z" }]);
     if (url.includes("/link-events")) return Promise.resolve([]);
     if (url.startsWith("/clients/")) return Promise.resolve({ uuid: CLIENT, name: "Клиент Анны" });
     if (url.startsWith("/contacts/")) {
@@ -170,6 +172,52 @@ beforeEach(() => {
     return Promise.resolve(null);
   });
 });
+
+it("books the tagged patient from selected text only after review, without creating a separate encounter", async () => {
+  state.patients = [PATIENT, HISTORICAL].map(uuid => ({ uuid, name: uuid, client: { name: "Анна" } }));
+  clientApi.post.mockResolvedValueOnce({ uuid: "booking", patient_uuid: PATIENT });
+  state.messages = [message({ body: "Повторная консультация", patient_uuid: PATIENT })];
+  await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Выбрать сообщения" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Выбрать сообщение" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Записать на приём" }));
+  const form = within(await screen.findByRole("dialog"));
+  expect(await form.findByText(/Уже есть запись/)).toBeVisible();
+  expect(form.queryByLabelText("Поиск пациента")).toBeNull();
+  expect(clientApi.post).not.toHaveBeenCalled();
+  fireEvent.change(form.getByDisplayValue("Повторная консультация"), { target: { value: "Контроль кожи" } });
+  fireEvent.change(form.getByLabelText("Начало"), { target: { value: "2030-12-03T11:00" } });
+  fireEvent.click(form.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(clientApi.post).toHaveBeenCalledWith("/appointments",
+    expect.objectContaining({ patient_uuid: PATIENT, notes: "Контроль кожи", source_message_ids: [state.messages[0].uuid] }), expect.any(String)));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(clientApi.post).toHaveBeenCalledTimes(1);
+});
+
+it("requires a patient choice for an untagged request with multiple pets", async () => {
+  state.patients = [PATIENT, HISTORICAL].map(uuid => ({ uuid, name: uuid, client: { name: "Анна" } }));
+  state.messages = [message({ body: "Хочу записаться" })];
+  await openChat();
+  fireEvent.click(await screen.findByRole("button", { name: "Действия с сообщением" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Записать на приём" }));
+  const form = within(await screen.findByRole("dialog"));
+  expect(form.getByDisplayValue("Хочу записаться")).toBeVisible();
+  fireEvent.click(form.getByRole("button", { name: "Сохранить" }));
+  expect(await form.findByRole("alert")).toHaveTextContent("Выберите пациента");
+  expect(clientApi.post).not.toHaveBeenCalled();
+});
+
+it.each([{ patient_uuid: HISTORICAL }, { is_internal_note: true }, { deleted_at: "2026-12-13" }])(
+  "does not transfer historical patient tags, notes or deleted messages into the schedule: %o", async extra => {
+    state.patients = [{ uuid: PATIENT, name: "Ричи" }];
+    state.messages = [message({ body: "Скрытый текст", ...extra })];
+    await openChat();
+    fireEvent.click(await screen.findByRole("button", { name: "Выбрать сообщения" }));
+    const check = screen.queryByRole("checkbox", { name: "Выбрать сообщение" });
+    if (check) fireEvent.click(check);
+    expect(screen.queryByRole("button", { name: "Записать на приём" })).toBeNull();
+  },
+);
 
 it("shows an empty thread until messages arrive", async () => {
   await openChat();

@@ -371,6 +371,9 @@ export type CreateClientFormProps = {
 };
 
 export type ClientContextSlots = {
+  BookingEditor?: React.ComponentType<{
+    inboxPatients: PatientRecord[]; initialNotes: string; sourceMessageIds: string[]; initialPatient: string; onBooked: (booking: { uuid: string; patient_uuid: string }) => void; onClose: () => void;
+  }>;
   CreateClientForm?: React.ComponentType<CreateClientFormProps>;
   PatientActions?: React.ComponentType<{ patient: PatientRecord }>;
 };

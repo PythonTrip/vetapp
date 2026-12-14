@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Annotated
 from uuid import UUID
 
@@ -15,6 +16,7 @@ from vetdietderm_api.encounters.schemas import (
     EncounterRead,
     EncounterUpdate,
     EncounterWrite,
+    EncounterWorkItem,
     VisitSummaryPreviewRead,
     VisitSummaryPreviewWrite,
 )
@@ -44,6 +46,11 @@ def create_patient_encounter(
     session: SessionDep,
 ) -> EncounterRead:
     return EncounterRead.model_validate(repository.create_encounter(session, patient_id, payload))
+
+
+@encounters.get("", response_model=list[EncounterWorkItem])
+def open_work(through: date, session: SessionDep) -> list[EncounterWorkItem]:
+    return [EncounterWorkItem.model_validate(row) for row in repository.list_open_work(session, through)]
 
 
 @encounters.get("/{encounter_id}", response_model=EncounterRead)

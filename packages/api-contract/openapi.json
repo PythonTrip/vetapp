@@ -512,6 +512,38 @@
             "title": "Patient Uuid",
             "type": "string"
           },
+          "request_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Started At"
+          },
+          "source_contact_uuid": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Contact Uuid"
+          },
+          "source_message_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Source Message Ids",
+            "type": "array"
+          },
           "starts_at": {
             "format": "date-time",
             "title": "Starts At",
@@ -729,6 +761,15 @@
             "format": "uuid",
             "title": "Patient Uuid",
             "type": "string"
+          },
+          "source_message_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Source Message Ids",
+            "type": "array"
           },
           "starts_at": {
             "format": "date-time",
@@ -3217,6 +3258,18 @@
       },
       "ConversationMessageRead": {
         "properties": {
+          "appointment_uuid": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Appointment Uuid"
+          },
           "attachment_content_type": {
             "anyOf": [
               {
@@ -4198,6 +4251,34 @@
             ],
             "title": "Exam"
           },
+          "follow_up_done": {
+            "default": false,
+            "title": "Follow Up Done",
+            "type": "boolean"
+          },
+          "follow_up_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up On"
+          },
+          "follow_up_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up Task"
+          },
           "occurred_at": {
             "format": "date-time",
             "title": "Occurred At",
@@ -4226,6 +4307,17 @@
             },
             "title": "Prescriptions",
             "type": "array"
+          },
+          "recommendations": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommendations"
           },
           "specialty": {
             "$ref": "#/components/schemas/EncounterSpecialty"
@@ -4581,6 +4673,34 @@
             ],
             "title": "Exam"
           },
+          "follow_up_done": {
+            "default": false,
+            "title": "Follow Up Done",
+            "type": "boolean"
+          },
+          "follow_up_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up On"
+          },
+          "follow_up_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up Task"
+          },
           "occurred_at": {
             "anyOf": [
               {
@@ -4617,6 +4737,17 @@
               }
             ],
             "title": "Prescriptions"
+          },
+          "recommendations": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommendations"
           },
           "specialty": {
             "anyOf": [
@@ -4663,6 +4794,83 @@
           }
         },
         "title": "EncounterUpdate",
+        "type": "object"
+      },
+      "EncounterWorkItem": {
+        "properties": {
+          "chief_complaint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chief Complaint"
+          },
+          "follow_up_done": {
+            "title": "Follow Up Done",
+            "type": "boolean"
+          },
+          "follow_up_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up On"
+          },
+          "follow_up_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up Task"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "patient_name": {
+            "title": "Patient Name",
+            "type": "string"
+          },
+          "patient_uuid": {
+            "format": "uuid",
+            "title": "Patient Uuid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/EncounterStatus"
+          },
+          "uuid": {
+            "format": "uuid",
+            "title": "Uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "uuid",
+          "patient_uuid",
+          "patient_name",
+          "status",
+          "occurred_at",
+          "chief_complaint",
+          "follow_up_on",
+          "follow_up_task",
+          "follow_up_done"
+        ],
+        "title": "EncounterWorkItem",
         "type": "object"
       },
       "EncounterWrite": {
@@ -4717,6 +4925,34 @@
             ],
             "title": "Exam"
           },
+          "follow_up_done": {
+            "default": false,
+            "title": "Follow Up Done",
+            "type": "boolean"
+          },
+          "follow_up_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up On"
+          },
+          "follow_up_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Follow Up Task"
+          },
           "occurred_at": {
             "anyOf": [
               {
@@ -4746,6 +4982,17 @@
             },
             "title": "Prescriptions",
             "type": "array"
+          },
+          "recommendations": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommendations"
           },
           "specialty": {
             "$ref": "#/components/schemas/EncounterSpecialty",
@@ -10057,6 +10304,7 @@
         "enum": [
           "diagnoses",
           "plan",
+          "recommendations",
           "prescriptions"
         ],
         "title": "VisitSummarySection",
@@ -13313,6 +13561,53 @@
         "summary": "Patch Encounter Template",
         "tags": [
           "encounter-templates"
+        ]
+      }
+    },
+    "/encounters": {
+      "get": {
+        "operationId": "open_work_encounters_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "through",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "title": "Through",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EncounterWorkItem"
+                  },
+                  "title": "Response Open Work Encounters Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Open Work",
+        "tags": [
+          "encounters"
         ]
       }
     },
@@ -29049,6 +29344,197 @@
         "tags": [
           "v1 staff",
           "encounter-templates"
+        ]
+      }
+    },
+    "/v1/staff/encounters": {
+      "get": {
+        "operationId": "open_work_v1_staff_encounters_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "through",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "title": "Through",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+            "in": "header",
+            "name": "X-Vetapp-CSRF",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection.",
+              "title": "X-Vetapp-Csrf"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EncounterWorkItem"
+                  },
+                  "title": "Response Open Work V1 Staff Encounters Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "method not allowed"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "rate limited"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "service unavailable"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "gateway timeout"
+          }
+        },
+        "security": [
+          {
+            "StaffSession": []
+          }
+        ],
+        "summary": "Open Work",
+        "tags": [
+          "v1 staff",
+          "encounters"
         ]
       }
     },

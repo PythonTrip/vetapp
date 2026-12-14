@@ -842,6 +842,23 @@ export interface paths {
         patch: operations["patch_encounter_template_encounter_templates__template_id__patch"];
         trace?: never;
     };
+    "/encounters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open Work */
+        get: operations["open_work_encounters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/encounters/{encounter_id}": {
         parameters: {
             query?: never;
@@ -2356,6 +2373,23 @@ export interface paths {
         patch: operations["patch_encounter_template_v1_staff_encounter_templates__template_id__patch"];
         trace?: never;
     };
+    "/v1/staff/encounters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open Work */
+        get: operations["open_work_v1_staff_encounters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/staff/encounters/{encounter_id}": {
         parameters: {
             query?: never;
@@ -3374,6 +3408,12 @@ export interface components {
              * Format: uuid
              */
             patient_uuid: string;
+            /** Request Started At */
+            request_started_at?: string | null;
+            /** Source Contact Uuid */
+            source_contact_uuid?: string | null;
+            /** Source Message Ids */
+            source_message_ids?: string[];
             /**
              * Starts At
              * Format: date-time
@@ -3439,6 +3479,8 @@ export interface components {
              * Format: uuid
              */
             patient_uuid: string;
+            /** Source Message Ids */
+            source_message_ids?: string[];
             /**
              * Starts At
              * Format: date-time
@@ -4243,6 +4285,8 @@ export interface components {
         };
         /** ConversationMessageRead */
         ConversationMessageRead: {
+            /** Appointment Uuid */
+            appointment_uuid?: string | null;
             /** Attachment Content Type */
             attachment_content_type: string | null;
             /** Attachment File Name */
@@ -4577,6 +4621,15 @@ export interface components {
             /** Exam */
             exam: string | null;
             /**
+             * Follow Up Done
+             * @default false
+             */
+            follow_up_done?: boolean;
+            /** Follow Up On */
+            follow_up_on?: string | null;
+            /** Follow Up Task */
+            follow_up_task?: string | null;
+            /**
              * Occurred At
              * Format: date-time
              */
@@ -4592,6 +4645,8 @@ export interface components {
             prescriptions: {
                 [key: string]: unknown;
             }[];
+            /** Recommendations */
+            recommendations?: string | null;
             specialty: components["schemas"]["EncounterSpecialty"];
             status: components["schemas"]["EncounterStatus"];
             type: components["schemas"]["EncounterType"];
@@ -4697,17 +4752,57 @@ export interface components {
             diagnoses?: string[] | null;
             /** Exam */
             exam?: string | null;
+            /**
+             * Follow Up Done
+             * @default false
+             */
+            follow_up_done?: boolean;
+            /** Follow Up On */
+            follow_up_on?: string | null;
+            /** Follow Up Task */
+            follow_up_task?: string | null;
             /** Occurred At */
             occurred_at?: string | null;
             /** Plan */
             plan?: string | null;
             /** Prescriptions */
             prescriptions?: components["schemas"]["PrescriptionItem"][] | null;
+            /** Recommendations */
+            recommendations?: string | null;
             specialty?: components["schemas"]["EncounterSpecialty"] | null;
             status?: components["schemas"]["EncounterStatus"] | null;
             type?: components["schemas"]["EncounterType"] | null;
             /** Vas Score */
             vas_score?: number | null;
+        };
+        /** EncounterWorkItem */
+        EncounterWorkItem: {
+            /** Chief Complaint */
+            chief_complaint: string | null;
+            /** Follow Up Done */
+            follow_up_done: boolean;
+            /** Follow Up On */
+            follow_up_on: string | null;
+            /** Follow Up Task */
+            follow_up_task: string | null;
+            /**
+             * Occurred At
+             * Format: date-time
+             */
+            occurred_at: string;
+            /** Patient Name */
+            patient_name: string;
+            /**
+             * Patient Uuid
+             * Format: uuid
+             */
+            patient_uuid: string;
+            status: components["schemas"]["EncounterStatus"];
+            /**
+             * Uuid
+             * Format: uuid
+             */
+            uuid: string;
         };
         /** EncounterWrite */
         EncounterWrite: {
@@ -4720,12 +4815,23 @@ export interface components {
             diagnoses?: string[];
             /** Exam */
             exam?: string | null;
+            /**
+             * Follow Up Done
+             * @default false
+             */
+            follow_up_done?: boolean;
+            /** Follow Up On */
+            follow_up_on?: string | null;
+            /** Follow Up Task */
+            follow_up_task?: string | null;
             /** Occurred At */
             occurred_at?: string | null;
             /** Plan */
             plan?: string | null;
             /** Prescriptions */
             prescriptions?: components["schemas"]["PrescriptionItem"][];
+            /** Recommendations */
+            recommendations?: string | null;
             /** @default general */
             specialty?: components["schemas"]["EncounterSpecialty"];
             /** @default draft */
@@ -6576,7 +6682,7 @@ export interface components {
          * VisitSummarySection
          * @enum {string}
          */
-        VisitSummarySection: "diagnoses" | "plan" | "prescriptions";
+        VisitSummarySection: "diagnoses" | "plan" | "recommendations" | "prescriptions";
         /** Workspace */
         Workspace: {
             /** Commands */
@@ -8902,6 +9008,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EncounterTemplateRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_work_encounters_get: {
+        parameters: {
+            query: {
+                through: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EncounterWorkItem"][];
                 };
             };
             /** @description Validation Error */
@@ -20634,6 +20771,148 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EncounterTemplateRead"];
+                };
+            };
+            /** @description bad request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description method not allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description payload too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description validation error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description bad gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description service unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description gateway timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    open_work_v1_staff_encounters_get: {
+        parameters: {
+            query: {
+                through: string;
+            };
+            header?: {
+                /** @description Send 1 on POST, PUT, PATCH and DELETE (including login/logout). Required by CSRF protection. */
+                "X-Vetapp-CSRF"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EncounterWorkItem"][];
                 };
             };
             /** @description bad request */

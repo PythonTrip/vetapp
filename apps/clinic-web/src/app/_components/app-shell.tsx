@@ -12,7 +12,7 @@ import {
   Moon,
   PawPrint,
   Settings,
-  Stethoscope,
+  CalendarCheck,
   Sun,
   Users,
 } from "lucide-react";
@@ -32,10 +32,10 @@ const NAV_ITEMS: {
   icon: React.ElementType;
 }[] = [
   {
-    id: "patients",
-    href: "/patients",
-    label: "Пациенты",
-    icon: Users,
+    id: "today",
+    href: "/",
+    label: "Сегодня",
+    icon: CalendarCheck,
   },
   {
     id: "messages",
@@ -50,10 +50,10 @@ const NAV_ITEMS: {
     icon: CalendarDays,
   },
   {
-    id: "encounter",
-    href: "/encounter",
-    label: "Приём",
-    icon: Stethoscope,
+    id: "patients",
+    href: "/patients",
+    label: "Пациенты",
+    icon: Users,
   },
   {
     id: "nutrition",

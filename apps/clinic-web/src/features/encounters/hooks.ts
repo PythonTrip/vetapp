@@ -28,6 +28,7 @@ export function useCreateEncounter(patientId: string) {
     mutationFn: (body: EncounterWrite) => encountersApi.create(patientId, body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["encounters", patientId] });
+      void queryClient.invalidateQueries({ queryKey: ["encounters", "work"] });
     },
   });
 }
@@ -39,6 +40,7 @@ export function useUpdateEncounter(patientId: string) {
       encountersApi.update(id, body),
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ["encounters", patientId] });
+      void queryClient.invalidateQueries({ queryKey: ["encounters", "work"] });
       void queryClient.invalidateQueries({ queryKey: ["encounter", saved.uuid] });
       void queryClient.invalidateQueries({ queryKey: ["appointments"] });
     },
@@ -51,6 +53,7 @@ export function useDeleteEncounter(patientId: string) {
     mutationFn: (id: string) => encountersApi.delete(id),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["encounters", patientId] });
+      void queryClient.invalidateQueries({ queryKey: ["encounters", "work"] });
       void queryClient.invalidateQueries({ queryKey: ["attachments", patientId] });
     },
   });

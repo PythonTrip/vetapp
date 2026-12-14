@@ -5,7 +5,7 @@ import { PatientsWorkspace as PatientWorkspace } from "@/features/patients/compo
 import type { RenderPatientTab } from "@/features/patients/components/patient-detail";
 import { RegistrationQueue } from "@/features/owner-cabinet/components/registration-queue";
 import { VisitRequestQueue } from "@/features/owner-cabinet/components/visit-request-queue";
-import { EncounterPanel } from "@/features/encounters/components/encounter-panel";
+import { EncounterPanel, ClinicalOverview } from "@/features/encounters/components/encounter-panel";
 import { DermatologyGallery } from "./dermatology-gallery";
 import { PatientNutrition } from "@/features/nutrition/components/patient-nutrition";
 
@@ -16,6 +16,7 @@ export function PatientsWorkspace({ initialAttachmentId, ...props }: {
 }) {
   const renderTab = useCallback<RenderPatientTab>((tab, patient) => {
     switch (tab) {
+      case "card": return <ClinicalOverview patient={patient} />;
       case "encounters": return <EncounterPanel patient={patient} />;
       case "gallery": return <DermatologyGallery
         patientId={patient.uuid}

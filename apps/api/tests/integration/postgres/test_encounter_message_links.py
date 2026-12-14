@@ -130,3 +130,77 @@ def test_links_replace_only_associations_and_survive_contact_relink(api_app, sta
         assert complaint["chief_complaint"] == "Уточнённая жалоба"
         assert body(staff.get(f"/encounters/{complaint['uuid']}/message-links"), 200) == []
         assert persisted_pairs() == {(another, UUID(second["uuid"]))}
+
+
+def test_booking_keeps_request_messages_and_encounter_context(api_app, staff_client):
+    with staff_client(api_app, "editor@example.test") as staff:
+        owner = body(staff.post("/clients", json={"name": "Анна"}), 201)["uuid"]
+        patient, other = [
+            body(staff.post("/patients", json={"client_uuid": owner, "name": name, "species": "dog"}), 201)["uuid"]
+            for name in ("Рекс", "Бим")
+        ]
+        clinic = UUID(CLINIC_ID)
+        contact, conversation = uuid4(), uuid4()
+        ids = [str(uuid4()) for _ in range(3)]
+        with get_session_factory().begin() as db:
+            db.add(ClinicContact(uuid=contact, clinic_id=clinic, client_uuid=UUID(owner),
+                telegram_user_id=203, telegram_chat_id=203, local_name="Анна"))
+            db.flush()
+            db.add(ClinicConversation(uuid=conversation, clinic_id=clinic, contact_uuid=contact,
+                request_started_at=utc_now()))
+            db.flush()
+            for mid, tag in zip(ids, [patient, None, other], strict=True):
+                db.add(ConversationMessage(uuid=UUID(mid), clinic_id=clinic, conversation_uuid=conversation,
+                    direction="inbound", channel="telegram", body="Жалоба", occurred_at=utc_now(),
+                    patient_uuid=UUID(tag) if tag else None))
+        data = {"patient_uuid": patient, "source_message_ids": ids[:2],
+                "notes": "Повторный осмотр", "starts_at": utc_now().isoformat()}
+        assert staff.post("/appointments", json={**data, "source_message_ids": ids}).status_code == 422
+        booking = body(staff.post("/appointments", json=data), 201)
+        assert staff.post("/appointments", json=data).status_code == 409
+        path = "/appointments/" + booking["uuid"]
+        saved = body(staff.get(path), 200)
+        assert saved["source_contact_uuid"] == str(contact) and saved["request_started_at"]
+        assert set(saved["source_message_ids"]) == set(ids[:2])
+        assert staff.patch(path, json={"patient_uuid": other}).status_code == 422
+        messages = body(staff.get(f"/contacts/{contact}/messages/page"), 200)["messages"]
+        assert {m["uuid"] for m in messages if m["appointment_uuid"] == booking["uuid"]} == set(ids[:2])
+        encounter = body(staff.post(f"/patients/{patient}/encounters", json={}), 201)["uuid"]
+        for _ in range(2):
+            body(staff.patch(path, json={"encounter_uuid": encounter}), 200)
+        linked = body(staff.get(f"/encounters/{encounter}/message-links"), 200)
+        assert {m["uuid"] for m in linked} == set(ids[:2])
+        assert staff.delete(path).status_code == 204
+        messages = body(staff.get(f"/contacts/{contact}/messages/page"), 200)["messages"]
+        assert all(not m["appointment_uuid"] for m in messages)
+
+
+def test_open_work_and_owner_recommendations(api_app, staff_client):
+    with staff_client(api_app, "editor@example.test") as staff:
+        owner = body(staff.post("/clients", json={"name": "Анна"}), 201)["uuid"]
+        patient = body(staff.post("/patients", json={
+            "client_uuid": owner, "name": "Бим", "species": "dog",
+        }), 201)["uuid"]
+        path = f"/patients/{patient}/encounters"
+        draft = body(staff.post(path, json={"chief_complaint": "Осмотр"}), 201)
+        completed = body(staff.post(path, json={
+            "status": "completed", "plan": "Внутренний план", "recommendations": "Вести дневник",
+            "follow_up_on": "2026-12-13", "follow_up_task": "Проверить дневник",
+        }), 201)
+
+        def work(day):
+            return {row["uuid"]: row for row in body(staff.get(f"/encounters?through={day}"), 200)}
+
+        assert set(work("2026-12-12")) == {draft["uuid"]}
+        due = work("2026-12-13")[completed["uuid"]]
+        assert due["patient_name"] == "Бим" and due["follow_up_task"] == "Проверить дневник"
+        assert "plan" not in due and completed["uuid"] in work("2026-12-14")
+        visit = "/encounters/" + completed["uuid"]
+        saved = body(staff.patch(visit, json={"follow_up_done": True}), 200)
+        assert saved["recommendations"] == "Вести дневник"
+        assert set(work("2026-12-14")) == {draft["uuid"]}
+        preview = body(staff.post(visit + "/visit-summary/preview", json={"sections": ["recommendations"]}), 201)
+        from vetdietderm_api.encounters.models import VisitSummaryArtifact
+        with get_session_factory()() as db:
+            artifact = db.get_one(VisitSummaryArtifact, UUID(preview["uuid"]))
+            assert artifact.sections == {"recommendations": "Вести дневник"}

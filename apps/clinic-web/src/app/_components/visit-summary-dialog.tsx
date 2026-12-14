@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 
 const sections: { id: VisitSummarySection; label: string }[] = [
   { id: "diagnoses", label: "Заключения" },
+  { id: "recommendations", label: "Рекомендации владельцу" },
   { id: "plan", label: "План лечения" },
   { id: "prescriptions", label: "Назначения" },
 ];
@@ -44,6 +45,7 @@ function VisitSummaryForm({ encounter, clientId }: { encounter: EncounterRecord;
   const galleryFiles = gallery.data?.filter((item) => item.encounter_uuid === encounter.uuid) ?? [];
   const hasContent = {
     diagnoses: encounter.diagnoses.some((item) => item.trim()),
+    recommendations: Boolean(encounter.recommendations?.trim()),
     plan: Boolean(encounter.plan?.trim()),
     prescriptions: encounter.prescriptions.length > 0,
   };

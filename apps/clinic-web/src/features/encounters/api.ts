@@ -25,6 +25,8 @@ export type AttachmentPatch = Schemas["AttachmentUpdate"];
 export type AttachmentsFromMessages = Schemas["AttachmentsFromMessages"];
 
 export const encountersApi = {
+  openWork: (through: string) =>
+    api.get<Schemas["EncounterWorkItem"][]>(`/encounters?through=${through}`, "Не удалось загрузить приёмы и контроль"),
   get: (id: string, fallbackMessage = "Не удалось загрузить приём") =>
     api.get<EncounterRecord>(`/encounters/${id}`, fallbackMessage),
   messageLinks: (id: string) =>

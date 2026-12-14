@@ -54,6 +54,7 @@ def format_amount_rub(value: object) -> str | None:
 class AppointmentWrite(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    source_message_ids: list[UUID] = Field(default_factory=list, max_length=100)
     patient_uuid: UUID
     encounter_uuid: UUID | None = None
     starts_at: datetime
@@ -113,6 +114,9 @@ class AppointmentRead(BaseModel):
     amount_rub: str | None = None
     paid: bool = False
     notes: str | None
+    source_contact_uuid: UUID | None = None
+    request_started_at: datetime | None = None
+    source_message_ids: list[UUID] = Field(default_factory=list)
     owner_problem: str | None
 
     @field_validator("amount_rub", mode="before")

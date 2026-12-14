@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import Boolean, Date, DateTime, false, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -30,6 +30,10 @@ class Encounter(TenantOwned, Base):
     anamnesis: Mapped[str | None] = mapped_column(Text, nullable=True)
     anamnesis_data: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     exam: Mapped[str | None] = mapped_column(Text, nullable=True)
+    recommendations: Mapped[str | None] = mapped_column(Text)
+    follow_up_on: Mapped[date | None] = mapped_column(Date, index=True)
+    follow_up_task: Mapped[str | None] = mapped_column(Text)
+    follow_up_done: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     plan: Mapped[str | None] = mapped_column(Text, nullable=True)
     diagnoses: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     prescriptions: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)

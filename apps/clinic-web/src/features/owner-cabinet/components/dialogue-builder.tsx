@@ -26,7 +26,8 @@ import {
 } from "./dialogue";
 
 const path = "/clinic-bot/builder";
-export function DialogueBuilder({ clinic, editable }: { clinic: string; editable: boolean }) {
+type BuilderProps = { clinic: string; editable: boolean; onExit?: () => void };
+export function DialogueBuilder({ clinic, editable, onExit }: BuilderProps) {
   const query = useQuery({
     queryKey: ["builder", clinic],
     queryFn: () => apiRequest<Snapshot>(path),
@@ -36,6 +37,7 @@ export function DialogueBuilder({ clinic, editable }: { clinic: string; editable
   if (!query.data)
     return (
       <div className="p-4">
+        {onExit && <Button variant="link" onClick={onExit}>← Telegram клиники</Button>}
         {query.isError ? (
           <Button onClick={() => query.refetch()}>Повторить загрузку</Button>
         ) : (
@@ -43,10 +45,10 @@ export function DialogueBuilder({ clinic, editable }: { clinic: string; editable
         )}
       </div>
     );
-  return <Workspace clinic={clinic} initial={query.data} editable={editable} />;
+  return <Workspace clinic={clinic} initial={query.data} editable={editable} onExit={onExit} />;
 }
 
-function Workspace({ clinic, initial, editable }: { clinic: string; initial: Snapshot; editable: boolean }) {
+function Workspace({ clinic, initial, editable, onExit }: BuilderProps & { initial: Snapshot }) {
   const client = useQueryClient();
   const [saved, setSaved] = useState(initial);
   const [d, setDraft] = useState(() => normalize(initial.draft));
@@ -336,6 +338,9 @@ function Workspace({ clinic, initial, editable }: { clinic: string; initial: Sna
   return (
     <>
       <header className="flex flex-wrap items-center gap-2 border-b bg-card px-3 py-2">
+        {onExit && <Button variant="link" disabled={busy} onClick={() => {
+          if (!dirty || window.confirm("Выйти без сохранения изменений?")) onExit();
+        }}>← Telegram клиники</Button>}
         <Button
           size="icon"
           variant="ghost"

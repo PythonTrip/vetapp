@@ -24,5 +24,5 @@ export function InboxPatientActions({ patient }: { patient: PatientRecord }) {
 }
 
 export function ClinicInbox() {
-  return <InboxWorkspace CreateClientForm={InboxCreateClientForm} PatientActions={InboxPatientActions} />;
+  return <InboxWorkspace CreateClientForm={InboxCreateClientForm} PatientActions={InboxPatientActions} BookingEditor={AppointmentEditor} />;
 }

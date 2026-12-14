@@ -156,8 +156,7 @@ it("disables a second press while conversations are loading and retries a failed
   await waitFor(() => expect(push).toHaveBeenCalledWith(`/messages?contact=${ANNA}`));
 });
 
-// The pending request currently survives unmount and still triggers navigation.
-it.fails("does not navigate to the inbox after leaving the patient card during loading", async () => {
+it("does not navigate to the inbox after leaving the patient card during loading", async () => {
   let release: (rows: PatientConversationLink[]) => void = () => undefined;
   vi.spyOn(patientsApi, "conversations").mockImplementation(
     () => new Promise((resolve) => { release = resolve; }),

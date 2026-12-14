@@ -4,10 +4,13 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from vetdietderm_api.appointments.models import Appointment, utc_now
 from vetdietderm_api.appointments.schemas import AppointmentUpdate, AppointmentWrite
+from vetdietderm_api.encounters.models import EncounterMessageLink
+from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
+from vetdietderm_api.messaging.repository import clinic_messages, require_contact_patient
 from vetdietderm_api.encounters.repository import get_encounter
 from vetdietderm_api.patients.models import Patient
 from vetdietderm_api.patients.repository import get_patient
@@ -24,7 +27,8 @@ def _bad_request(detail: str) -> HTTPException:
 
 
 def _appointment_stmt():
-    return select(Appointment).options(joinedload(Appointment.patient).joinedload(Patient.client), joinedload(Appointment.encounter), joinedload(Appointment.visit_request))
+    return select(Appointment).options(joinedload(Appointment.patient).joinedload(Patient.client), joinedload(Appointment.encounter), joinedload(Appointment.visit_request),
+        selectinload(Appointment.source_messages).load_only(ConversationMessage.uuid))
 
 
 def list_appointments(
@@ -111,12 +115,52 @@ def apply_charge(current: Appointment | None, payload: dict) -> None:
             payload["paid"] = False
 
 
+def _attach_sources(session: Session, appointment: Appointment, patient: Patient, ids: list[UUID]) -> None:
+    clinic = patient.tenant_id
+    if not clinic or len(set(ids)) != len(ids):
+        raise HTTPException(422, "Проверьте выбранные сообщения")
+    contact = session.scalar(clinic_messages(clinic).with_only_columns(ClinicContact)
+        .where(ConversationMessage.uuid == ids[0]).with_for_update(of=ClinicContact))
+    if not contact:
+        raise _not_found("Обращение не найдено")
+    require_contact_patient(session, clinic, contact.client_uuid, patient.uuid)
+    rows = session.execute(clinic_messages(clinic).add_columns(ClinicConversation.request_started_at)
+        .where(ClinicContact.uuid == contact.uuid, ConversationMessage.uuid.in_(ids))
+        .order_by(ConversationMessage.uuid).with_for_update(of=ConversationMessage)).all()
+    if len(rows) != len(ids):
+        raise HTTPException(422, "Выберите сообщения одного диалога")
+    for message, _ in rows:
+        if message.appointment_uuid:
+            raise HTTPException(409, "Сообщение уже связано с записью")
+        if message.deleted_at or message.patient_uuid not in (None, patient.uuid):
+            raise HTTPException(422, "Сообщение удалено или относится к другому пациенту")
+    appointment.source_contact_uuid = contact.uuid
+    appointment.request_started_at = rows[0][1]
+    appointment.source_messages = [message for message, _ in rows]
+    for message in appointment.source_messages:
+        message.patient_uuid = patient.uuid
+
+
+def _link_sources(session: Session, appointment: Appointment) -> None:
+    if not appointment.encounter_uuid or not appointment.source_messages:
+        return
+    existing = set(session.scalars(select(EncounterMessageLink.message_uuid).where(
+        EncounterMessageLink.encounter_uuid == appointment.encounter_uuid,
+    )))
+    session.add_all(EncounterMessageLink(
+        clinic_id=message.clinic_id, encounter_uuid=appointment.encounter_uuid, message_uuid=message.uuid,
+    ) for message in appointment.source_messages if message.uuid not in existing)
+
+
 def create_appointment(session: Session, data: AppointmentWrite) -> Appointment:
     patient = get_patient(session, data.patient_uuid)
     _validate_encounter(session, patient.uuid, data.encounter_uuid)
-    payload = data.model_dump()
+    payload = data.model_dump(exclude={"source_message_ids"})
     apply_charge(None, payload)
     appointment = Appointment(**payload)
+    if data.source_message_ids:
+        _attach_sources(session, appointment, patient, data.source_message_ids)
+        _link_sources(session, appointment)
     session.add(appointment)
     session.commit()
     return get_appointment(session, appointment.uuid)
@@ -133,6 +177,8 @@ def update_appointment(session: Session, appointment_uuid: UUID, data: Appointme
     for field in ("patient_uuid", "starts_at", "duration_min", "visit_type", "status"):
         if field in payload and payload[field] is None:
             raise HTTPException(422, "Обязательное поле не может быть пустым")
+    if appointment.source_contact_uuid and payload.get("patient_uuid", appointment.patient_uuid) != appointment.patient_uuid:
+        raise HTTPException(422, "Нельзя сменить пациента в записи из переписки")
     if linked and payload.get("patient_uuid", appointment.patient_uuid) != appointment.patient_uuid:
         raise HTTPException(422, "Нельзя сменить пациента в записи владельца")
     if "visit_type" in payload and payload["visit_type"] not in set(BookableVisitType) and payload["visit_type"] != appointment.visit_type:
@@ -154,6 +200,8 @@ def update_appointment(session: Session, appointment_uuid: UUID, data: Appointme
             encounter.updated_at = utc_now()
     for key, value in payload.items():
         setattr(appointment, key, value)
+    if appointment.source_contact_uuid and payload.get("encounter_uuid"):
+        _link_sources(session, appointment)
     appointment.updated_at = utc_now()
     if linked:
         linked.confirmed_starts_at = appointment.starts_at

@@ -226,10 +226,11 @@ export function useInboxStaff(enabled: boolean) {
   });
 }
 
-export function useInboxConversations() {
+export function useInboxConversations(refetchInterval?: number) {
   return useQuery({
     queryKey: inboxConversationsQueryKey,
     queryFn: () => inboxApi.listConversations(),
+    refetchInterval,
     retry: retryUnlessClientError,
   });
 }

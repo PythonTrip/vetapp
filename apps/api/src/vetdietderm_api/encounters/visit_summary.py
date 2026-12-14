@@ -74,6 +74,8 @@ def _selected_sections(encounter: Encounter, payload: VisitSummaryPreviewWrite) 
             sections["diagnoses"] = diagnoses
     if "plan" in payload.sections and (plan := (encounter.plan or "").strip()):
         sections["plan"] = plan
+    if "recommendations" in payload.sections and (text := (encounter.recommendations or "").strip()):
+        sections["recommendations"] = text
     if "prescriptions" in payload.sections:
         prescriptions = [
             {key: item[key].strip() for key in PRESCRIPTION_LABELS if (item.get(key) or "").strip()}
@@ -103,6 +105,8 @@ def _render_pdf(sections: dict, files: list[VisitSummaryFile]) -> bytes:
         write_section("Заключения", sections["diagnoses"])
     if "plan" in sections:
         write_section("План лечения", [sections["plan"]])
+    if "recommendations" in sections:
+        write_section("Рекомендации владельцу", [sections["recommendations"]])
     if "prescriptions" in sections:
         write_section("Назначения", [
             "\n".join(f"{label}: {item[key]}" for key, label in PRESCRIPTION_LABELS.items() if key in item)

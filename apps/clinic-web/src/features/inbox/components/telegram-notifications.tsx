@@ -9,20 +9,20 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/shared/
 
 const labels = { new: "Новые обращения", assigned: "Назначения мне", reply: "Сообщения, требующие ответа" };
 
-export function TelegramNotifications() {
+export function TelegramNotifications({ labeled = false }: { labeled?: boolean }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   if (!user?.organization || user.organization.org_role === "viewer") return null;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <Button
-        size="icon"
-        variant="ghost"
+        size={labeled ? "default" : "icon"}
+        variant={labeled ? "outline" : "ghost"}
         title="Уведомления Telegram"
         aria-label="Уведомления Telegram"
         onClick={() => setOpen(true)}
       >
-        <Bell />
+        <Bell />{labeled && "Личные уведомления"}
       </Button>
       {open && (
         <Settings

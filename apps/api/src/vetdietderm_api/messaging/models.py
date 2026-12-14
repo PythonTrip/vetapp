@@ -151,6 +151,9 @@ class ConversationMessage(Base):
     patient_uuid: Mapped[UUID | None] = mapped_column(
         ForeignKey("patients.uuid", name="fk_conversation_messages_patient", ondelete="RESTRICT"),
     )
+    appointment_uuid: Mapped[UUID | None] = mapped_column(
+        ForeignKey("appointments.uuid", ondelete="SET NULL"), index=True,
+    )
     patient_current: Mapped[bool] = query_expression()
     linked_encounter_count: Mapped[int] = column_property(
         select(func.count())

@@ -11,7 +11,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
 vi.mock("@/features/authentication/auth-provider", () => ({ useAuth: () => ({ user: null }) }));
 vi.mock("@/features/owner-cabinet/components/registration-queue", () => ({ RegistrationQueue: () => <div>Очередь регистраций</div> }));
 vi.mock("@/features/owner-cabinet/components/visit-request-queue", () => ({ VisitRequestQueue: () => <div>Очередь визитов</div> }));
-vi.mock("@/features/encounters/components/encounter-panel", () => ({ EncounterPanel: ({ patient }: { patient: PatientRecord }) => <div>Приёмы: {patient.uuid}</div> }));
+vi.mock("@/features/encounters/components/encounter-panel", () => ({ ClinicalOverview: ({ patient }: { patient: PatientRecord }) => <div>Обзор: {patient.uuid}</div>, EncounterPanel: ({ patient }: { patient: PatientRecord }) => <div>Приёмы: {patient.uuid}</div> }));
 vi.mock("@/features/nutrition/components/patient-nutrition", () => ({ PatientNutrition: ({ patient }: { patient: PatientRecord }) => <div>Питание: {patient.uuid}</div> }));
 
 const patient = {
@@ -77,6 +77,7 @@ describe("patient screen composition", () => {
   it("keeps the patient card and both owner queues in the default view", async () => {
     mount();
     expect(await screen.findByText("Основные данные")).toBeInTheDocument();
+    expect(screen.getByText("Обзор: patient-1")).toBeInTheDocument();
     expect(screen.getByText("Очередь регистраций")).toBeInTheDocument();
     expect(screen.getByText("Очередь визитов")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Карточка" })).toHaveAttribute("aria-selected", "true");

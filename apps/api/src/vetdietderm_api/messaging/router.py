@@ -666,6 +666,8 @@ def update_message_patient(
         raise HTTPException(404, "Запись не найдена")
     # Read the count after locking in case a concurrent transaction just linked the message.
     db.refresh(message, ["linked_encounter_count"])
+    if message.patient_uuid != body.patient_uuid and message.appointment_uuid:
+        raise HTTPException(422, "Сообщение связано с записью в расписании")
     if message.patient_uuid != body.patient_uuid and message.linked_encounter_count:
         raise HTTPException(422, "Сначала удалите связи сообщения с приёмами")
     message.patient_uuid = body.patient_uuid

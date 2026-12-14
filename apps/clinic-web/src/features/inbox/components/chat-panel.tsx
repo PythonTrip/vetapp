@@ -7,6 +7,7 @@ import { useAuth } from "@/features/authentication/auth-provider";
 import type { AttachmentRecord } from "@/features/encounters/api";
 import { inboxApi, type ConversationMessage, type InboxConversation } from "@/features/inbox/api";
 import { Composer } from "@/features/inbox/components/composer";
+import type { ClientContextSlots } from "./client-context";
 import { useInboxBot } from "@/features/inbox/components/bot-status";
 import { ComplaintDraftDialog } from "@/features/inbox/components/complaint-draft-dialog";
 import { ConversationAssignee } from "@/features/inbox/components/conversation-assignee";
@@ -88,7 +89,7 @@ function messageAtTop(scroller: HTMLElement): { id: string; offset: number } | n
   return { id: first.dataset.messageId, offset: box.top - scrollerTop };
 }
 
-export function ChatPanel({ conversation, renderHeader }: {
+export function ChatPanel({ conversation, renderHeader, BookingEditor }: Pick<ClientContextSlots, "BookingEditor"> & {
   conversation?: InboxConversation;
   renderHeader?: (selection: React.ReactNode) => React.ReactNode;
 }) {
@@ -109,6 +110,7 @@ export function ChatPanel({ conversation, renderHeader }: {
   const [galleryMessageIds, setGalleryMessageIds] = React.useState<string[] | null>(null);
   const [encounterLink, setEncounterLink] = React.useState<{ messageIds: string[]; patientId: string } | null>(null);
   const [complaint, setComplaint] = React.useState<{ draft: string; taggedPatient?: string } | null>(null);
+  const [booking, setBooking] = React.useState<{ ids: string[]; notes: string; patient?: string; client: string } | null>(null);
   const [quotedMessageId, setQuotedMessageId] = React.useState<string | null>(null);
   const [messageChange, setMessageChange] = React.useState<{ mode: "edit" | "delete"; message: ConversationMessage } | null>(null);
   const targetMessageId = quotedMessageId ?? linkedMessageId;
@@ -155,9 +157,16 @@ export function ChatPanel({ conversation, renderHeader }: {
   const linkBlock = selectedMessages.some((message) => !message.patient_uuid)
     ? "У каждого сообщения должна быть метка пациента"
     : selectedMessages.some((message) => message.patient_uuid !== selectedPatient) ? SAME_PATIENT : undefined;
-  const complaintMessages = selectedMessages.filter((message) => message.body?.trim());
+  const complaintMessages = selectedMessages.filter((message) => message.body?.trim() && !message.deleted_at && !message.is_internal_note);
   const complaintPatients = new Set(complaintMessages.flatMap((message) => message.patient_uuid ?? []));
   const complaintPatient = complaintPatients.values().next().value;
+  const bookingTags = new Set(selectedMessages.flatMap(m => m.patient_uuid ?? []));
+  const bookingPatient = bookingTags.values().next().value;
+  const bookingPatients = patients.filter(patient => !booking?.patient || patient.uuid === booking.patient);
+  function canBook(patientId?: string | null) {
+    return canWrite && BookingEditor && clientUuid && patients.some(p => !patientId || patientId === p.uuid);
+  }
+  const selectedText = complaintMessages.map(message => message.body?.trim()).join("\n\n");
   const complaintBlock = !complaintMessages.length ? "В выбранных сообщениях нет текста"
     : complaintPatients.size > 1 ? SAME_PATIENT
     : !complaintPatient && !patients.length ? clientBlock || "Выберите пациента, добавленного к клиенту"
@@ -326,10 +335,10 @@ export function ChatPanel({ conversation, renderHeader }: {
     setEncounterLink({ messageIds: [messageId], patientId });
   }, []);
 
-  async function encounterLinksSaved(messageIds: string[], count: number) {
+  async function updateMessages(messageIds: string[], patch: Partial<ConversationMessage>) {
     const ids = new Set(messageIds);
     const update = (message: ConversationMessage) =>
-      ids.has(message.uuid) ? { ...message, linked_encounter_count: count } : message;
+      ids.has(message.uuid) ? { ...message, ...patch } : message;
     const key = inboxMessagesQueryKey(contactId);
     await queryClient.cancelQueries({ queryKey: key });
     queryClient.setQueryData<Awaited<ReturnType<typeof inboxApi.messagePage>>>(key, (current) =>
@@ -337,8 +346,12 @@ export function ChatPanel({ conversation, renderHeader }: {
     queryClient.setQueriesData<ConversationMessage[]>({ queryKey: ["inbox", "source-history", contactId] }, (current) =>
       current?.map(update));
     setEarlierMessages((current) => current.map(update));
-    setEncounterLink(null);
     void queryClient.invalidateQueries({ queryKey: key });
+  }
+
+  async function encounterLinksSaved(messageIds: string[], count: number) {
+    await updateMessages(messageIds, { linked_encounter_count: count });
+    setEncounterLink(null);
   }
 
   async function gallerySaved(rows: AttachmentRecord[]) {
@@ -397,6 +410,12 @@ export function ChatPanel({ conversation, renderHeader }: {
       {canWrite && selectedMessages.length ? (
         <div role="group" aria-label="Выбранные сообщения" className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
           <span>Выбрано {selectedMessages.length}</span>
+          {canBook(bookingPatient) && bookingTags.size <= 1 && selectedMessages.length <= 100 &&
+            !selectedMessages.some(m => m.appointment_uuid || m.deleted_at || m.is_internal_note) && (
+              <Button size="sm" onClick={() => setBooking({ ids: selectedMessages.map(m => m.uuid), notes: selectedText, patient: bookingPatient, client: clientUuid! })}>
+                Записать на приём
+              </Button>
+            )}
           <Button type="button" variant="outline" size="sm" disabled={Boolean(selectionBlock)} onClick={() => setGalleryMessageIds(selectedMessageIds)}>
             Добавить в галерею
           </Button>
@@ -407,7 +426,7 @@ export function ChatPanel({ conversation, renderHeader }: {
           </Button>
           <Button type="button" variant="outline" size="sm" disabled={Boolean(complaintBlock)} onClick={() => {
             setComplaint({
-              draft: complaintMessages.map((message) => message.body?.trim()).join("\n\n"),
+              draft: selectedText,
               taggedPatient: complaintPatient,
             });
           }}>
@@ -477,6 +496,9 @@ export function ChatPanel({ conversation, renderHeader }: {
                       onToggleSelection={selecting ? toggleSelection : undefined}
                       onSaveToGallery={openSingleSave}
                       onLinkEncounter={openSingleLink}
+                      onBook={!selecting && !message.deleted_at && !message.is_internal_note && !message.appointment_uuid && (message.body?.trim() || message.has_attachment) && canBook(message.patient_uuid)
+                        ? () => setBooking({ ids: [message.uuid], notes: message.body?.trim() ?? "", patient: message.patient_uuid ?? undefined, client: clientUuid! })
+                        : undefined}
                       gallerySaveBlock={clientBlock}
                       onReply={reachable && !pendingReplies ? () => startReply(message) : undefined}
                       onChangeMessage={reachable && own ? (mode) => setMessageChange({ mode, message }) : undefined}
@@ -538,6 +560,14 @@ export function ChatPanel({ conversation, renderHeader }: {
           onSaved={encounterLinksSaved}
         />
       ) : null}
+      {BookingEditor && canWrite && booking && booking.client === clientUuid && bookingPatients.length > 0 && (
+        <BookingEditor inboxPatients={bookingPatients} initialNotes={booking.notes} sourceMessageIds={booking.ids}
+          initialPatient={bookingPatients.length === 1 ? bookingPatients[0].uuid : ""}
+          onBooked={(created) => {
+            void updateMessages(booking.ids, { appointment_uuid: created.uuid, patient_uuid: created.patient_uuid, patient_current: true });
+            if (selecting) toggleMode();
+          }} onClose={() => setBooking(null)} />
+      )}
       {canWrite && complaint ? (
         <ComplaintDraftDialog {...complaint} patients={patients} onClose={() => setComplaint(null)} />
       ) : null}

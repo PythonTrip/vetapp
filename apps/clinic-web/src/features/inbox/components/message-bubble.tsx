@@ -158,6 +158,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   onToggleSelection,
   onSaveToGallery,
   onLinkEncounter,
+  onBook,
   gallerySaveBlock,
   onReply,
   onChangeMessage,
@@ -174,6 +175,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   onToggleSelection?: (messageId: string) => void;
   onSaveToGallery?: (messageId: string) => void;
   onLinkEncounter?: (messageId: string, patientId: string) => void;
+  onBook?: () => void;
   gallerySaveBlock?: string;
   onReply?: () => void;
   onChangeMessage?: (mode: "edit" | "delete") => void;
@@ -186,7 +188,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   const attachment = useAttachment(message);
   const outbound = message.direction === "outbound";
   const label = tagLabel(message, patients);
-  const choices = patients.filter((patient) => message.patient_current || patient.uuid !== message.patient_uuid);
+  const choices = message.appointment_uuid ? [] : patients.filter((patient) => message.patient_current || patient.uuid !== message.patient_uuid);
   const lines = deliveryLines(message);
   const DeliveryIcon = message.delivery_status === "queued" ? Clock3 : Check;
   const deliveryIssue = lines.length > 1;
@@ -204,7 +206,7 @@ export const MessageBubble = React.memo(function MessageBubble({
 
   const canSave = canWrite && message.gallery_eligible && onSaveToGallery && !source;
   const hasActions = !message.deleted_at && !message.is_internal_note && Boolean(
-    onReply || onChangeMessage || attachment.url || (canWrite && (choices.length || message.patient_uuid || canSave)),
+    onBook || onReply || onChangeMessage || attachment.url || (canWrite && (choices.length || message.patient_uuid || canSave)),
   );
   const reply = message.reply_source;
 
@@ -297,6 +299,8 @@ export const MessageBubble = React.memo(function MessageBubble({
             <PopoverContent aria-label="Действия с сообщением" align={outbound ? "end" : "start"} collisionPadding={8} className="max-h-(--radix-popover-content-available-height) w-56 overflow-y-auto p-1.5 shadow-sm">
               {onReply && <Button type="button" variant="ghost" size="sm" className="w-full justify-start"
                 onClick={() => { setActionsOpen(false); onReply(); }}>Ответить</Button>}
+              {onBook && <Button type="button" variant="ghost" size="sm" className="w-full justify-start"
+                onClick={() => { setActionsOpen(false); onBook(); }}>Записать на приём</Button>}
               {onChangeMessage && (
                 <>
                   <Button type="button" variant="ghost" size="sm" className="w-full justify-start"
@@ -328,7 +332,7 @@ export const MessageBubble = React.memo(function MessageBubble({
                   {patient.name}
                 </Button>
               ))}
-              {canWrite && message.patient_uuid ? (
+              {canWrite && !message.appointment_uuid && message.patient_uuid ? (
                 <Button type="button" variant="ghost" size="sm" className="min-h-9 w-full justify-start any-pointer-coarse:min-h-11" disabled={busy} onClick={() => void tag(null)}>
                   Снять метку
                 </Button>
@@ -337,9 +341,10 @@ export const MessageBubble = React.memo(function MessageBubble({
           </Popover>
         ) : null}
       </div>
-      {(label || source || linkedCount > 0) && (
+      {(label || source || message.appointment_uuid || linkedCount > 0) && (
         <div aria-label="Привязки сообщения" className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground [&_svg]:size-3.5">
           {label && <span className="inline-flex min-w-0 items-center gap-1"><PawPrint /><span className="truncate" title={label}>{label}</span></span>}
+          {message.appointment_uuid && <Link className="font-medium text-primary hover:underline" href={`/schedule?appointmentId=${message.appointment_uuid}`}>Открыть запись</Link>}
           {source && <Link className="inline-flex items-center gap-1 text-primary hover:underline" href={`/patients/${source.patient_uuid}?tab=gallery&attachment=${source.attachment_uuid}`}><Images />В галерее</Link>}
           {linkedCount > 0 && <span className="inline-flex items-center gap-1"><Stethoscope />{encounterLabel}</span>}
         </div>

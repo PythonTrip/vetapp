@@ -15,7 +15,7 @@ import { AppointmentEditor } from "./appointment-editor";
 import type { AppointmentRecord } from "@/features/appointments/api";
 import { VISIT_TYPE_LABELS } from "@/features/appointments/labels";
 import { formatDateTime } from "@/shared/lib/date-time";
-import { useAppointmentsQuery, useDeleteAppointment } from "@/features/appointments/hooks";
+import { useAppointmentQuery, useAppointmentsQuery, useDeleteAppointment } from "@/features/appointments/hooks";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { speciesLabel } from "@/features/patients/form";
 import { consultationState, VISIT_STATUS_STYLES } from "@/shared/domain/visits";
@@ -60,6 +60,15 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
   }, [refresh]);
   const deleteItem = useDeleteAppointment();
   const [editor, setEditor] = React.useState<{ editing?: AppointmentRecord; initialPatient?: string; initialStart?: string } | null>(null);
+  const appointmentId = useSearchParams().get("appointmentId") ?? "";
+  const requested = useAppointmentQuery(appointmentId);
+  const consumedId = React.useRef("");
+  React.useEffect(() => {
+    if (!requested.data || consumedId.current === appointmentId) return;
+    consumedId.current = appointmentId;
+    setDay(toDateInput(new Date(requested.data.starts_at)));
+    setEditor({ editing: requested.data });
+  }, [appointmentId, requested.data]);
   const requestedPatient = useSearchParams().get("patient");
   const consumedPatient = React.useRef(false);
   React.useEffect(() => {
@@ -101,6 +110,7 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
       )}
       {queue && <div hidden={view !== "requests"}>{queue}</div>}
 
+      {requested.isError && <p role="alert">{apiErrorMessage(requested.error)}</p>}
       <div hidden={view !== "appointments"} className="space-y-6">
 
       <div className="flex flex-wrap items-end gap-3">

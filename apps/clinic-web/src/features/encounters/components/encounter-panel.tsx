@@ -14,6 +14,36 @@ import { formatDateTime } from "@/shared/lib/date-time";
 import { useDeleteEncounter, useEncountersQuery } from "@/features/encounters/hooks";
 import { apiErrorMessage } from "@/shared/api/error-message";
 
+export function ClinicalOverview({ patient }: { patient: PatientRecord }) {
+  const query = useEncountersQuery(patient.uuid);
+  if (query.isPending) return <Skeleton className="h-20" />;
+  if (query.isError) return <p role="alert">{apiErrorMessage(query.error)}</p>;
+  const last = query.data.find(item => item.type === "appointment" && item.status === "completed");
+  const open = query.data.find(item => item.status !== "completed");
+  const tasks = query.data.filter(item => item.follow_up_on && !item.follow_up_done)
+    .sort((a, b) => a.follow_up_on!.localeCompare(b.follow_up_on!));
+  const href = (item: EncounterRecord) => `/encounter?patientId=${patient.uuid}&encounterId=${item.uuid}`;
+  return (
+    <section className="space-y-3 border-b pb-5 text-sm wrap-anywhere">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">Клинический обзор</h3>
+        <Button asChild variant="outline" size="sm">
+          <Link href={open ? href(open) : `/encounter?patientId=${patient.uuid}`}>{open ? "Продолжить приём" : "Начать приём"}</Link>
+        </Button>
+      </div>
+      {last && <>
+        <Link className="text-primary hover:underline" href={href(last)}>Последний приём · {formatDateTime(last.occurred_at)}</Link>
+        <p>{last.diagnoses.join(", ") || last.chief_complaint}</p>
+        {last.prescriptions.length > 0 && <p>Назначения · {last.prescriptions.map(p => String(p.name)).join(", ")}</p>}
+        {last.recommendations && <p className="whitespace-pre-wrap"><strong>Рекомендации владельцу</strong>{"\n"}{last.recommendations}</p>}
+      </>}
+      {tasks.map(item => <Link key={item.uuid} className="block text-primary hover:underline" href={href(item)}>
+        Контроль {item.follow_up_on!.split("-").reverse().join(".")} · {item.follow_up_task || item.chief_complaint || "Открыть приём"}
+      </Link>)}
+    </section>
+  );
+}
+
 export function EncounterPanel({ patient }: { patient: PatientRecord }) {
   const query = useEncountersQuery(patient.uuid);
   const deleteEncounter = useDeleteEncounter(patient.uuid);
