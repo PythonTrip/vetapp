@@ -5,7 +5,10 @@ from sqlalchemy import select
 from tests.postgres_auth_stub import CLINIC_ID
 from tests.integration.postgres.test_intake_legacy_switch import receive_text
 from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.messaging.intake import _consume_update
 from vetdietderm_api.messaging.models import ConversationMessage
+from vetdietderm_api.owners import telegram
+from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_bot_builder.models import IntakeRun
 
@@ -109,3 +112,72 @@ def test_message_attachments_survive_draft_sweep_and_old_revision(api_app, staff
         assert text.body == "<b>Result</b>" and text.body_parse_mode == "HTML"
         assert text.reply_markup["inline_keyboard"][0][0]["url"] == "https://example.org"
         assert simple.body
+
+
+def test_published_visit_plugin_hands_one_request_to_inbox(api_app, staff_client, monkeypatch):
+    factory = get_session_factory()
+    clinic = UUID(CLINIC_ID)
+    integration = uuid4()
+    with factory.begin() as db:
+        db.add(ClinicBot(clinic_id=clinic, bot_id=86, integration_id=integration, status="connected"))
+    monkeypatch.setattr(telegram, "set_my_commands", lambda *_: True)
+
+    def press(number, label):
+        with factory.begin() as db:
+            prompt = db.scalars(select(ConversationMessage)
+                .where(ConversationMessage.reply_markup.is_not(None))
+                .order_by(ConversationMessage.occurred_at.desc())).first()
+            callback = next(b["callback_data"] for row in prompt.reply_markup["inline_keyboard"]
+                            for b in row if b["text"] == label)
+            sender = {"id": 71}
+            event = TelegramUpdate(
+                clinic_id=clinic, bot_id=86, integration_id=integration, update_id=number,
+                update_kind="callback_query", payload={"callback_query": {
+                    "from": sender, "message": {"message_id": number, "chat": {"id": 71, "type": "private"}},
+                    "data": callback,
+                }},
+            )
+            db.add(event)
+            _consume_update(db, event)
+            db.flush()
+            _consume_update(db, event)
+
+    with staff_client(api_app) as staff:
+        initial = staff.get(PATH).json()
+        initial["draft"]["commands"].append({
+            "name": "visit", "menu_label": "Запись в клинику", "enabled": True, "show_in_menu": True,
+            "reply_document": {"version": 1, "blocks": [{"text": "Запросить запись", "quote": False, "marks": []}]},
+        })
+        flow = {
+            "entry": "visit", "first": "visit_reason", "routes": {"visit": "visit_reason"}, "steps": {
+                "visit_reason": {"action": "choice", "text": "Тип визита?", "label": "Причина",
+                                 "options": [{"text": "Первичный приём", "target": "visit_pet"},
+                                             {"text": "Повторный приём", "target": "visit_pet"}]},
+                "visit_pet": {"action": "question", "text": "Кличка и возраст?", "label": "Питомец",
+                              "target": "visit_details"},
+                "visit_details": {"action": "question", "text": "Жалобы и удобный день?",
+                                  "label": "Жалобы и удобное время", "target": "visit_review"},
+                "visit_review": {"action": "handoff", "text": "Проверьте анкету."},
+            },
+        }
+        for key, step in flow["steps"].items():
+            step.update(name=key, owner="visit")
+        initial["draft"]["flow"] = flow
+        preview = staff.post("/clinic-bot/intake/preview", json={"draft": flow, "events": []})
+        assert preview.status_code == 200 and preview.json()["prompt"]["text"] == "Тип визита?"
+        assert staff.get("/inbox/conversations").json() == []
+        publication = staff.put(PATH, json={**initial, "publish": True})
+        assert publication.status_code == 200 and publication.json()["published"], publication.text
+
+        receive_text(factory, integration, 1, "/visit")
+        press(2, "Первичный приём")
+        receive_text(factory, integration, 3, "Бим, 4 года")
+        receive_text(factory, integration, 4, "Зуд, удобно во вторник")
+        press(5, "Отправить в клинику")
+
+        dialog, = staff.get("/inbox/conversations").json()
+        assert dialog["requires_reply"]
+        messages = staff.get(f"/contacts/{dialog['contact_uuid']}/messages").json()
+        handoff, = [m for m in messages if m["author_label"] == "Требует ответа"]
+        assert "Бим, 4 года" in handoff["body"] and "Зуд, удобно во вторник" in handoff["body"]
+        assert staff.get("/appointments").json() == []

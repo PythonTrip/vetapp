@@ -31,6 +31,8 @@ export const scenarios = [
   },
 ] as const;
 
+export const visitScenario = scenarios[0];
+
 export type Scenario = typeof scenarios[number];
 
 function questions(s: Scenario): Record<string, Step> {
@@ -61,15 +63,23 @@ export function scenarioState(snapshot: Snapshot, s: Scenario) {
   const steps = questions(s);
   if (snapshot.occupied.includes(s.name)) return "occupied";
   if (!command) return first || Object.keys(steps).some(id => flow.steps[id]) ? "occupied" : "available";
-  if (first !== s.name + "_reason" || command.menu_label !== s.title || !command.show_in_menu ||
+  if (first !== s.name + "_reason" || (s.name !== "visit" && command.menu_label !== s.title) || !command.show_in_menu ||
       command.buttons?.length || command.file_ids?.length || flow.introductions?.includes(s.name)) return "occupied";
   for (const [id, expected] of Object.entries(steps)) {
     const step = flow.steps[id];
-    if (!step || step.owner !== s.name || step.action !== expected.action || step.text !== expected.text ||
+    if (!step || step.owner !== s.name || step.action !== expected.action ||
+        (s.name !== "visit" && step.text !== expected.text) ||
+        step.file_ids?.length || step.document ||
         (step.label ?? "") !== (expected.label ?? "") || (step.target ?? "") !== (expected.target ?? "") ||
         (step.options?.length ?? 0) !== (expected.options?.length ?? 0) ||
         step.options?.some((o, i) => o.text !== expected.options?.[i].text || o.target !== expected.options?.[i].target)) return "occupied";
   }
+  // Updating a plugin must not change a different flow that enters one of its steps.
+  if (s.name === "visit" && (
+    Object.entries(flow.routes ?? {}).some(([route, id]) => route !== s.name && id in steps) ||
+    Object.entries(flow.steps).some(([id, step]) =>
+      !(id in steps) && ((step.target && step.target in steps) || step.options?.some(option => option.target && option.target in steps)))
+  )) return "occupied";
   return command.enabled ? "on" : "off";
 }
 
@@ -97,5 +107,40 @@ export function scenarioChange(snapshot: Snapshot, s: Scenario, enable: boolean)
       flow.first = flow.routes[s.name];
     }
   }
+  return draft;
+}
+
+
+export const visitFields = [
+  { step: "visit_reason", label: "Вопрос о типе визита" },
+  { step: "visit_pet", label: "Вопрос о питомце" },
+  { step: "visit_details", label: "Вопрос о жалобах и времени" },
+  { step: "visit_review", label: "Текст перед отправкой" },
+] as const;
+
+export type VisitSettings = { menu: string } & Record<typeof visitFields[number]["step"], string>;
+
+export function visitSettings(draft: Snapshot["draft"]): VisitSettings {
+  const defaults = questions(visitScenario);
+  const text = (id: typeof visitFields[number]["step"]) => draft.flow.steps[id]?.text ?? defaults[id].text;
+  return {
+    menu: draft.commands.find(command => command.name === visitScenario.name)?.menu_label ?? visitScenario.title,
+    visit_reason: text("visit_reason"),
+    visit_pet: text("visit_pet"),
+    visit_details: text("visit_details"),
+    visit_review: text("visit_review"),
+  };
+}
+
+export function applyVisitSettings(snapshot: Snapshot, settings: VisitSettings) {
+  const draft = scenarioChange(snapshot, visitScenario, true);
+  if (!draft) return null;
+  const menu = settings.menu.trim();
+  const clean = (text: string) => text.trim() && !text.includes("\0");
+  if (!clean(menu) || menu.length > 256 ||
+      visitFields.some(({ step }) => !clean(settings[step]) || settings[step].trim().length > 4096)) return null;
+  const command = draft.commands.find(command => command.name === "visit")!;
+  command.menu_label = menu;
+  for (const { step } of visitFields) draft.flow.steps[step].text = settings[step].trim();
   return draft;
 }

@@ -14,23 +14,23 @@ export default function BotBuilderPage() {
   const { user } = useAuth();
   const org = user?.organization;
   const [expanded, setExpanded] = useState(false);
-  const [legacyClinic, setLegacyClinic] = useState<string>();
+  const [builderClinic, setBuilderClinic] = useState<string>();
   if (!org) return null;
   const editable = org.org_role === "owner" || org.org_role === "admin";
-  if (legacyClinic !== org.org_id) {
+  if (builderClinic !== org.org_id) {
     return <ClinicalBot key={org.org_id} clinic={org.org_id} editable={editable}
-      notifications={<TelegramNotifications labeled />} legacy={() => setLegacyClinic(org.org_id)} />;
+      notifications={<TelegramNotifications labeled />} openBuilder={() => setBuilderClinic(org.org_id)} />;
   }
   return (
     <div data-bot-workspace data-expanded={expanded} className="@container flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex items-center gap-3 border-b bg-card px-3">
-        <span className="text-sm font-medium">Прежний редактор</span>
+        <span className="text-sm font-medium">Bot Builder</span>
         <Button variant="ghost" size="icon" className="ml-auto" onClick={() => setExpanded(!expanded)}
           aria-label={expanded ? "Вернуть навигацию" : "На весь экран"}>
           {expanded ? <Minimize2 /> : <Maximize2 />}
         </Button>
       </div>
-      <DialogueBuilder clinic={org.org_id} editable={editable} onExit={() => setLegacyClinic(undefined)} />
+      <DialogueBuilder clinic={org.org_id} editable={editable} onExit={() => setBuilderClinic(undefined)} />
     </div>
   );
 }
