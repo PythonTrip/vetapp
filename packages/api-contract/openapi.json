@@ -1913,6 +1913,16 @@
             "title": "Name",
             "type": "string"
           },
+          "plugin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotCommandPlugin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reply_document": {
             "$ref": "#/components/schemas/ReplyDocument"
           },
@@ -1933,6 +1943,43 @@
           "reply_text"
         ],
         "title": "BotCommand",
+        "type": "object"
+      },
+      "BotCommandPlugin": {
+        "additionalProperties": false,
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/BotCommandPluginSettings"
+          },
+          "type": {
+            "enum": [
+              "welcome",
+              "price",
+              "visit",
+              "message",
+              "contact"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type",
+          "version",
+          "settings"
+        ],
+        "title": "BotCommandPlugin",
+        "type": "object"
+      },
+      "BotCommandPluginSettings": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "BotCommandPluginSettings",
         "type": "object"
       },
       "BotCommandWrite": {
@@ -1982,6 +2029,16 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "plugin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotCommandPlugin"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reply_document": {
             "$ref": "#/components/schemas/ReplyDocument"

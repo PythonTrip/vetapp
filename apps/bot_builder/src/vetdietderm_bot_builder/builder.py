@@ -52,7 +52,9 @@ def live(db: DB, clinic: UUID) -> Workspace:
 
 
 def fingerprint(config: Workspace) -> str:
-    return sha256(config.model_dump_json().encode()).hexdigest()
+    # Preserve the fingerprint of configurations saved before plugin metadata existed.
+    excluded = {index: {"plugin"} for index, command in enumerate(config.commands) if command.plugin is None}
+    return sha256(config.model_dump_json(exclude={"commands": excluded}).encode()).hexdigest()
 
 
 def attachments(db: DB, clinic: UUID, config: Workspace, lock: bool = False, allow_missing: bool = False):
@@ -96,9 +98,14 @@ def load(request: Request, db: DB, published: bool = False) -> BuilderRead:
 
 def validate(config: Workspace, bot: ClinicBot | None):
     flow = config.flow
+    starts = set(flow.starts())
     if flow.routes and (flow.entry not in flow.routes or flow.routes[flow.entry] != flow.first):
         raise HTTPException(422, "Проверьте первый шаг диалога.")
-    commands = bot_commands.validated_commands(config.commands, dialogue_only=set(flow.starts()) - set(flow.introductions))
+    commands = bot_commands.validated_commands(config.commands, dialogue_only=starts - set(flow.introductions))
+    for command in commands:
+        if (command.enabled and command.plugin and command.plugin.type == "visit"
+                and command.name not in starts):
+            raise HTTPException(422, f"/{command.name} · Настройте первый шаг записи.")
     names = {c.name for c in commands}
     entries = set(names)
     for source in [*commands, config.fallback]:
@@ -141,8 +148,16 @@ def save(body: BuilderWrite, request: Request, db: DB) -> BuilderRead:
         db.execute(insert(IntakeDraft).values(clinic_id=clinic, revision=0, definition={})
                    .on_conflict_do_nothing(index_elements=["clinic_id"]))
         row = db.get_one(IntakeDraft, clinic, with_for_update=True)
-        if row.revision != body.revision or fingerprint(live(db, clinic)) != body.base:
+        published_config = live(db, clinic)
+        if row.revision != body.revision or fingerprint(published_config) != body.base:
             raise HTTPException(409, "Настройки изменились. Обновите страницу перед сохранением.")
+        previous_draft = row.definition.get("workspace")
+        previous_commands = published_config.commands
+        if previous_draft:
+            previous_commands = bot_commands.retain_omitted_plugins(
+                Workspace.model_validate(previous_draft).commands, previous_commands,
+            )
+        config.commands = bot_commands.retain_omitted_plugins(config.commands, previous_commands)
         files = attachments(db, clinic, config, lock=True)
         config.fallback.draft_id = None
         if body.publish:

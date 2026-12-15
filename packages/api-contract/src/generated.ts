@@ -3814,6 +3814,7 @@ export interface components {
             menu_label: string;
             /** Name */
             name: string;
+            plugin?: components["schemas"]["BotCommandPlugin"] | null;
             reply_document: components["schemas"]["ReplyDocument"];
             /** Reply Text */
             reply_text: string;
@@ -3823,6 +3824,22 @@ export interface components {
              */
             show_in_menu?: boolean;
         };
+        /** BotCommandPlugin */
+        BotCommandPlugin: {
+            settings: components["schemas"]["BotCommandPluginSettings"];
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "welcome" | "price" | "visit" | "message" | "contact";
+            /**
+             * Version
+             * @constant
+             */
+            version: 1;
+        };
+        /** BotCommandPluginSettings */
+        BotCommandPluginSettings: Record<string, never>;
         /** BotCommandsRead */
         BotCommandsRead: {
             /** Command Menu Error */
@@ -3864,6 +3881,7 @@ export interface components {
             menu_label: string;
             /** Name */
             name: string;
+            plugin?: components["schemas"]["BotCommandPlugin"] | null;
             reply_document: components["schemas"]["ReplyDocument"];
             /**
              * Show In Menu

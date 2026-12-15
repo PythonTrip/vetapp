@@ -1,5 +1,5 @@
 import { Bold, Italic, Link, List, ListOrdered, Quote, Underline } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { components } from "@vetdietderm/api-contract";
 import { apiRequest } from "@/shared/api/client";
 import { apiErrorMessage } from "@/shared/api/error-message";
@@ -15,7 +15,6 @@ type Range = Pick<Mark, "start" | "end">;
 type LinkDraft = Range & { href: string; block: Paragraph };
 
 const newParagraph = (): Paragraph => ({ text: "", quote: false, marks: [] });
-export const newReplyDocument = (): ReplyDocument => ({ version: 1, blocks: [newParagraph()] });
 
 const styles = [
   { type: "bold", label: "Жирный", Icon: Bold },
@@ -188,24 +187,6 @@ export function CommandReplyEditor({ document, editable, savedText, onChange }: 
   savedText: string;
   onChange: (value: ReplyDocument) => void;
 }) {
-  const [pending, setPending] = useState(false);
-  const [preview, setPreview] = useState<{ document: ReplyDocument; result: Preview }>();
-  const [error, setError] = useState<{ document: ReplyDocument; message: string }>();
-
-  async function showPreview() {
-    setPending(true);
-    setError(undefined);
-    setPreview(undefined);
-    try {
-      const result = await apiRequest<Preview>("/clinic-bot/commands/preview", { method: "POST", body: document });
-      setPreview({ document, result });
-    } catch (cause) {
-      setError({ document, message: apiErrorMessage(cause) });
-    } finally {
-      setPending(false);
-    }
-  }
-
   if (!editable) {
     return <div aria-label="Ответ бота" role="group">
       <ReplyPreview reply_text={savedText} parse_mode={null} />
@@ -225,14 +206,34 @@ export function CommandReplyEditor({ document, editable, savedText, onChange }: 
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm"
           onClick={() => onChange({ ...document, blocks: [...document.blocks, newParagraph()] })}>Добавить абзац</Button>
-        <Button type="button" variant="outline" size="sm" disabled={pending} onClick={() => void showPreview()}>
-          {pending ? "Загрузка предпросмотра…" : "Предпросмотр"}
-        </Button>
       </div>
-      {error?.document === document && <p role="alert">{error.message}</p>}
-      {preview?.document === document && <div role="status" className="rounded-md border bg-muted/40 p-3">
-        <ReplyPreview {...preview.result} />
-      </div>}
     </div>
   );
+}
+
+export function FormattedReply({ document }: { document: ReplyDocument }) {
+  const [preview, setPreview] = useState<{ key: string; result?: Preview; error?: string }>();
+  const key = JSON.stringify(document);
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await apiRequest<Preview>("/clinic-bot/commands/preview", {
+          method: "POST", body: JSON.parse(key),
+        });
+        if (active) setPreview({ key, result });
+      } catch (cause) {
+        if (active) setPreview({ key, error: apiErrorMessage(cause) });
+      }
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [key]);
+  if (preview?.key === key && preview.result) return <ReplyPreview {...preview.result} />;
+  return <>
+    <p className="whitespace-pre-wrap">{document.blocks.map(block => block.text).join("\n")}</p>
+    {preview?.key === key && preview.error && <p role="alert" className="text-destructive">{preview.error}</p>}
+  </>;
 }

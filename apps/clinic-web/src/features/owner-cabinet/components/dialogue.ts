@@ -3,18 +3,9 @@ import type { components } from "@vetdietderm/api-contract";
 type S = components["schemas"];
 export type Snapshot = S["BuilderRead"];
 export type Step = S["IntakeStep"];
-export type Action = Step["action"];
 export type Command = S["BotCommandWrite"];
 export type Key = NonNullable<Command["buttons"]>[number];
 export type Draft = Omit<S["Workspace"], "flow"> & { flow: Required<S["IntakeFlow"]> };
-export const kinds = {
-  message: "Сообщение",
-  choice: "Выбор",
-  question: "Вопрос",
-  transition: "Переход",
-  handoff: "Передача сотруднику",
-  end: "Завершение",
-};
 export const fallback = "?";
 export const callback = (b: Key, name: string) =>
   "cmd:" + (name === fallback ? "unknown:" : "") + b.id?.replaceAll("-", "");

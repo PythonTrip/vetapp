@@ -149,6 +149,7 @@ class ClinicBotCommand(Base):
     reply_text: Mapped[str] = mapped_column(Text)
     reply_document: Mapped[dict] = mapped_column(JSONB)
     buttons: Mapped[list[dict]] = mapped_column(JSONB, server_default="[]")
+    plugin: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     enabled: Mapped[bool] = mapped_column(server_default=true())
     show_in_menu: Mapped[bool] = mapped_column(server_default=true())
     sort_order: Mapped[int]

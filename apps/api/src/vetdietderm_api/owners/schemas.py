@@ -222,6 +222,25 @@ CommandButton = Annotated[
 ]
 
 
+class BotCommandPluginSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class BotCommandPlugin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["welcome", "price", "visit", "message", "contact"]
+    version: Literal[1]
+    settings: BotCommandPluginSettings
+
+    @field_validator("version", mode="before")
+    @classmethod
+    def validate_version_type(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("Укажите целочисленную версию типа команды")
+        return value
+
+
 class BotCommandWrite(BaseModel):
     name: str
     menu_label: str
@@ -230,6 +249,7 @@ class BotCommandWrite(BaseModel):
     show_in_menu: bool = True
     buttons: list[CommandButton] = Field(default_factory=list)
     file_ids: list[UUID] = Field(default_factory=list)
+    plugin: BotCommandPlugin | None = None
 
 
 class CommandReplyFile(BaseModel):

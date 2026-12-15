@@ -157,7 +157,7 @@ def validated_commands(
         by_name[name] = BotCommand(name=name, menu_label=command.menu_label,
                                    reply_document=command.reply_document, reply_text=reply_text,
                                    buttons=command.buttons, enabled=command.enabled, show_in_menu=command.show_in_menu,
-                                   file_ids=command.file_ids)
+                                   file_ids=command.file_ids, plugin=command.plugin)
     if not all(name in by_name for name in BUILTINS):
         raise HTTPException(422, BUILTIN_ERROR)
     command_names = set(by_name)
@@ -447,15 +447,24 @@ def _store_commands(
     return removed_keys
 
 
+def retain_omitted_plugins(drafts: list[BotCommandWrite], existing: list[BotCommandWrite]) -> list[BotCommandWrite]:
+    plugins = {command.name.lower(): command.plugin for command in existing}
+    return [
+        command if "plugin" in command.model_fields_set
+        else command.model_copy(update={"plugin": plugins.get(command.name.lower())})
+        for command in drafts
+    ]
+
+
 def replace_commands(
     db: Session, clinic: UUID, drafts: list[BotCommandWrite], *, duplicate_command: str | None = None,
     draft_id: UUID | None = None, unknown: UnknownCommandReplyWrite | None = None,
     dialogue_only: set[str] | None = None,
 ) -> BotCommandsRead:
     bot = db.get(ClinicBot, clinic, with_for_update=True)
-    stored_names = list(db.scalars(select(ClinicBotCommand.name).where(
-        ClinicBotCommand.clinic_id == clinic,
-    ).order_by(ClinicBotCommand.sort_order)))
+    existing_commands = active_commands(db, clinic)
+    stored_names = [command.name for command in existing_commands]
+    drafts = retain_omitted_plugins(drafts, existing_commands)
     commands = validated_commands(drafts, stored_names=stored_names, dialogue_only=dialogue_only)
     duplicate_source = None
     if duplicate_command is not None:
