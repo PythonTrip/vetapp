@@ -178,10 +178,13 @@ class ConfirmedIntake(BaseModel):
     answers: list[Answer]
 
 
-def confirmed_intake(flow: IntakeFlow, state: IntakeState) -> ConfirmedIntake | None:
+def confirmed_intake(flow: IntakeFlow, state: IntakeState, *, questionnaire: bool = False) -> ConfirmedIntake | None:
     if state.status != "confirmed":
         return None
-    reason = next((v.answer.value for v in state.current_branch() if v.answer and flow.steps[v.step].action == "choice"), None)
+    reason = None
+    if not questionnaire:
+        reason = next((v.answer.value for v in state.current_branch()
+                       if v.answer and flow.steps[v.step].action == "choice"), None)
     return ConfirmedIntake(run_id=state.run_id, reason=reason, answers=state.answers())
 
 

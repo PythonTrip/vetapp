@@ -1,3 +1,4 @@
+import { isSurvey, newSurvey, writeSurvey } from "./questionnaire";
 import { installScenario, scenarioState, visitScenario } from "./clinical-scenarios";
 import { builtin, callback, entries, sync, type Command, type Draft } from "./dialogue";
 
@@ -5,6 +6,7 @@ export type PluginType = NonNullable<Command["plugin"]>["type"];
 
 export const plugins = {
   welcome: { name: "start", title: "Приветствие и первый контакт", description: "Встречает владельца и показывает кнопки записи и прайса.", text: "Здравствуйте! Чем мы можем помочь вашему питомцу?" },
+  questionnaire: { name: "survey", title: "Анкета", description: "Собирает ответы текстом или кнопками и отправляет их в клинику.", text: "" },
   price: { name: "price", title: "Прайс-лист", description: "Показывает стоимость услуг клиники.", text: "" },
   visit: { name: "visit", title: "Запись на приём", description: "Собирает данные о питомце и передаёт запрос на запись сотруднику.", text: visitScenario.title },
   message: { name: "message", title: "Сообщение", description: "Отвечает на команду текстом или файлом.", text: "" },
@@ -29,6 +31,7 @@ export function pluginType(draft: Draft, name: string): PluginType | "legacy" {
     const state = scenarioState({ draft, occupied: [] }, visitScenario);
     if (state === "on" || state === "off") return "visit";
   }
+  if (command.plugin?.type === "questionnaire") return isSurvey(draft, name) ? "questionnaire" : "legacy";
   if (hasDialogue(draft, command)) return "legacy";
   if (command.plugin && command.plugin.type !== "visit") return command.plugin.type;
   return name === "start" ? "welcome" : "message";
@@ -74,7 +77,7 @@ export function addPlugin(draft: Draft, type: PluginType, occupied: string[]): {
       }] : [],
     });
   }
-  return { draft: sync(next), name };
+  return { draft: type === "questionnaire" ? writeSurvey(next, name, newSurvey()) : sync(next), name };
 }
 
 export function removeCommand(draft: Draft, name: string): Draft {

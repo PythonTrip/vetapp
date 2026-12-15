@@ -3831,7 +3831,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "welcome" | "price" | "visit" | "message" | "contact";
+            type: "welcome" | "price" | "visit" | "message" | "contact" | "questionnaire";
             /**
              * Version
              * @constant
@@ -5866,6 +5866,11 @@ export interface components {
             draft: components["schemas"]["IntakeFlow"];
             /** Events */
             events?: components["schemas"]["IntakeEvent"][];
+            /**
+             * Questionnaire
+             * @default false
+             */
+            questionnaire?: boolean;
             /**
              * Run Id
              * Format: uuid

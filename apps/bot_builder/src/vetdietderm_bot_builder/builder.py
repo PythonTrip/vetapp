@@ -103,9 +103,12 @@ def validate(config: Workspace, bot: ClinicBot | None):
         raise HTTPException(422, "Проверьте первый шаг диалога.")
     commands = bot_commands.validated_commands(config.commands, dialogue_only=starts - set(flow.introductions))
     for command in commands:
-        if (command.enabled and command.plugin and command.plugin.type == "visit"
-                and command.name not in starts):
+        if not command.enabled or command.plugin is None or command.name in starts:
+            continue
+        if command.plugin.type == "visit":
             raise HTTPException(422, f"/{command.name} · Настройте первый шаг записи.")
+        if command.plugin.type == "questionnaire":
+            raise HTTPException(422, f"/{command.name} · Настройте первый вопрос анкеты.")
     names = {c.name for c in commands}
     entries = set(names)
     for source in [*commands, config.fallback]:
@@ -136,6 +139,50 @@ def validate(config: Workspace, bot: ClinicBot | None):
     if issue:
         name = flow.steps[issue.step].name if issue.step else "Начало диалога"
         raise HTTPException(422, f"{name} · {issue.message}")
+    for command in commands:
+        if command.enabled and command.plugin and command.plugin.type == "questionnaire":
+            validate_questionnaire(flow, command.name)
+
+
+def validate_questionnaire(flow: IntakeFlow, entry: str) -> None:
+    def invalid(message: str) -> HTTPException:
+        return HTTPException(422, f"/{entry} · {message}")
+
+    starts = flow.starts()
+    cursor = starts[entry]
+    questions: set[str] = set()
+    while cursor in flow.steps and cursor not in questions:
+        step = flow.steps[cursor]
+        if step.action == "handoff":
+            break
+        if step.action not in ("question", "choice"):
+            raise invalid("В анкете после запуска доступны только вопросы и отправка в клинику.")
+        questions.add(cursor)
+        if step.action == "choice":
+            if len(step.options) < 2:
+                raise invalid("Добавьте хотя бы два варианта ответа.")
+            targets = {option.target for option in step.options}
+            if len(targets) != 1:
+                raise invalid("Все варианты ответа должны вести к одному следующему шагу.")
+            cursor = next(iter(targets))
+        else:
+            cursor = step.target
+    else:
+        raise invalid("Вопросы анкеты должны идти по порядку и завершаться отправкой в клинику.")
+    if not questions:
+        raise invalid("Добавьте хотя бы один вопрос анкеты.")
+
+    steps = questions | {cursor}
+    if any(start in steps for name, start in starts.items() if name != entry):
+        raise invalid("Используйте отдельные шаги для анкеты.")
+    for key, step in flow.steps.items():
+        if key in steps or step.action in ("handoff", "end"):
+            continue
+        targets = (option.target for option in step.options) if (
+            step.action == "choice" or (step.action == "message" and step.options)
+        ) else (step.target,)
+        if any(target in steps for target in targets):
+            raise invalid("Используйте отдельные шаги для анкеты.")
 
 
 @router.put("")
@@ -166,6 +213,13 @@ def save(body: BuilderWrite, request: Request, db: DB) -> BuilderRead:
         row.revision += 1
         if body.publish:
             definition["retained_files"] = [str(key) for s in config.flow.steps.values() for key in s.file_ids]
+            starts = config.flow.starts()
+            questionnaire_starts = [
+                starts[command.name.lower()] for command in config.commands
+                if command.enabled and command.plugin and command.plugin.type == "questionnaire"
+            ]
+            if questionnaire_starts:
+                definition["questionnaire_starts"] = questionnaire_starts
             row.definition = definition
             row.published = row.revision
             db.add(IntakeVersion(clinic_id=clinic, revision=row.revision, definition=definition))

@@ -64,8 +64,8 @@ function setup({
 }
 
 async function addCommand(title: string) {
-  fireEvent.click(await screen.findByRole("button", { name: "Добавить команду" }));
-  fireEvent.click(within(screen.getByRole("dialog", { name: "Добавить команду" })).getByRole("button", { name: new RegExp(title) }));
+  fireEvent.mouseDown(await screen.findByRole("tab", { name: "Плагины" }), { button: 0, ctrlKey: false });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить плагин «" + title + "»" }));
   await screen.findByRole("heading", { name: title, level: 1 });
 }
 
@@ -108,6 +108,7 @@ describe("Telegram bot workspace", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Есть несохранённые изменения");
 
     fireEvent.click(screen.getByRole("button", { name: "Назад к списку" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Команды" }), { button: 0, ctrlKey: false });
     expect(screen.getByRole("button", { name: /^Связь с клиникой \/contact/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Сохранить черновик" }));
     expect(await screen.findByText("Черновик сохранён")).toBeInTheDocument();
@@ -170,5 +171,51 @@ describe("Telegram bot workspace", () => {
     expect(screen.getByRole("button", { name: "Опубликовать" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Сохранить черновик" })).toBeEnabled();
     expect(writes).toHaveLength(0);
+  });
+
+  it("opens manual setup directly and publishes a custom scenario linked to a questionnaire", async () => {
+    const { writes } = setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить команду" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Новая команда" })).toBeInTheDocument();
+    const edit = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    edit("Имя команды", "start");
+    expect(screen.getByRole("button", { name: "Сохранить черновик" })).toBeDisabled();
+    edit("Имя команды", "checkup");
+    edit("Название в меню Telegram", "Перед визитом");
+    fireEvent.change(screen.getByRole("textbox", { name: "Ответ бота" }), { target: { value: "Расскажите о питомце" } });
+    fireEvent.click(screen.getByRole("button", { name: "Создать команду и кнопку «Заполнить анкету»" }));
+    fireEvent.click(screen.getByText("Настроить анкету /survey"));
+    edit("Текст вопроса", "Кто ваш питомец?");
+    edit("Формат ответа", "buttons");
+    edit("Вариант 1", "Кот");
+    edit("Вариант 2", "Собака");
+    fireEvent.click(screen.getByRole("button", { name: "Добавить вопрос" }));
+    fireEvent.change(screen.getAllByLabelText("Текст вопроса")[1], { target: { value: "Как его зовут?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Опубликовать" }));
+    await screen.findByText("Изменения опубликованы");
+    const { commands, flow } = writes[0].draft;
+    expect(commands.find(c => c.name === "checkup")?.buttons?.[0]).toMatchObject({ command_name: "survey" });
+    expect(commands.find(c => c.name === "survey")?.show_in_menu).toBe(false);
+    const first = flow.steps[flow.routes!.survey];
+    expect(first.action).toBe("choice");
+    expect(first.options?.map(option => option.text)).toEqual(["Кот", "Собака"]);
+    const second = flow.steps[first.options![0].target!];
+    expect(second).toMatchObject({ action: "question", text: "Как его зовут?" });
+    expect(flow.steps[second.target!].action).toBe("handoff");
+  });
+
+  it("lets a manual command start its own questionnaire without an introductory message", async () => {
+    const { writes } = setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Добавить команду" }));
+    fireEvent.change(screen.getByLabelText("Тип команды"), { target: { value: "questionnaire" } });
+    fireEvent.change(screen.getByLabelText("Имя команды"), { target: { value: "history" } });
+    fireEvent.change(screen.getByLabelText("Название в меню Telegram"), { target: { value: "Анкета" } });
+    fireEvent.change(screen.getByLabelText("Текст вопроса"), { target: { value: "Возраст питомца?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Опубликовать" }));
+    await screen.findByText("Изменения опубликованы");
+    const { flow } = writes[0].draft;
+    expect(flow.introductions).toEqual([]);
+    expect(flow.steps[flow.routes!.history]).toMatchObject({ owner: "history", text: "Возраст питомца?" });
   });
 });

@@ -1,5 +1,6 @@
 from uuid import UUID, uuid4
 
+import pytest
 from sqlalchemy import select
 
 from tests.postgres_auth_stub import CLINIC_ID
@@ -114,7 +115,8 @@ def test_message_attachments_survive_draft_sweep_and_old_revision(api_app, staff
         assert simple.body
 
 
-def test_published_visit_plugin_hands_one_request_to_inbox(api_app, staff_client, monkeypatch):
+@pytest.mark.parametrize("questionnaire", [False, True], ids=["visit", "questionnaire"])
+def test_published_plugin_hands_one_request_to_inbox(api_app, staff_client, monkeypatch, questionnaire):
     factory = get_session_factory()
     clinic = UUID(CLINIC_ID)
     integration = uuid4()
@@ -162,10 +164,32 @@ def test_published_visit_plugin_hands_one_request_to_inbox(api_app, staff_client
         }
         for key, step in flow["steps"].items():
             step.update(name=key, owner="visit")
+        if questionnaire:
+            initial["draft"]["commands"][-1]["plugin"] = {
+                "type": "questionnaire", "version": 1, "settings": {},
+            }
+            flow["introductions"] = ["visit"]
+            reason = flow["steps"]["visit_reason"]
+            reason["label"] = "Тип визита"
         initial["draft"]["flow"] = flow
         preview = staff.post("/clinic-bot/intake/preview", json={"draft": flow, "events": []})
         assert preview.status_code == 200 and preview.json()["prompt"]["text"] == "Тип визита?"
         assert staff.get("/inbox/conversations").json() == []
+        if questionnaire:
+            events = [{"kind": "button", "value": "option-0"}, {"kind": "text", "value": "Бим, 4 года"},
+                      {"kind": "text", "value": "Зуд, удобно во вторник"}, {"kind": "button", "value": "confirm"}]
+            confirmed = staff.post("/clinic-bot/intake/preview", json={
+                "draft": flow, "events": events, "questionnaire": True,
+            })
+            assert confirmed.status_code == 200, confirmed.text
+            assert confirmed.json()["result"]["reason"] is None
+            assert confirmed.json()["result"]["answers"][0] == {"label": "Тип визита", "value": "Первичный приём"}
+            branch = reason["options"][1]
+            branch["target"] = "visit_review"
+            assert staff.put(PATH, json={**initial, "publish": True}).status_code == 422
+            reason["options"].pop()
+            assert staff.put(PATH, json={**initial, "publish": True}).status_code == 422
+            reason["options"].append({**branch, "target": "visit_pet"})
         publication = staff.put(PATH, json={**initial, "publish": True})
         assert publication.status_code == 200 and publication.json()["published"], publication.text
 
@@ -180,4 +204,10 @@ def test_published_visit_plugin_hands_one_request_to_inbox(api_app, staff_client
         messages = staff.get(f"/contacts/{dialog['contact_uuid']}/messages").json()
         handoff, = [m for m in messages if m["author_label"] == "Требует ответа"]
         assert "Бим, 4 года" in handoff["body"] and "Зуд, удобно во вторник" in handoff["body"]
+        if questionnaire:
+            assert any(m["body"] == "Запросить запись" for m in messages)
+            assert "Тип визита: Первичный приём" in handoff["body"]
+            assert "Причина:" not in handoff["body"]
+        else:
+            assert "Причина: Первичный приём" in handoff["body"]
         assert staff.get("/appointments").json() == []

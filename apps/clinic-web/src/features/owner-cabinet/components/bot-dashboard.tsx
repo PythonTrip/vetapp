@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ArrowDown, ArrowUp, ChevronRight, CircleHelp, ClipboardList, Hand, List,
+  ArrowDown, ArrowUp, ChevronRight, CircleHelp, ClipboardCheck, ClipboardList, Hand, List,
   MessageSquare, Plus, Puzzle, Settings2, Stethoscope, Trash2, UserRound,
 } from "lucide-react";
 
@@ -23,6 +23,7 @@ const catalog = {
   welcome: Hand,
   price: ClipboardList,
   visit: Stethoscope,
+  questionnaire: ClipboardCheck,
   message: MessageSquare,
   contact: UserRound,
 };

@@ -25,12 +25,14 @@ export function Simulator({
   d,
   files,
   start,
+  initialChoice,
   show,
   close,
 }: {
   d: Draft;
   files: Snapshot["files"];
   start: string;
+  initialChoice?: number;
   show: (name: string, id: string) => void;
   close?: () => void;
 }) {
@@ -70,7 +72,7 @@ export function Simulator({
   }
   async function launch(name: string) {
     const c = entries(d).find((c) => c.name === name && c.enabled !== false) ?? entries(d).at(-1)!;
-    if (!c.enabled) {
+    if (c.enabled === false) {
       if (!run.current) setError("Команда недоступна, автоответ выключен.");
       return;
     }
@@ -102,9 +104,10 @@ export function Simulator({
     if (Object.hasOwn(d.flow.routes, c.name)) await preview(d.flow.routes[c.name], []);
   }
   async function preview(first: string, events: Event[]) {
+    const questionnaire = d.commands.some(c => c.plugin?.type === "questionnaire" && d.flow.routes[c.name] === first);
     const result = await apiRequest<Schema["PreviewOutput"]>("/clinic-bot/intake/preview", {
       method: "POST",
-      body: { draft: { ...d.flow, first }, events },
+      body: { draft: { ...d.flow, first }, events, questionnaire },
     });
     if (!mounted.current || result.emitted === false) return;
     const { state, prompt } = result;
@@ -116,7 +119,7 @@ export function Simulator({
     if (result.result) {
       const summary = result.result.answers.map((a) => a.label + ": " + a.value);
       const reason = "Причина: " + (result.result.reason || "не указана");
-      if (!summary.includes(reason)) summary.unshift(reason);
+      if (!questionnaire && !summary.includes(reason)) summary.unshift(reason);
       push({ staff: true, text: "Требует ответа\n" + summary.join("\n") });
       push({ text: ack });
       return;
@@ -142,7 +145,13 @@ export function Simulator({
   }
   useEffect(() => {
     mounted.current = true;
-    const timer = setTimeout(restart, 0);
+    const timer = setTimeout(() => {
+      const first = d.flow.routes[start];
+      const option = d.flow.steps[first]?.options?.[initialChoice ?? -1];
+      if (initialChoice === undefined || !option) return restart();
+      push({ text: d.flow.steps[first].text, prompt: true });
+      void act(() => preview(first, [{ kind: "button", value: "option-" + initialChoice }]), option.text);
+    }, 0);
     return () => {
       clearTimeout(timer);
       mounted.current = false;

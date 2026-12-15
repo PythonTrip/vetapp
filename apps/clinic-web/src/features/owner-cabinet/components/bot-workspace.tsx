@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, RotateCcw } from "lucide-react";
+import { ArrowLeft, RotateCcw } from "lucide-react";
 import { apiRequest } from "@/shared/api/client";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { Button } from "@/shared/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/shared/ui/dialog";
 import { BotDashboard } from "./bot-dashboard";
 import { BotEditor } from "./bot-editor";
 import { addPlugin, plugins, pluginType, removeCommand, type PluginType } from "./bot-plugins";
@@ -32,7 +31,7 @@ function Workspace({ initial, clinic, editable, notifications }: Props & { initi
   const [files, setFiles] = useState(initial.files);
   const [tab, setTab] = useState<Tab>("commands");
   const [name, setName] = useState("");
-  const [choosing, setChoosing] = useState(false);
+  const [manual, setManual] = useState<{ original: Draft; dirty: boolean }>();
   const [dirty, setDirty] = useState(false);
   const [pending, setPending] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -63,15 +62,31 @@ function Workspace({ initial, clinic, editable, notifications }: Props & { initi
   }
   function add(type?: PluginType) {
     if (!writable) return;
-    if (!type) return setChoosing(true);
-    setChoosing(false);
     try {
-      const result = addPlugin(draft, type, saved.occupied);
+      const result = addPlugin(draft, type ?? "message", saved.occupied);
+      if (!type) {
+        const command = result.draft.commands.at(-1)!;
+        command.menu_label = "";
+        command.name = "~";
+        setManual({ original: draft, dirty });
+        setDraft(result.draft);
+        edit(command.name);
+        return;
+      }
       if (result.draft === draft) edit(result.name);
       else change(result.draft, result.name);
     } catch (cause) {
       setError((cause as Error).message);
     }
+  }
+  function back() {
+    if (manual && name === "~") {
+      if (dirty && !window.confirm("Закрыть новую команду без сохранения?")) return;
+      setDraft(manual.original);
+      setDirty(manual.dirty);
+    }
+    setManual(undefined);
+    edit("");
   }
   function remove(target: string) {
     if (!writable) return;
@@ -96,6 +111,7 @@ function Workspace({ initial, clinic, editable, notifications }: Props & { initi
         await apiRequest<Snapshot>(path, {
           method: "PUT", body: { revision: saved.revision, base: saved.base, draft, publish },
         });
+      setManual(undefined);
       setSaved(result);
       setDraft(normalize(result.draft));
       setFiles(result.files);
@@ -111,12 +127,12 @@ function Workspace({ initial, clinic, editable, notifications }: Props & { initi
     }
   }
   const kind = name && pluginType(draft, name);
-  const title = name === fallback ? "Неизвестная команда" : kind === "legacy" ? "Диалог" : kind ? plugins[kind].title : "Telegram-бот";
+  const title = manual ? "Новая команда" : name === fallback ? "Неизвестная команда" : kind === "legacy" ? "Диалог" : kind ? plugins[kind].title : "Telegram-бот";
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 px-4 py-6 sm:px-8">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          {name && <Button variant="outline" size="icon" aria-label="Назад к списку" disabled={busy} onClick={() => edit("")}><ArrowLeft /></Button>}
+          {name && <Button variant="outline" size="icon" aria-label="Назад к списку" disabled={busy} onClick={back}><ArrowLeft /></Button>}
           <div>
             <h1 className="workspace-title">{title}</h1>
             <p className="text-sm text-muted-foreground" role="status">{notice || (dirty ? "Есть несохранённые изменения" : unpublished ? "Черновик не опубликован" : "Опубликовано")}</p>
@@ -124,38 +140,22 @@ function Workspace({ initial, clinic, editable, notifications }: Props & { initi
         </div>
         {editable && <div className="flex flex-wrap items-center gap-2">
           {(dirty || unpublished || saved.stale) && <Button size="icon" variant="ghost" disabled={busy} title="Вернуть опубликованное" aria-label="Вернуть опубликованное" onClick={() => persist("restore")}><RotateCcw /></Button>}
-          <Button variant="outline" disabled={busy || !dirty} onClick={() => persist("save")}>Сохранить черновик</Button>
+          <Button variant="outline" disabled={busy || !dirty || name === "~"} onClick={() => persist("save")}>Сохранить черновик</Button>
           <Button disabled={busy || !!issue || !(dirty || unpublished || saved.menu_error)} onClick={() => persist("publish")}>Опубликовать</Button>
         </div>}
       </header>
       {saved.stale && <p role="alert">После сохранения черновика команды изменились. Сверьте их перед публикацией.</p>}
       {saved.menu_error && <p role="alert">Меню Telegram не обновилось. {saved.menu_error}</p>}
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-      {issue && <div role="alert" className="text-sm text-destructive">
-        <Button variant="link" className="text-inherit" disabled={busy} onClick={() => edit(issue.name)}>
+      {issue && name !== "~" && <div role="alert" className="text-sm text-destructive">
+        <Button variant="link" className="text-inherit" disabled={busy} onClick={() => { if (issue.name !== name) setManual(undefined); edit(issue.name); }}>
           {issue.name === fallback ? "Неизвестная команда" : "/" + issue.name} · {issue.text}
         </Button>
       </div>}
-      {name ? <BotEditor draft={draft} name={name} onChange={change} clinic={clinic} editable={editable && !pending} occupied={saved.occupied}
+      {name ? <BotEditor manual={!!manual} draft={draft} name={name} onChange={change} clinic={clinic} editable={editable && !pending} occupied={saved.occupied}
         files={files} onFilesChange={setFiles} busy={busy} onUploading={setUploading} /> :
         <BotDashboard draft={draft} editable={writable} notifications={notifications} tab={tab} onTab={setTab} onEdit={edit} onAdd={add} onDelete={remove} onChange={change} />}
-      <Dialog open={choosing} onOpenChange={setChoosing}>
-        <DialogContent>
-          <DialogTitle>Добавить команду</DialogTitle>
-          <DialogDescription>Выберите, что бот сделает по команде клиента.</DialogDescription>
-          <div className="divide-y">
-            {(Object.keys(plugins) as PluginType[]).map(type => {
-              const plugin = plugins[type];
-              const existing = (type === "visit" || type === "welcome") && draft.commands.find(c => pluginType(draft, c.name) === type);
-              return <button key={type} className="flex w-full items-center gap-4 rounded-md p-3 text-left hover:bg-muted" onClick={() => add(type)}>
-                <span className="flex-1"><span className="block font-medium">{plugin.title}</span>
-                  <span className="text-sm text-muted-foreground">{existing ? "Настроить /" + existing.name : plugin.description}</span>
-                </span><ChevronRight className="size-4 text-muted-foreground" />
-              </button>;
-            })}
-          </div>
-        </DialogContent>
-      </Dialog>
+
     </div>
   );
 }

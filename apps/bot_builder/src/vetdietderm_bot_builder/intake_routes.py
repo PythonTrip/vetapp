@@ -45,6 +45,7 @@ class PreviewInput(BaseModel):
     draft: IntakeFlow
     run_id: UUID = Field(default_factory=uuid4)
     events: list[IntakeEvent] = Field(default_factory=list, max_length=512)
+    questionnaire: bool = False
 
 
 class PreviewOutput(BaseModel):
@@ -133,7 +134,7 @@ def write(body: IntakeWrite, request: Request, db: DB, publish: bool):
     if row.revision != body.revision:
         db.rollback()
         return conflict_error(request, "stale_revision", "Черновик изменён в другой вкладке.")
-    if row.definition.get("workspace") or row.definition.get("routes"):
+    if row.definition.get("workspace") or row.definition.get("routes") or row.definition.get("questionnaire_starts"):
         raise HTTPException(409, "Откройте актуальный конструктор диалогов.")
     commands = entries(db, clinic)
     if publish:
@@ -176,5 +177,5 @@ def preview_intake(body: PreviewInput, request: Request):
     for event in body.events:
         emitted = advance(body.draft, state, event)
     return PreviewOutput(state=state, prompt=present(body.draft, state), emitted=emitted,
-                         result=confirmed_intake(body.draft, state))
+                         result=confirmed_intake(body.draft, state, questionnaire=body.questionnaire))
 

@@ -100,14 +100,15 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
     if state.destination:
         db.flush()
         return navigate_command(db, bot, conversation, event, chat_id, state.destination)
-    result = confirmed_intake(flow, state)
+    questionnaire = bool(state.path and state.path[0].step in version.definition.get("questionnaire_starts", []))
+    result = confirmed_intake(flow, state, questionnaire=questionnaire)
     if result is not None:
         from vetdietderm_api.messaging.staff_telegram import needs_reply
         needs_reply(db, conversation, event)
         run.result = result.model_dump(mode="json")
         lines = [f"{a.label}: {a.value}" for a in result.answers]
         reason = f"Причина: {result.reason or 'не указана'}"
-        if reason not in lines:
+        if not questionnaire and reason not in lines:
             lines.insert(0, reason)
         db.add(ConversationMessage(
             clinic_id=bot.clinic_id, conversation_uuid=conversation.uuid, direction="outbound",

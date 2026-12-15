@@ -1957,7 +1957,8 @@
               "price",
               "visit",
               "message",
-              "contact"
+              "contact",
+              "questionnaire"
             ],
             "title": "Type",
             "type": "string"
@@ -8028,6 +8029,11 @@
             "maxItems": 512,
             "title": "Events",
             "type": "array"
+          },
+          "questionnaire": {
+            "default": false,
+            "title": "Questionnaire",
+            "type": "boolean"
           },
           "run_id": {
             "format": "uuid",

@@ -229,7 +229,7 @@ class BotCommandPluginSettings(BaseModel):
 class BotCommandPlugin(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["welcome", "price", "visit", "message", "contact"]
+    type: Literal["welcome", "price", "visit", "message", "contact", "questionnaire"]
     version: Literal[1]
     settings: BotCommandPluginSettings
 

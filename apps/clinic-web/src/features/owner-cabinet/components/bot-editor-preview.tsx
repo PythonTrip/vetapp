@@ -9,7 +9,7 @@ import { callback, entries, fallback, mode, plain, type Draft, type Key, type Sn
 export function BotEditorPreview({ draft, name, files }: { draft: Draft; name: string; files: Snapshot["files"] }) {
   const [history, setHistory] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
-  const [test, setTest] = useState<{ name: string; route?: string }>();
+  const [test, setTest] = useState<{ name: string; route?: string; choice?: number }>();
   const active = history.at(-1) ?? name;
   const command = entries(draft).find(item => item.name === active);
   const first = draft.flow.steps[draft.flow.routes[active]];
@@ -47,7 +47,7 @@ export function BotEditorPreview({ draft, name, files }: { draft: Draft; name: s
         <Button variant="ghost" size="icon" aria-label="Начать просмотр заново" onClick={() => {setHistory([]); setNotice("");}}><RotateCcw /></Button>
       </div>
       <div className="min-h-64 space-y-3 bg-sky-100/60 p-4 dark:bg-sky-950/40" aria-live="polite">
-        <div className="ml-auto w-fit max-w-full wrap-anywhere rounded-xl rounded-br-sm bg-sky-700 px-3 py-2 text-sm text-white">{active === fallback ? "/unknown" : "/" + active}</div>
+        <div className="ml-auto w-fit max-w-full wrap-anywhere rounded-xl rounded-br-sm bg-sky-700 px-3 py-2 text-sm text-white">{active === "~" ? "/команда" : active === fallback ? "/unknown" : "/" + active}</div>
         {command?.enabled === false && <p className="text-xs text-muted-foreground">Команда выключена</p>}
         <div className="w-fit max-w-[95%] space-y-2 rounded-xl rounded-bl-sm bg-card px-3 py-2 shadow-sm">
           {intro && command?.reply_document.blocks.some(block => block.quote || block.marks.length)
@@ -66,16 +66,23 @@ export function BotEditorPreview({ draft, name, files }: { draft: Draft; name: s
               <button type="button" className={classes} key={button.id ?? index} onClick={() => button.action === "url" ? setNotice("Укажите корректную ссылку.") : click(button)}>{button.label || "Кнопка"}</button>;
           })}
         </div>)}
+        {command?.plugin?.type === "questionnaire" && first && <>
+          {intro && <div className="w-fit whitespace-pre-wrap rounded-xl bg-card px-3 py-2 text-sm">{first.text}</div>}
+          {first.action === "choice" ? first.options?.map((option, index) =>
+            <button type="button" key={index} disabled={active === "~" || command.enabled === false} onClick={() => setTest({ name: active, choice: index })}
+              className="block w-full rounded-lg bg-sky-800 px-2 py-2 text-sm text-white">{option.text || "Вариант " + (index + 1)}</button>) :
+            <p className="text-xs text-muted-foreground">Клиент отвечает текстом</p>}
+        </>}
         {notice && <p className="rounded-xl rounded-bl-sm bg-card p-3 text-sm" role="status">{notice}</p>}
       </div>
       <div className="border-t p-3">
-        <Button variant="outline" className="w-full" onClick={() => setTest({ name: active })}>Тестовый диалог</Button>
+        <Button variant="outline" className="w-full" disabled={active === "~"} onClick={() => setTest({ name: active })}>Тестовый диалог</Button>
       </div>
       <Dialog open={!!test} onOpenChange={open => {if (!open) setTest(undefined);}}>
         <DialogContent className="gap-2">
           <DialogTitle>Тестовый диалог</DialogTitle>
           <DialogDescription>Проверьте сценарий от лица владельца питомца.</DialogDescription>
-          {test && <div className="h-[min(56vh,30rem)] overflow-hidden rounded-lg border"><Simulator d={test.route ? { ...draft, flow: { ...draft.flow, routes: { ...draft.flow.routes, [test.name]: test.route }, introductions: draft.flow.introductions.filter(item => item !== test.name) } } : draft} files={files} start={test.name} show={() => {}} /></div>}
+          {test && <div className="h-[min(56vh,30rem)] overflow-hidden rounded-lg border"><Simulator d={test.route ? { ...draft, flow: { ...draft.flow, routes: { ...draft.flow.routes, [test.name]: test.route }, introductions: draft.flow.introductions.filter(item => item !== test.name) } } : draft} files={files} start={test.name} initialChoice={test.choice} show={() => {}} /></div>}
         </DialogContent>
       </Dialog>
     </aside>
