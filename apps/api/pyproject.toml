@@ -17,6 +17,7 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "python-multipart>=0.0.32",
     "sqlalchemy>=2.0.52",
+    "syndex-id",
     "uvicorn[standard]>=0.52.4",
     "vetdietderm-bot-builder",
 ]
@@ -52,3 +53,9 @@ cache-dir = ".tmp/uv-cache"
 
 [tool.uv.sources]
 vetdietderm-bot-builder = { path = "../bot_builder", editable = true }
+syndex-id = { workspace = true }
+
+[tool.uv.workspace]
+members = [
+    "vendor/syndex-id",
+]

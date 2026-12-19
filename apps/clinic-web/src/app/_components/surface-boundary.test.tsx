@@ -25,10 +25,19 @@ describe("staff surface boundary", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("requires the staff identity to render clinical children", async () => {
-    vi.mocked(fetch).mockResolvedValue(json(401, { detail: "Войдите в аккаунт" }));
+    vi.mocked(fetch).mockResolvedValueOnce(json(401, { detail: "Войдите в аккаунт" }))
+      .mockResolvedValue(json(200, { enabled: false }));
     mount(<h1>Закрытые пациенты</h1>);
     await waitFor(() => expect(screen.getByRole("button", { name: "Войти", exact: true })).toBeEnabled());
     expect(screen.queryByText("Закрытые пациенты")).not.toBeInTheDocument();
     expect(vi.mocked(fetch).mock.calls[0][0]).toBe("/api/auth-service/me");
+  });
+
+  it("keeps credentials on Syndex ID when hosted login is enabled", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(json(401, {})).mockResolvedValue(json(200, { enabled: true }));
+    mount(<h1>Закрытые пациенты</h1>);
+    expect(await screen.findByRole("button", { name: "Войти через Syndex ID" })).toBeEnabled();
+    expect(screen.queryByLabelText("Пароль")).not.toBeInTheDocument();
+    expect(screen.queryByText("Закрытые пациенты")).not.toBeInTheDocument();
   });
 });

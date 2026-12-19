@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
-from vetdietderm_api import auth_sessions, clinic_transfer
+from vetdietderm_api import auth_sessions, clinic_transfer, oidc
 from vetdietderm_api.auth_client import checked, upstream
 from vetdietderm_api.auth_models import BrowserSession, ClinicInviteTransfer as ClinicInviteTransfer
 from vetdietderm_api.auth_sessions import COOKIE as COOKIE
@@ -41,6 +41,10 @@ def csrf(request: Request) -> None:
 
 def authenticated_call(request: Request, method: str, path: str, body=None,
                        force_refresh: bool = False):
+    if oidc.enabled():
+        if method == "GET" and path == "/me":
+            return oidc.profile(request, force=force_refresh)
+        raise HTTPException(403, "Операция недоступна через Syndex ID")
     return auth_sessions.authenticated_call(
         request, method, path, body, force_refresh, open_session=get_session_factory(), upstream=upstream,
     )
@@ -72,13 +76,14 @@ def require_user(request: Request) -> dict:
         raise HTTPException(401, "Войдите в активный аккаунт")
     # Recover before provisioning a clinic or exposing clinical records. This also
     # works after re-login when an ambiguous refresh invalidated the old session.
-    recovered = clinic_invite_transfer(request, profile)
+    recovered = None if oidc.enabled() else clinic_invite_transfer(request, profile)
     if recovered is not None:
         profile = authenticated_call(request, "GET", "/me")
     from vetdietderm_api.owners.repository import reserve_staff_email
     with get_session_factory()() as db:
         reserve_staff_email(db, profile["email"], profile["user_id"])
-    profile = ensure_clinic(request, profile)
+    if not oidc.enabled():
+        profile = ensure_clinic(request, profile)
     request.state.user = profile
     return profile
 
@@ -92,6 +97,8 @@ def organization_members(request: Request) -> list[dict]:
 
 
 def staff_access_tokens(session: Session) -> list[str]:
+    if oidc.enabled():
+        return []
     now = time.time()
     return [token for token in session.scalars(select(BrowserSession.access_token).where(
         BrowserSession.expires > now, BrowserSession.access_expires > now)) if isinstance(token, str) and token]
@@ -147,7 +154,8 @@ def ensure_clinic_link(request: Request, user: dict) -> None:
     with get_session_factory()() as db:
         link = db.get(ClinicLink, clinic_id)
         if link is None:
-            freeze_clinic_link(db, clinic_id, organization_members(request), user)
+            members = None if oidc.enabled() else organization_members(request)
+            freeze_clinic_link(db, clinic_id, members, user)
             return
         code = db.scalar(select(JoinCode).where(JoinCode.code == link.code))
         if code is not None and code.organization_name == org.get("name"):
@@ -186,16 +194,42 @@ def require_clinical_access(request: Request, user: Annotated[dict, Depends(requ
         if path.startswith("/foods") and user.get("role") != "super_admin":
             raise HTTPException(403, "Общий каталог изменяет только администратор сервиса")
 
-    from vetdietderm_api.tenancy import rehome_personal_rows
-    with get_session_factory()() as db:
-        rehome_personal_rows(db, user["user_id"], org["org_id"], organization_name=org.get("name"))
+    # Selecting a grant must not transfer historical personal records to a clinic.
+    if not oidc.enabled():
+        from vetdietderm_api.tenancy import rehome_personal_rows
+        with get_session_factory()() as db:
+            rehome_personal_rows(db, user["user_id"], org["org_id"], organization_name=org.get("name"))
     request.state.tenant_id = org["org_id"]
 
     ensure_clinic_link(request, user)
 
 
+@router.get("/oidc/config", include_in_schema=False)
+def login_config(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"enabled": oidc.enabled()}
+
+
+router.add_api_route("/oidc/start", oidc.start, methods=["GET"], include_in_schema=False)
+router.add_api_route("/oidc/callback", oidc.callback, methods=["GET"], include_in_schema=False)
+
+
+@router.post("/oidc/switch", dependencies=[Depends(csrf)], include_in_schema=False)
+def switch_organization(request: Request, body: dict):
+    if not oidc.enabled():
+        raise HTTPException(404)
+    try:
+        org_id = str(UUID(str(body.get("org_id"))))
+    except ValueError:
+        raise HTTPException(400, "Укажите клинику") from None
+    oidc.profile(request, org_id=org_id)
+    return {"ok": True}
+
+
 @router.post("/auth/login", dependencies=[Depends(csrf)])
 def login(request: Request, response: Response, body: dict):
+    if oidc.enabled():
+        raise HTTPException(403, "Войдите через Syndex ID")
     pair = checked(upstream("POST", "/auth/login", body))
     key = auth_sessions.start(request, pair, get_session_factory())
     settings = get_settings()
@@ -208,7 +242,13 @@ def login(request: Request, response: Response, body: dict):
 
 @router.post("/auth/logout", dependencies=[Depends(csrf)])
 def logout(request: Request, response: Response):
-    if request.cookies.get(COOKIE):
+    if oidc.enabled() and request.cookies.get(COOKIE):
+        try:
+            oidc.profile(request, logout=True)
+        except HTTPException:
+            # Local logout must succeed even if the provider is unavailable.
+            pass
+    elif request.cookies.get(COOKIE):
         auth_sessions.end(request, get_session_factory(), upstream)
     response.delete_cookie(COOKIE, path="/")
     return {"ok": True}
@@ -246,6 +286,8 @@ def account_invites(org_id: str, request: Request, response: Response):
 @router.delete("/{path:path}", operation_id="account_delete", dependencies=[Depends(csrf)])
 def account_proxy(path: str, request: Request, response: Response, body: dict | None = None):
     response.headers["Cache-Control"] = "no-store"
+    if oidc.enabled() and (request.method, path) not in {("GET", "me"), ("POST", "auth/refresh")}:
+        raise HTTPException(403, "Операция недоступна через Syndex ID")
     if path in PUBLIC and request.method == "POST":
         if path == "auth/register":
             from vetdietderm_api.owners.models import OwnerAccount

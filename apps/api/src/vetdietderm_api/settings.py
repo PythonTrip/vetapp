@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     DATABASE_PASSWORD: str | None = Field(default=None, repr=False)
     DATABASE_SSLMODE: str = "prefer"
     MODULE_AUTH_URL: str = "http://127.0.0.1:8321"
+    OIDC_ISSUER: str = "https://syndexid.syndex-ai.ru"
+    OIDC_CLIENT_ID: str = ""
+    OIDC_CLIENT_SECRET: str = Field(default="", repr=False)
     AUTH_COOKIE_SECURE: bool = False
     AUTH_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     FRONTEND_URL: str = "http://127.0.0.1:3000"
@@ -89,6 +92,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_cookie_settings(self) -> "Settings":
+        if bool(self.OIDC_CLIENT_ID) != bool(self.OIDC_CLIENT_SECRET):
+            raise ValueError("Set both OIDC_CLIENT_ID and OIDC_CLIENT_SECRET")
         if self.AUTH_COOKIE_SAMESITE == "none" and not self.AUTH_COOKIE_SECURE:
             raise ValueError("AUTH_COOKIE_SAMESITE=none requires AUTH_COOKIE_SECURE=true")
         return self

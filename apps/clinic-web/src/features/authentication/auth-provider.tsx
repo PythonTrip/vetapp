@@ -6,7 +6,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, registerAuthRecovery } from "@/shared/api/client";
 import type { components } from "@vetdietderm/api-contract";
 
-export type UserProfile = components["schemas"]["UserProfileRead"];
+export type UserProfile = components["schemas"]["UserProfileRead"] & {
+  oidc?: boolean;
+  memberships?: components["schemas"]["OrganizationProfile"][];
+};
 export type AuthStatus = "checking" | "authenticated" | "unauthenticated";
 interface AuthContextValue {
   status: AuthStatus;

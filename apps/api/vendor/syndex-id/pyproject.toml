@@ -1,0 +1,13 @@
+[project]
+name = "syndex-id"
+version = "0.1.0"
+description = "Confidential server client for the Syndex ID provider."
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic>=2.13.4",
+    "pyjwt[crypto]>=2.13.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

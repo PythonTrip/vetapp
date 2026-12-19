@@ -42,18 +42,33 @@ export function OrganizationSettings({ onAccepted }: { onAccepted?: () => void }
   }, [org, path, manager]);
   React.useEffect(() => {
     let active = true;
-    if (org) {
+    if (org && !user?.oidc) {
       setLoading(true);
       void load().catch(cause => { if (active) setError(cause instanceof Error ? cause.message : "Не удалось загрузить команду"); }).finally(() => { if (active) setLoading(false); });
     }
     return () => { active = false; };
-  }, [load, org]);
+  }, [load, org, user?.oidc]);
   async function run(action: () => Promise<unknown>, message: string) {
     setBusy(true); setError(""); setNotice("");
     try { await action(); await reload(); setNotice(message); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Не удалось выполнить запрос"); }
     finally { setBusy(false); }
   }
+  if (user?.oidc) return <section className="space-y-4" aria-label="Аккаунт и организация">
+    <h2 className="text-xl font-semibold">{org?.name ?? "Выберите клинику"}</h2>
+    <p>{user.email}{org && ` · ${roleNames[org.org_role]}`}</p>
+    {!user.memberships?.length && <p>Нет доступных клиник. Обратитесь к администратору клиники.</p>}
+    {user.memberships?.filter(item => item.org_id !== org?.org_id).map(item =>
+      <Button key={item.org_id} disabled={busy} variant="outline" onClick={() => void run(
+        () => accountRequest("/oidc/switch", "POST", { org_id: item.org_id }), "Клиника выбрана"
+      )}>{item.name}</Button>)}
+    {error && <p role="alert">{error}</p>}
+    <div><Button disabled={busy} onClick={async () => {
+      setBusy(true);
+      try { await logout(); } catch { setError("Не удалось выйти. Повторите попытку."); }
+      finally { setBusy(false); }
+    }}>Выйти из Vet Space</Button></div>
+  </section>;
   return <section className="space-y-6" aria-label="Аккаунт и организация">
     <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-xl font-semibold">{org?.name ?? "Клиника"}</h2><p className="break-all text-sm text-muted-foreground">{user?.email}{org && ` · ${roleNames[org.org_role]}`}</p></div><Button variant="outline" disabled={busy} onClick={async () => { setBusy(true); try { await logout(); } catch { setError("Не удалось выйти. Повторите попытку."); } finally { setBusy(false); } }}>Выйти</Button></div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}{notice && <p role="status" className="text-sm">{notice}</p>}

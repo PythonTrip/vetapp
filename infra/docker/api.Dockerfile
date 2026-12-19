@@ -11,6 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     PATH="/app/apps/api/.venv/bin:$PATH"
 WORKDIR /app/apps/api
+COPY apps/api/vendor/syndex-id ./vendor/syndex-id
 COPY apps/api/pyproject.toml apps/api/uv.lock ./
 COPY apps/bot_builder/pyproject.toml ../bot_builder/
 RUN uv sync --frozen --no-dev --no-install-project --no-install-package vetdietderm-bot-builder

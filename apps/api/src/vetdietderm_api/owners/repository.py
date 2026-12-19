@@ -43,7 +43,7 @@ def password_hash(password: str, salt: str) -> str:
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
 
 
-def freeze_clinic_link(db: Session, clinic_id: UUID, members: list[dict], user: dict) -> None:
+def freeze_clinic_link(db: Session, clinic_id: UUID, members: list[dict] | None, user: dict) -> None:
     if db.get_bind().dialect.name == "postgresql":
         # Serialize first access even when the clinic has no existing code rows.
         lock_key = int.from_bytes(clinic_id.bytes[:8], "big", signed=True)
@@ -51,10 +51,13 @@ def freeze_clinic_link(db: Session, clinic_id: UUID, members: list[dict], user: 
     if db.get(ClinicLink, clinic_id):
         return
     org = user["organization"]
-    owners = {str(member.get("user_id")) for member in members
+    owners = {str(member.get("user_id")) for member in members or []
               if isinstance(member, dict) and member.get("org_role") == "owner"}
     candidates = list(db.scalars(select(JoinCode).where(JoinCode.tenant_id == clinic_id)
                                  .order_by(JoinCode.created_at.desc(), JoinCode.uuid.desc())))
+    # OIDC discloses only the caller. Never consolidate competing legacy codes without a roster.
+    if members is None and len(candidates) > 1:
+        return
     if candidates:
         code = next((row for row in candidates if str(row.doctor_user_id) in owners), candidates[0])
     else:

@@ -22,6 +22,15 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const [hosted, setHosted] = React.useState<boolean | "failed" | null>(null);
+  React.useEffect(() => {
+    if (status !== "unauthenticated") return;
+    let active = true;
+    void accountRequest<{ enabled: boolean }>("/oidc/config")
+      .then(({ enabled }) => { if (active) setHosted(enabled); })
+      .catch(() => { if (active) setHosted("failed"); });
+    return () => { active = false; };
+  }, [status]);
   React.useEffect(() => {
     const url = new URL(window.location.href);
     if (url.pathname === "/reset-password") {
@@ -55,8 +64,26 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Не удалось выполнить запрос"); }
     finally { setBusy(false); }
   }
-  if (status === "authenticated" && mode !== "reset") {
-    if (invite) return <div className="mx-auto h-dvh max-w-3xl overflow-y-auto p-4 sm:p-8"><OrganizationSettings onAccepted={() => { setInvite(false); router.replace("/settings"); }} /><Button variant="link" onClick={() => { setInvite(false); router.replace("/patients"); }}>Продолжить без приглашения</Button></div>;
+  if (status === "unauthenticated" && hosted !== false) {
+    return <main className="grid min-h-dvh place-items-center p-4">
+      <section className="w-full max-w-md space-y-5 rounded-xl border bg-card p-8">
+        <PawPrint className="size-8 text-primary" />
+        <h1 className="workspace-title">Войти в Vet Space</h1>
+        {hosted === null ? <Loader2 className="animate-spin" /> : hosted === "failed" ?
+          <Button onClick={() => window.location.reload()}>Повторить подключение</Button> : <>
+            <p className="text-sm text-muted-foreground">Вход, регистрация и восстановление доступа для сотрудников клиники проходят на сайте Syndex ID.</p>
+            {(authError || new URLSearchParams(window.location.search).get("login") === "failed") &&
+              <p role="alert">{authError || "Вход не завершён. Проверьте подтверждение почты и повторите попытку."}</p>}
+            <form method="get" action="/api/auth-service/oidc/start">
+              <Button type="submit" className="w-full">Войти через Syndex ID</Button>
+            </form>
+          </>}
+      </section>
+    </main>;
+  }
+  if (status === "authenticated" && (mode !== "reset" || user?.oidc)) {
+    if (user?.oidc && !user.organization) return <main className="mx-auto max-w-md p-8"><OrganizationSettings /></main>;
+    if (invite && !user?.oidc) return <div className="mx-auto h-dvh max-w-3xl overflow-y-auto p-4 sm:p-8"><OrganizationSettings onAccepted={() => { setInvite(false); router.replace("/settings"); }} /><Button variant="link" onClick={() => { setInvite(false); router.replace("/patients"); }}>Продолжить без приглашения</Button></div>;
     return <React.Fragment key={`${user?.user_id}:${user?.organization?.org_id ?? ""}:${user?.organization?.org_role ?? ""}`}>{children}</React.Fragment>;
   }
   const titles = { login: "Войти в Vet Space", register: "Создать аккаунт", verify: "Подтвердить почту", forgot: "Восстановить пароль", reset: "Новый пароль" };

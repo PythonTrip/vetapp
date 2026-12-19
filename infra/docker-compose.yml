@@ -17,7 +17,10 @@ services:
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
       DATABASE_SSLMODE: ${DATABASE_SSLMODE:-prefer}
 
-      MODULE_AUTH_URL: ${MODULE_AUTH_URL:?Set MODULE_AUTH_URL reachable from the API container}
+      MODULE_AUTH_URL: ${MODULE_AUTH_URL:-http://127.0.0.1:8321}
+      OIDC_ISSUER: ${OIDC_ISSUER:-https://syndexid.syndex-ai.ru}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
       AUTH_COOKIE_SAMESITE: ${AUTH_COOKIE_SAMESITE:-lax}
       FRONTEND_URL: ${FRONTEND_URL:-https://vetapp.syndex-ai.ru}

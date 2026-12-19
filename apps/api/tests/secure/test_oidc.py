@@ -1,0 +1,209 @@
+"""Exercise the real SDK and BFF against a local RSA-backed provider double."""
+
+import json
+import time
+from base64 import urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from threading import Barrier
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import Depends, FastAPI, Request
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from syndex_id.http import HttpResponse, ProviderHttp
+
+from vetdietderm_api import auth, oidc
+from vetdietderm_api.auth_models import OidcLogin, OidcSession
+from vetdietderm_api.owners.models import ClinicLink, JoinCode, OwnerAccount, StaffEmailReservation
+from vetdietderm_api.settings import Settings
+
+ISSUER = "https://identity.test"
+CLIENT = "sid_" + "a" * 32
+BASE = "/auth-service"
+CSRF = {"X-Vetapp-CSRF": "1"}
+
+
+@pytest.fixture
+def hosted(monkeypatch, tmp_path):
+    engine = create_engine("sqlite:///" + str(tmp_path / "sessions.db"))
+    # SQLite has no SELECT FOR UPDATE. Serialize transactions for the rotation test.
+    event.listen(engine, "begin", lambda conn: conn.exec_driver_sql("BEGIN IMMEDIATE"))
+    for model in (OidcLogin, OidcSession, StaffEmailReservation, JoinCode, ClinicLink, OwnerAccount):
+        model.__table__.create(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    settings = Settings(
+        _env_file=None,
+        DATABASE_URL="sqlite://",
+        FRONTEND_URL="https://clinic.test",
+        OIDC_ISSUER=ISSUER,
+        OIDC_CLIENT_ID=CLIENT,
+        OIDC_CLIENT_SECRET="test-only",
+    )
+    for module in (oidc, auth):
+        monkeypatch.setattr(module, "get_settings", lambda: settings)
+        monkeypatch.setattr(module, "get_session_factory", lambda: factory)
+    oidc.client.cache_clear()
+    signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    sub, clinic = str(uuid4()), str(uuid4())
+    data = dict(
+        clinic=clinic,
+        selected=None,
+        refresh=[],
+        exchanges=0,
+        logout=False,
+        scope="openid email organizations offline_access",
+    )
+
+    def send(self, method, url, *, fields, bearer, basic):
+        path = url.removeprefix(ISSUER)
+        if path == "/.well-known/openid-configuration":
+            result = dict(
+                issuer=ISSUER,
+                token_endpoint=ISSUER + "/oauth/token",
+                jwks_uri=ISSUER + "/keys",
+                userinfo_endpoint=ISSUER + "/userinfo",
+                revocation_endpoint=ISSUER + "/oauth/revoke",
+                introspection_endpoint=ISSUER + "/oauth/introspect",
+                code_challenge_methods_supported=["S256"],
+                id_token_signing_alg_values_supported=["RS256"],
+                grant_types_supported=["authorization_code", "refresh_token"],
+            )
+        elif path == "/keys":
+            result = {
+                "keys": [
+                    dict(json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(signing.public_key())), kid="test")
+                ]
+            }
+        elif path == "/oauth/token":
+            assert basic and method == "POST"
+            if fields["grant_type"] == "authorization_code":
+                data["exchanges"] += 1
+                assert (
+                    urlsafe_b64encode(sha256(fields["code_verifier"].encode()).digest()).decode().rstrip("=")
+                    == data["challenge"]
+                )
+            else:
+                data["refresh"].append(fields["refresh_token"])
+            now = int(time.time())
+            claims = dict(iss=ISSUER, aud=CLIENT, sub=sub, iat=now, exp=now + 240)
+            identity = jwt.encode(
+                dict(claims, nonce=data["nonce"]), signing, "RS256", headers={"kid": "test"}
+            )
+            claims.update(
+                client_id=CLIENT, jti=str(uuid4()), scope=data["scope"], sub=data.get("subject", sub)
+            )
+            token = jwt.encode(claims, signing, "RS256", headers={"kid": "test", "typ": "at+jwt"})
+            result = dict(
+                access_token=token,
+                id_token=identity,
+                expires_in=240,
+                token_type="Bearer",
+                scope=data["scope"],
+                refresh_token="rotate-" + str(len(data["refresh"])),
+            )
+        elif path == "/userinfo":
+            assert bearer
+            if data.get("revoked"):
+                return HttpResponse(401, {}, b'{"error":"invalid_token"}')
+            result = dict(email_verified=True, email="staff@example.test", sub=sub)
+        elif path in ("/oauth/organizations", "/oauth/organizations/switch"):
+            if fields:
+                data["selected"] = fields["org_id"]
+            result = dict(
+                memberships=[dict(org_id=clinic, name="Clinic", org_role="viewer")],
+                selected_organization_id=data["selected"],
+            )
+        else:
+            assert path == "/oauth/logout" and bearer
+            data["logout"] = True
+            return HttpResponse(204, {}, b"")
+        return HttpResponse(200, {}, json.dumps(result).encode())
+
+    monkeypatch.setattr(ProviderHttp, "send", send)
+    app = FastAPI()
+    app.include_router(auth.router)
+
+    @app.api_route("/records", methods=["GET", "POST"], dependencies=[Depends(auth.require_clinical_access)])
+    def records(request: Request):
+        return {"tenant": request.state.tenant_id}
+
+    with TestClient(app, base_url="https://clinic.test", follow_redirects=False) as browser:
+        browser.cookies.set(auth.COOKIE, "legacy", domain="clinic.test")
+        assert browser.get(BASE + "/me").status_code == 401
+        assert browser.post(BASE + "/auth/login", json={}, headers=CSRF).status_code == 403
+        start = browser.get(BASE + "/oidc/start")
+        query = parse_qs(urlsplit(start.headers["location"]).query)
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["redirect_uri"] == ["https://clinic.test/api/auth-service/oidc/callback"]
+        data.update(nonce=query["nonce"][0], challenge=query["code_challenge"][0])
+        yield browser, data, BASE + "/oidc/callback?code=test&state=" + query["state"][0]
+    oidc.client.cache_clear()
+    engine.dispose()
+
+
+def test_round_trip(hosted):
+    browser, data, callback = hosted
+    assert "failed" in browser.get(callback + "x").headers["location"]
+    assert data["exchanges"] == 0
+    response = browser.get(callback)
+    assert response.headers["location"] == "https://clinic.test/"
+    assert all(flag in response.headers["set-cookie"] for flag in ("HttpOnly", "Secure", "SameSite=lax"))
+    assert "failed" in browser.get(callback).headers["location"]
+    assert data["exchanges"] == 1
+    profile = browser.get(BASE + "/me")
+    assert profile.json()["organization"] is None
+    assert browser.get("/records").status_code == 403
+    assert "token" not in profile.text and "rotate-" not in str(response.headers)
+    assert browser.post(BASE + "/oidc/switch", headers=CSRF, json={"org_id": data["clinic"]}).is_success
+    assert browser.get(BASE + "/me").json()["organization"]["org_role"] == "viewer"
+    assert browser.get("/records").json() == {"tenant": data["clinic"]}
+    assert browser.post("/records", headers=CSRF).status_code == 403
+    assert browser.post(BASE + "/auth/logout", headers=CSRF).is_success
+    assert data["logout"] and auth.COOKIE not in browser.cookies
+
+
+def test_without_offline_access(hosted):
+    browser, data, callback = hosted
+    data["scope"] = "openid email organizations"
+    browser.get(callback)
+    assert browser.get(BASE + "/me").is_success
+    assert browser.post(BASE + "/auth/refresh", headers=CSRF).status_code == 401
+    assert data["refresh"] == []
+
+
+@pytest.mark.parametrize("field,value", [("nonce", "other"), ("subject", str(uuid4())), ("scope", "openid")])
+def test_invalid_grant(hosted, field, value):
+    browser, data, callback = hosted
+    data[field] = value
+    assert "failed" in browser.get(callback).headers["location"]
+    assert browser.get(BASE + "/me").status_code == 401
+
+
+def test_rotation_and_revocation(hosted, monkeypatch):
+    browser, data, callback = hosted
+    browser.get(callback)
+    read = oidc.session
+    barrier = Barrier(2)
+
+    def overlap(key, *, replace=None):
+        row = read(key, replace=replace)
+        if replace is None:
+            barrier.wait(timeout=5)
+        return row
+
+    monkeypatch.setattr(oidc, "session", overlap)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: browser.post(BASE + "/auth/refresh", headers=CSRF), range(2)))
+    assert all(r.is_success and "token" not in r.text for r in results)
+    assert data["refresh"] == ["rotate-0"]
+    monkeypatch.setattr(oidc, "session", read)
+    data["revoked"] = True
+    assert browser.get(BASE + "/me").status_code == 401
+    assert browser.get(BASE + "/me").status_code == 401
+    assert data["refresh"] == ["rotate-0", "rotate-1"]
