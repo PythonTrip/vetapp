@@ -6,6 +6,8 @@
 !apps/api/alembic/**
 !apps/api/src/
 !apps/api/src/**
+!apps/api/vendor/
+!apps/api/vendor/**
 !apps/bot_builder/pyproject.toml
 !apps/bot_builder/src/
 !apps/bot_builder/src/**
