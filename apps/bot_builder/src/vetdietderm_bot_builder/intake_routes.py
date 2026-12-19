@@ -119,7 +119,7 @@ def read_intake(request: Request, db: DB) -> IntakeRead:
 def write(body: IntakeWrite, request: Request, db: DB, publish: bool):
     clinic_bots.require_bot_admin(request.state.user)
     clinic = UUID(str(request.state.tenant_id))
-    if body.draft.routes or body.draft.introductions or any(
+    if body.draft.routes or body.draft.introductions or body.draft.forms or any(
         step.file_ids or step.document or step.target.startswith("/") or any(
             o.target.startswith(("/", "https://")) for o in step.options
         ) for step in body.draft.steps.values()
@@ -134,7 +134,7 @@ def write(body: IntakeWrite, request: Request, db: DB, publish: bool):
     if row.revision != body.revision:
         db.rollback()
         return conflict_error(request, "stale_revision", "Черновик изменён в другой вкладке.")
-    if row.definition.get("workspace") or row.definition.get("routes") or row.definition.get("questionnaire_starts"):
+    if any(row.definition.get(field) for field in ("workspace", "routes", "questionnaire_starts", "forms")):
         raise HTTPException(409, "Откройте актуальный конструктор диалогов.")
     commands = entries(db, clinic)
     if publish:

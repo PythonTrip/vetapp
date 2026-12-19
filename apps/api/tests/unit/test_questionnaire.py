@@ -3,7 +3,7 @@ from fastapi import HTTPException
 
 from vetdietderm_bot_builder.builder import validate_questionnaire
 from vetdietderm_bot_builder.intake_flow import (
-    IntakeEvent, IntakeFlow, IntakeState, advance, confirmed_intake, enter,
+    IntakeEvent, IntakeFlow, IntakeState, SharedForm, advance, confirmed_intake, enter, present, validate_flow,
 )
 
 
@@ -61,3 +61,29 @@ def test_questionnaire_requires_separate_sequential_questions_and_handoff(questi
     with pytest.raises(HTTPException, match="/survey") as exc:
         validate_questionnaire(flow, "survey")
     assert exc.value.status_code == 422
+
+
+def test_shared_form_uses_pinned_questions_and_custom_receipt(questionnaire_flow):
+    flow = questionnaire_flow
+    flow.forms["appetite"] = SharedForm.model_validate({
+        "title": "Аппетит",
+        "questions": [{"text": "Как аппетит?", "options": ["Нормальный", "Снижен"]},
+                      {"text": "Что заметили?", "options": []}],
+    })
+    flow.steps["survey_choice"].form_id = "appetite"
+    flow.steps["survey_text"].form_id = "appetite"
+    flow.steps["survey_review"].success_text = "Врач получит ваши ответы."
+    assert validate_flow(flow, ["survey"]) is None
+    pinned = IntakeFlow.model_validate_json(flow.model_dump_json())
+
+    flow.steps["survey_choice"].options[0].target = "survey_review"
+    assert validate_flow(flow, ["survey"]).field == "form_id"
+
+    state = IntakeState(path=[])
+    enter(pinned, state, pinned.first)
+    for kind, value in (("button", "option-1"), ("text", "Ест меньше"), ("button", "confirm")):
+        assert advance(pinned, state, IntakeEvent(kind=kind, value=value))
+    result = confirmed_intake(pinned, state)
+    assert result.reason is None
+    assert [answer.value for answer in result.answers] == ["Снижен", "Ест меньше"]
+    assert present(pinned, state).text == "Врач получит ваши ответы."

@@ -33,8 +33,23 @@ def test_old_workspaces_keep_their_fingerprint():
         "fallback": {"enabled": False, "reply_document": plain_document("Help")},
         "flow": {"first": "", "steps": {}},
     })
-    serialized = config.model_dump_json().replace(',"plugin":null', "")
+    serialized = config.model_dump_json(exclude={"flow": {"forms"}}).replace(',"plugin":null', "")
     assert fingerprint(config) == sha256(serialized.encode()).hexdigest()
+
+
+def test_workspace_can_publish_a_form_library_without_routes():
+    config = Workspace.model_validate({
+        "commands": DEFAULTS,
+        "fallback": {"enabled": False, "reply_document": plain_document("Help")},
+        "flow": {"first": "", "steps": {}, "forms": {
+            "symptoms": {"title": "Симптомы", "questions": [{"text": "Что заметили?", "options": []}]},
+        }},
+    })
+    validate(config, None)
+    config.flow.forms["symptoms"].questions[0].options = ["Зуд"]
+    with pytest.raises(HTTPException) as exc:
+        validate(config, None)
+    assert exc.value.status_code == 422
 
 
 def test_legacy_replacement_retains_plugin_only_when_omitted():

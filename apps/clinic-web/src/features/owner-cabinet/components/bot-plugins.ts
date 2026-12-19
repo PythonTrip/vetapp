@@ -1,83 +1,89 @@
-import { isSurvey, newSurvey, writeSurvey } from "./questionnaire";
-import { installScenario, scenarioState, visitScenario } from "./clinical-scenarios";
-import { builtin, callback, entries, sync, type Command, type Draft } from "./dialogue";
-
-export type PluginType = NonNullable<Command["plugin"]>["type"];
+import { builtin, callback, entries, sync, type Command, type Draft, type Key } from "./dialogue";
+import type { ScenarioStep, SharedForm } from "./scenario-model";
 
 export const plugins = {
-  welcome: { name: "start", title: "Приветствие и первый контакт", description: "Встречает владельца и показывает кнопки записи и прайса.", text: "Здравствуйте! Чем мы можем помочь вашему питомцу?" },
-  questionnaire: { name: "survey", title: "Анкета", description: "Собирает ответы текстом или кнопками и отправляет их в клинику.", text: "" },
-  price: { name: "price", title: "Прайс-лист", description: "Показывает стоимость услуг клиники.", text: "" },
-  visit: { name: "visit", title: "Запись на приём", description: "Собирает данные о питомце и передаёт запрос на запись сотруднику.", text: visitScenario.title },
-  message: { name: "message", title: "Сообщение", description: "Отвечает на команду текстом или файлом.", text: "" },
-  contact: { name: "contact", title: "Связь с клиникой", description: "Предлагает написать сотруднику клиники.", text: "Нажмите кнопку, чтобы связаться с клиникой." },
-} satisfies Record<PluginType, { name: string; title: string; description: string; text: string }>;
+  welcome: { name: "start", title: "Приветствие и первый контакт", description: "Поприветствуйте клиента и предложите быстрые действия." },
+  visit: { name: "visit", title: "Запись на приём", description: "Соберите заявку и передайте сотруднику для согласования времени." },
+  price: { name: "price", title: "Прайс-лист", description: "Покажите стоимость услуг и предложите записаться на приём." },
+  questionnaire: { name: "survey", title: "Анкета перед приёмом", description: "Соберите сведения о питомце и передайте ответы в клинику." },
+  contact: { name: "contact", title: "Связь с клиникой", description: "Предложите клиенту обратиться к сотруднику." },
+};
+export type PluginType = keyof typeof plugins;
+export type EditorState = {
+  original?: string;
+  name: string;
+  title: string;
+  enabled: boolean;
+  visible: boolean;
+  steps: ScenarioStep[];
+  formId?: string;
+  complex?: boolean;
+  stepTexts?: Record<string, string>;
+  templateForm?: { id: string; form: SharedForm };
+};
+
+export function message(text = "", buttons: Key[] = []): ScenarioStep {
+  return { type: "message", document: { version: 1, blocks: [{ text, marks: [], quote: false }] }, fileIds: [], buttons };
+}
+
+export function formKey() {
+  return "f_" + crypto.randomUUID().replaceAll("-", "").slice(0, 24);
+}
+
+export function formEditor(id: string, form?: SharedForm): EditorState {
+  return {
+    name: "", title: form?.title ?? "", visible: false, enabled: true, formId: id,
+    steps: (form?.questions ?? [{ text: "", options: [] }]).map(q => ({ ...q, type: "question" })),
+  };
+}
+
+export function newCommand(draft: Draft, occupied: string[], type?: PluginType): EditorState {
+  const template = type && plugins[type];
+  const used = new Set([...draft.commands.map(c => c.name), ...occupied, ...Object.keys(draft.flow.routes)]);
+  let name = template?.name ?? "";
+  if (template) {
+    for (let i = 2; used.has(name); i++) name = template.name + "_" + i;
+  }
+  const state: EditorState = { name, title: template?.title ?? "", enabled: true, visible: true, steps: [message()] };
+  const actions: Key[] = [];
+  function link(target: string, label: string) {
+    if (draft.commands.some(c => c.name === target && c.enabled !== false))
+      actions.push({ action: "command", id: crypto.randomUUID(), command_name: target, row: actions.length, order: 0, label });
+  }
+  if (type === "welcome" || type === "contact" || type === "price") {
+    if (type !== "contact") link("visit", "Записаться на приём");
+    if (type === "welcome") link("price", "Посмотреть цены");
+    if (type !== "price" || !actions.length) {
+      actions.push({ action: "contact_clinic", id: crypto.randomUUID(), row: actions.length, order: 0, label: "Написать в клинику" });
+    }
+    state.steps = [message(type === "price" ? "Стоимость услуг клиники" : type === "contact"
+      ? "Нажмите кнопку, чтобы связаться с сотрудником." : "Здравствуйте! Чем мы можем помочь вам и вашему питомцу?", actions)];
+  }
+  if (type === "visit" || type === "questionnaire") {
+    const visit = type === "visit";
+    const id = formKey();
+    state.templateForm = { id, form: { title: "Перед первым приёмом", questions: [
+      { text: "Как зовут вашего питомца?", options: [] },
+      { text: "Кто ваш питомец?", options: ["Собака", "Кошка", "Другой"] },
+      { text: "Что беспокоит питомца?", options: [] },
+    ] } };
+    state.steps = [
+      message(visit ? "Ответьте на несколько вопросов, чтобы оставить заявку на приём." : "Расскажите о вашем питомце."),
+      { type: "form", formId: id },
+    ];
+    if (visit) state.steps.push({ type: "question", text: "Когда вам удобно прийти?", options: [] });
+    state.steps.push({ type: "handoff", text: "Проверьте ответы перед отправкой в клинику." },
+      message(visit ? "Спасибо! Администратор напишет вам в этом чате, чтобы согласовать время." : "Анкета отправлена. Спасибо!"));
+  }
+  return state;
+}
+
+export function formUsers(draft: Draft, id: string) {
+  return [...new Set(Object.values(draft.flow.steps).filter(s => s.form_id === id).map(s => "/" + s.owner))];
+}
 
 function routeKeys(command: Command) {
   return new Set([command.name, ...(command.buttons ?? []).map(button => callback(button, command.name))]);
-}
-
-function hasDialogue(draft: Draft, command: Command) {
-  const keys = routeKeys(command);
-  return [...keys].some(key => Object.hasOwn(draft.flow.routes, key) || draft.flow.entry === key) ||
-    draft.flow.introductions.includes(command.name) ||
-    Object.values(draft.flow.steps).some(step => step.owner === command.name);
-}
-
-export function pluginType(draft: Draft, name: string): PluginType | "legacy" {
-  const command = entries(draft).find(item => item.name === name);
-  if (!command) return "legacy";
-  if (name === "visit" && (!command.plugin || command.plugin.type === "visit")) {
-    const state = scenarioState({ draft, occupied: [] }, visitScenario);
-    if (state === "on" || state === "off") return "visit";
-  }
-  if (command.plugin?.type === "questionnaire") return isSurvey(draft, name) ? "questionnaire" : "legacy";
-  if (hasDialogue(draft, command)) return "legacy";
-  if (command.plugin && command.plugin.type !== "visit") return command.plugin.type;
-  return name === "start" ? "welcome" : "message";
-}
-
-export function addPlugin(draft: Draft, type: PluginType, occupied: string[]): { draft: Draft; name: string } {
-  const plugin = plugins[type];
-  let name = plugin.name;
-  const singleton = type === "welcome" || type === "visit";
-  const reserved = new Set([
-    ...occupied,
-    ...draft.commands.map(command => command.name),
-    ...Object.keys(draft.flow.routes),
-    draft.flow.entry,
-    ...draft.flow.introductions,
-    ...Object.values(draft.flow.steps).map(step => step.owner),
-  ]);
-  if (singleton) {
-    if (!occupied.includes(name) && pluginType(draft, name) === type) return { draft, name };
-    if (reserved.has(name) || (type === "visit" && scenarioState({ draft, occupied }, visitScenario) === "occupied")) {
-      throw new Error(`Команда /${name} уже используется действующим сценарием.`);
-    }
-  } else {
-    for (let suffix = 2; reserved.has(name); suffix++) name = `${plugin.name}_${suffix}`;
-  }
-  if (draft.commands.length >= 100) throw new Error("Можно сохранить не более 100 команд.");
-
-  const next = structuredClone(draft);
-  const metadata = { type, version: 1 as const, settings: {} };
-  if (type === "visit") {
-    installScenario(next, visitScenario);
-    next.commands[next.commands.length - 1].plugin = metadata;
-  } else {
-    next.commands.push({
-      name,
-      menu_label: plugin.title,
-      enabled: true,
-      show_in_menu: true,
-      plugin: metadata,
-      reply_document: { version: 1, blocks: [{ text: plugin.text, marks: [], quote: false }] },
-      buttons: type === "contact" ? [{
-        id: crypto.randomUUID(), label: "Написать в клинику", action: "contact_clinic", order: 0, row: 0,
-      }] : [],
-    });
-  }
-  return { draft: type === "questionnaire" ? writeSurvey(next, name, newSurvey()) : sync(next), name };
 }
 
 export function removeCommand(draft: Draft, name: string): Draft {

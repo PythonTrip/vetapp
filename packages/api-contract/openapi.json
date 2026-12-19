@@ -6273,6 +6273,29 @@
         "title": "FoodUpdate",
         "type": "object"
       },
+      "FormQuestion": {
+        "properties": {
+          "options": {
+            "items": {
+              "maxLength": 80,
+              "type": "string"
+            },
+            "maxItems": 12,
+            "title": "Options",
+            "type": "array"
+          },
+          "text": {
+            "maxLength": 4096,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "FormQuestion",
+        "type": "object"
+      },
       "FormulaSuggestionOption": {
         "properties": {
           "allowed_weight_bases": {
@@ -6583,6 +6606,15 @@
             "title": "First",
             "type": "string"
           },
+          "forms": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,31}$": {
+                "$ref": "#/components/schemas/SharedForm"
+              }
+            },
+            "title": "Forms",
+            "type": "object"
+          },
           "introductions": {
             "items": {
               "type": "string"
@@ -6756,6 +6788,11 @@
             "title": "File Ids",
             "type": "array"
           },
+          "form_id": {
+            "default": "",
+            "title": "Form Id",
+            "type": "string"
+          },
           "label": {
             "default": "",
             "maxLength": 80,
@@ -6778,6 +6815,12 @@
           "owner": {
             "default": "",
             "title": "Owner",
+            "type": "string"
+          },
+          "success_text": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Success Text",
             "type": "string"
           },
           "target": {
@@ -9028,6 +9071,29 @@
         ],
         "title": "Sex",
         "type": "string"
+      },
+      "SharedForm": {
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/FormQuestion"
+            },
+            "maxItems": 399,
+            "title": "Questions",
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 80,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "questions"
+        ],
+        "title": "SharedForm",
+        "type": "object"
       },
       "SizeClassOptionRead": {
         "properties": {

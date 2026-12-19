@@ -5245,6 +5245,13 @@ export interface components {
             subcategory?: string | null;
             type?: components["schemas"]["FoodType"] | null;
         };
+        /** FormQuestion */
+        FormQuestion: {
+            /** Options */
+            options?: string[];
+            /** Text */
+            text: string;
+        };
         /** FormulaSuggestionOption */
         FormulaSuggestionOption: {
             /** Allowed Weight Bases */
@@ -5363,6 +5370,10 @@ export interface components {
             entry?: string;
             /** First */
             first: string;
+            /** Forms */
+            forms?: {
+                [key: string]: components["schemas"]["SharedForm"];
+            };
             /** Introductions */
             introductions?: string[];
             /** Routes */
@@ -5428,6 +5439,11 @@ export interface components {
             /** File Ids */
             file_ids?: string[];
             /**
+             * Form Id
+             * @default
+             */
+            form_id?: string;
+            /**
              * Label
              * @default
              */
@@ -5441,6 +5457,11 @@ export interface components {
              * @default
              */
             owner?: string;
+            /**
+             * Success Text
+             * @default
+             */
+            success_text?: string;
             /**
              * Target
              * @default
@@ -6241,6 +6262,13 @@ export interface components {
          * @enum {string}
          */
         Sex: "male" | "female" | "unspecified";
+        /** SharedForm */
+        SharedForm: {
+            /** Questions */
+            questions: components["schemas"]["FormQuestion"][];
+            /** Title */
+            title: string;
+        };
         /** SizeClassOptionRead */
         SizeClassOptionRead: {
             /** Code */

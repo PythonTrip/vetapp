@@ -11,7 +11,7 @@ from vetdietderm_api.owners.models import ClinicBot, ClinicBotCommandFile
 from vetdietderm_api.owners.command_replies import reply_parse_mode
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_bot_builder.intake_flow import (
-    IntakeEvent, IntakeFlow, IntakeState, advance, confirmed_intake, enter, present,
+    IntakeEvent, IntakeFlow, IntakeState, advance, confirmed_intake, enter, handoff_success_text, present,
 )
 from vetdietderm_bot_builder.models import IntakeDraft, IntakeRun, IntakeVersion
 
@@ -108,7 +108,8 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
         run.result = result.model_dump(mode="json")
         lines = [f"{a.label}: {a.value}" for a in result.answers]
         reason = f"Причина: {result.reason or 'не указана'}"
-        if not questionnaire and reason not in lines:
+        has_form = any(flow.steps[visit.step].form_id for visit in state.current_branch())
+        if not questionnaire and (result.reason is not None or not has_form) and reason not in lines:
             lines.insert(0, reason)
         db.add(ConversationMessage(
             clinic_id=bot.clinic_id, conversation_uuid=conversation.uuid, direction="outbound",
@@ -119,7 +120,8 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
         db.add(ConversationMessage(
             clinic_id=bot.clinic_id, conversation_uuid=conversation.uuid, direction="outbound",
             channel="telegram", origin="telegram", occurred_at=utc_now(), author_label=BOT_AUTHOR,
-            telegram_chat_id=chat_id, target_bot_id=event.bot_id, body=CONTACT_ACKNOWLEDGEMENT,
+            telegram_chat_id=chat_id, target_bot_id=event.bot_id,
+            body=handoff_success_text(flow, state) or CONTACT_ACKNOWLEDGEMENT,
             edit_target_id=event.callback_message_id,
             delivery_status="queued", idempotency_key=f"handoff-ack:{run.uuid}",
         ))
@@ -128,7 +130,7 @@ def guided_transition(db: Session, bot: ClinicBot, conversation: ClinicConversat
     keyboard = [[{"text": b.text, **({"url": b.url} if b.url else {
         "callback_data": f"intake:{run.cursor}:{b.value}"})}] for b in prompt.buttons]
     step = flow.steps[state.path[-1].step]
-    message = step.action == "message" and state.status == "active"
+    message = (step.action, state.status) in (("message", "active"), ("end", "ended"))
     mode = reply_parse_mode(step.document) if message and step.document else None
     files = step.file_ids if message else []
     if files and not group:

@@ -16,6 +16,16 @@ class Option(BaseModel):
     target: str = ""
 
 
+class FormQuestion(BaseModel):
+    text: Text
+    options: list[Label] = Field(default_factory=list, max_length=12)
+
+
+class SharedForm(BaseModel):
+    title: Label
+    questions: list[FormQuestion] = Field(max_length=399)
+
+
 class IntakeStep(BaseModel):
     name: Label
     action: Literal["message", "choice", "question", "handoff", "transition", "end"]
@@ -26,6 +36,8 @@ class IntakeStep(BaseModel):
     document: ReplyDocument | None = None
     file_ids: list[UUID] = Field(default_factory=list, max_length=5)
     options: list[Option] = Field(default_factory=list, max_length=12)
+    form_id: str = ""
+    success_text: Text = ""
 
 
 class IntakeFlow(BaseModel):
@@ -34,6 +46,7 @@ class IntakeFlow(BaseModel):
     steps: dict[Key, IntakeStep] = Field(max_length=400)
     routes: dict[str, str] = Field(default_factory=dict, max_length=200)
     introductions: list[str] = Field(default_factory=list)
+    forms: dict[Key, SharedForm] = Field(default_factory=dict)
 
     def starts(self) -> dict[str, str]:
         return self.routes or ({self.entry: self.first} if self.entry else {})
@@ -58,7 +71,57 @@ class FieldIssue(BaseModel):
     message: str
 
 
+def validate_forms(flow: IntakeFlow) -> FieldIssue | None:
+    for form in flow.forms.values():
+        if not form.title.strip() or not form.questions:
+            return FieldIssue(field="forms", message="Укажите название и добавьте вопросы анкеты.")
+        for question in form.questions:
+            options = {option.strip() for option in question.options}
+            if not question.text.strip() or (question.options and (
+                "" in options or len(options) < 2 or len(options) != len(question.options)
+            )):
+                return FieldIssue(field="forms", message="Введите вопрос и от двух до двенадцати уникальных вариантов, если они нужны.")
+    return None
+
+
+def validate_form_steps(flow: IntakeFlow, edges: dict[str, list[str]]) -> FieldIssue | None:
+    linked = {key: step for key, step in flow.steps.items() if step.form_id}
+    incoming: dict[str, list[str]] = {key: [] for key in linked}
+    for key, targets in edges.items():
+        for target in set(targets) & linked.keys():
+            incoming[target].append(key)
+    visited: set[str] = set()
+    for root, step in linked.items():
+        if any(flow.steps[key].form_id == step.form_id for key in incoming[root]):
+            continue
+        form = flow.forms.get(step.form_id)
+        issue = FieldIssue(step=root, field="form_id", message="Проверьте последовательность вопросов анкеты.")
+        if form is None:
+            return issue
+        cursor = root
+        previous = None
+        for question in form.questions:
+            current = linked.get(cursor)
+            expected_action = "choice" if question.options else "question"
+            if (current is None or current.form_id != step.form_id or cursor in visited
+                    or current.action != expected_action or current.text != question.text
+                    or [option.text for option in current.options] != question.options
+                    or (expected_action == "choice" and len({option.target for option in current.options}) != 1)
+                    or (previous is not None and (incoming[cursor] != [previous] or cursor in flow.starts().values()))):
+                return issue
+            visited.add(cursor)
+            previous, cursor = cursor, current.options[0].target if question.options else current.target
+        if cursor in linked and linked[cursor].form_id == step.form_id:
+            return issue
+    for key in linked.keys() - visited:
+        return FieldIssue(step=key, field="form_id", message="Уберите цикл из вопросов анкеты.")
+    return None
+
+
 def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | None:
+    issue = validate_forms(flow)
+    if issue:
+        return issue
     if entries is not None and (not flow.starts() or any(k not in entries for k in flow.starts())):
         return FieldIssue(field="entry", message="Выберите доступную команду или кнопку запуска.")
     if flow.first not in flow.steps or any(k not in flow.steps for k in flow.routes.values()):
@@ -69,7 +132,9 @@ def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | N
             return FieldIssue(step=key, field=field, message=message)
         if not step.name.strip():
             return error("name", "Укажите название шага.")
-        if step.action != "transition" and not step.text.strip() and not (step.action == "message" and step.file_ids):
+        if step.action != "transition" and not step.text.strip() and not (
+            step.action in ("message", "end") and step.file_ids
+        ):
             return error("text", "Введите текст шага.")
         if step.action in ("choice", "question") and not step.label.strip():
             return error("label", "Укажите подпись ответа.")
@@ -97,6 +162,9 @@ def validate_flow(flow: IntakeFlow, entries: list[str] | None) -> FieldIssue | N
                 return error("target", "Выберите следующий шаг.")
             targets.append(step.target)
         edges[key] = targets
+    issue = validate_form_steps(flow, edges)
+    if issue:
+        return issue
     reachable = set()
     pending = list(flow.routes.values()) if flow.routes else [flow.first]
     while pending:
@@ -184,7 +252,8 @@ def confirmed_intake(flow: IntakeFlow, state: IntakeState, *, questionnaire: boo
     reason = None
     if not questionnaire:
         reason = next((v.answer.value for v in state.current_branch()
-                       if v.answer and flow.steps[v.step].action == "choice"), None)
+                       if v.answer and flow.steps[v.step].action == "choice"
+                       and not flow.steps[v.step].form_id), None)
     return ConfirmedIntake(run_id=state.run_id, reason=reason, answers=state.answers())
 
 
@@ -224,7 +293,7 @@ def present(flow: IntakeFlow, state: IntakeState) -> Prompt:
     if state.status == "cancelled":
         return Prompt(text="Опрос отменён.", buttons=[])
     if state.status == "confirmed":
-        return Prompt(text="Обращение подтверждено.", buttons=[])
+        return Prompt(text=handoff_success_text(flow, state) or "Обращение подтверждено.", buttons=[])
     if reviewing:
         text = step.text if step.action == "handoff" else "Проверьте обращение перед отправкой."
         text += "".join(f"\n{a.label}: {a.value}" for a in state.answers())
@@ -247,6 +316,11 @@ def present(flow: IntakeFlow, state: IntakeState) -> Prompt:
         buttons.append(Button(value="menu", text="Главное меню"))
     buttons.append(Button(value="cancel", text="Отменить"))
     return Prompt(text=text, buttons=buttons)
+
+
+def handoff_success_text(flow: IntakeFlow, state: IntakeState) -> str:
+    step = flow.steps[state.path[-1].step]
+    return step.success_text.strip() if step.action == "handoff" else ""
 
 
 def advance(flow: IntakeFlow, state: IntakeState, event: IntakeEvent) -> bool:

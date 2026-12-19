@@ -5,7 +5,7 @@ export type Snapshot = S["BuilderRead"];
 export type Step = S["IntakeStep"];
 export type Command = S["BotCommandWrite"];
 export type Key = NonNullable<Command["buttons"]>[number];
-export type Draft = Omit<S["Workspace"], "flow"> & { flow: Required<S["IntakeFlow"]> };
+export type Draft = Omit<S["Workspace"], "flow"> & { flow: Omit<S["IntakeFlow"], "forms"> & Required<Pick<S["IntakeFlow"], "entry" | "introductions" | "routes">> & { forms?: Record<string, { title: string; questions: { text: string; options: string[] }[] }> } };
 export const fallback = "?";
 export const callback = (b: Key, name: string) =>
   "cmd:" + (name === fallback ? "unknown:" : "") + b.id?.replaceAll("-", "");
@@ -18,9 +18,10 @@ export function normalize(input: S["Workspace"]): Draft {
   const { flow } = input;
   const routes = { ...flow.routes };
   if (!Object.keys(routes).length && flow.entry) routes[flow.entry] = flow.first;
+  const forms = Object.fromEntries(Object.entries(flow.forms ?? {}).map(([id, form]) => [id, { ...form, questions: form.questions.map(question => ({ ...question, options: question.options ?? [] })) }]));
   const d = structuredClone({
     ...input,
-    flow: { ...flow, routes, entry: flow.entry ?? "", introductions: flow.introductions ?? [] },
+    flow: { ...flow, forms, routes, entry: flow.entry ?? "", introductions: flow.introductions ?? [] },
   });
   const origin = entries(d).find(
     (c) => c.name === flow.entry || c.buttons?.some((b) => callback(b, c.name) === flow.entry),

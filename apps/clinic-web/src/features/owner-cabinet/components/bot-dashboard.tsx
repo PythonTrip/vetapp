@@ -2,20 +2,21 @@
 
 import {
   ArrowDown, ArrowUp, ChevronRight, CircleHelp, ClipboardCheck, ClipboardList, Hand, List,
-  MessageSquare, Plus, Puzzle, Settings2, Stethoscope, Trash2, UserRound,
+  Plus, Puzzle, Settings2, Stethoscope, Trash2, UserRound,
 } from "lucide-react";
 
 import { Button } from "@/shared/ui/button";
 import { Switch } from "@/shared/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 
-import { plugins, pluginType, type PluginType } from "./bot-plugins";
+import { plugins, formUsers, type PluginType } from "./bot-plugins";
 import { ClinicBotSettings } from "./clinic-bot-settings";
 import { builtin, fallback, type Draft } from "./dialogue";
 
 const tabs = {
   commands: { label: "Команды", icon: List },
   plugins: { label: "Плагины", icon: Puzzle },
+  forms: { label: "Анкеты", icon: ClipboardList },
   settings: { label: "Настройки", icon: Settings2 },
 } as const;
 
@@ -24,11 +25,11 @@ const catalog = {
   price: ClipboardList,
   visit: Stethoscope,
   questionnaire: ClipboardCheck,
-  message: MessageSquare,
+
   contact: UserRound,
 };
 
-type Tab = keyof typeof tabs;
+export type Tab = keyof typeof tabs;
 type Props = {
   notifications?: React.ReactNode;
   draft: Draft;
@@ -37,11 +38,13 @@ type Props = {
   onTab: (tab: Tab) => void;
   onEdit: (name: string) => void;
   onAdd: (type?: PluginType) => void;
+  onForm: (id?: string) => void;
+  onDeleteForm: (id: string) => void;
   onDelete: (name: string) => void;
   onChange: (draft: Draft) => void;
 };
 
-export function BotDashboard({ draft, editable, notifications, tab, onTab, onEdit, onAdd, onDelete, onChange }: Props) {
+export function BotDashboard({ draft, editable, notifications, tab, onTab, onEdit, onAdd, onForm, onDeleteForm, onDelete, onChange }: Props) {
   function move(index: number, direction: -1 | 1) {
     const commands = [...draft.commands];
     const destination = index + direction;
@@ -88,20 +91,20 @@ export function BotDashboard({ draft, editable, notifications, tab, onTab, onEdi
           <ul className="divide-y overflow-hidden rounded-xl border bg-card">
             {draft.commands.map((command, index) => {
               const { name } = command;
-              const type = pluginType(draft, name);
-              const Icon = type === "legacy" ? List : catalog[type];
+
+
               const fixed = builtin(name);
               return (
                 <li key={name} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
                   <button type="button" onClick={() => onEdit(name)}
                     className="flex min-w-40 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-2 focus-visible:outline-ring">
                     <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-                      <Icon aria-hidden="true" className="size-5" />
+                      <List aria-hidden="true" className="size-5" />
                     </span>
                     <span className="min-w-0">
                       <span className="block break-words text-sm font-semibold">{command.menu_label || "/" + name}</span>
                       <span className="block break-words text-xs text-muted-foreground">
-                        <code>/{name}</code> · {type === "legacy" ? "Диалог" : plugins[type].title}
+                        <code>/{name}</code>
                         {command.show_in_menu === false && " · Скрыта из меню"}
                       </span>
                     </span>
@@ -139,45 +142,43 @@ export function BotDashboard({ draft, editable, notifications, tab, onTab, onEdi
       </TabsContent>
 
       <TabsContent value="plugins" className="space-y-4">
-        <div>
-          <h2 className="text-lg font-semibold">Каталог плагинов</h2>
-          <p className="text-sm text-muted-foreground">Добавьте готовый сценарий и настройте его для клиники.</p>
-        </div>
+        <div><h2 className="text-lg font-semibold">Плагины</h2>
+          <p className="text-sm text-muted-foreground">Выберите готовый сценарий и настройте его под клинику. Существующие команды сохранятся.</p></div>
         <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {(Object.keys(catalog) as PluginType[]).map((type) => {
-            const { title, description, name } = plugins[type];
+          {(Object.keys(plugins) as PluginType[]).map(type => {
             const Icon = catalog[type];
-            const existing = draft.commands.filter((command) => pluginType(draft, command.name) === type);
-            const installed = type === "welcome" || type === "visit" ? existing[0] : undefined;
-            return (
-              <li key={type} className="flex flex-col items-start gap-3 rounded-xl border bg-card p-5">
-                <div className="flex w-full items-center justify-between gap-2">
-                  <span className="grid size-10 place-items-center rounded-lg bg-primary/10 text-primary">
-                    <Icon aria-hidden="true" className="size-5" />
-                  </span>
-                  {!existing.length && <code className="text-xs text-muted-foreground">/{name}</code>}
-                </div>
-                <div className="flex-1 space-y-1">
-                  <h3 className="font-semibold">{title}</h3>
-                  <p className="text-sm text-muted-foreground">{description}</p>
-                  {!installed && existing.length > 0 && <div className="flex flex-wrap gap-x-3 gap-y-1">
-                    {existing.map(command => <button key={command.name} onClick={() => onEdit(command.name)}
-                      className="break-all font-mono text-xs text-primary hover:underline">/{command.name}</button>)}
-                  </div>}
-                </div>
-                {installed ? (
-                  <Button variant="outline" aria-label={`Открыть плагин «${title}»`}
-                    onClick={() => onEdit(installed.name)}>Открыть<ChevronRight /></Button>
-                ) : (
-                  <Button variant="outline" aria-label={`Добавить плагин «${title}»`}
-                    disabled={!editable} onClick={() => onAdd(type)}><Plus />Добавить</Button>
-                )}
-              </li>
-            );
+            const plugin = plugins[type];
+            return <li key={type} className="flex flex-col items-start gap-3 rounded-xl border bg-card p-5">
+              <span className="grid size-10 place-items-center rounded-lg bg-primary/10 text-primary"><Icon className="size-5" /></span>
+              <h3 className="font-semibold">{plugin.title}</h3>
+              <p className="flex-1 text-sm text-muted-foreground">{plugin.description}</p>
+              <Button variant="outline" aria-label={`Использовать плагин «${plugin.title}»`} disabled={!editable} onClick={() => onAdd(type)}><Plus />Использовать</Button>
+            </li>;
           })}
         </ul>
       </TabsContent>
 
+      <TabsContent value="forms" className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div><h2 className="text-lg font-semibold">Анкеты</h2>
+            <p className="text-sm text-muted-foreground">После публикации вопросы обновятся во всех связанных командах.</p></div>
+          {editable && <Button onClick={() => onForm()}><Plus />Создать анкету</Button>}
+        </div>
+        <div className="divide-y rounded-xl border bg-card">
+          {!Object.keys(draft.flow.forms ?? {}).length && <p className="p-5 text-sm text-muted-foreground">Создайте анкету, чтобы использовать одни и те же вопросы в нескольких сценариях.</p>}
+          {Object.entries(draft.flow.forms ?? {}).map(([id, form]) => {
+            const used = formUsers(draft, id);
+            return <div key={id} className="flex items-center gap-3 p-4">
+              <button className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={() => onForm(id)}>
+                <ClipboardList className="size-5 text-primary" />
+                <span className="flex-1 break-words"><strong>{form.title}</strong><span className="block text-sm text-muted-foreground">{form.questions.length} вопр. · {used.join(", ") || "Не используется"}</span></span>
+                <ChevronRight className="size-4" />
+              </button>
+              {editable && !used.length && <Button size="icon" variant="ghost" aria-label={"Удалить анкету " + form.title} onClick={() => onDeleteForm(id)}><Trash2 /></Button>}
+            </div>;
+          })}
+        </div>
+      </TabsContent>
       <TabsContent value="settings" className="grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <section className="space-y-3">
           <h2 className="text-lg font-semibold">Подключение бота</h2>

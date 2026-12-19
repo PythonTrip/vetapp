@@ -119,12 +119,13 @@ export function Simulator({
     if (result.result) {
       const summary = result.result.answers.map((a) => a.label + ": " + a.value);
       const reason = "Причина: " + (result.result.reason || "не указана");
-      if (!questionnaire && !summary.includes(reason)) summary.unshift(reason);
+      const includesForm = state.path.some(visit => d.flow.steps[visit.step]?.form_id);
+      if (!questionnaire && (result.result.reason || !includesForm) && !summary.includes(reason)) summary.unshift(reason);
       push({ staff: true, text: "Требует ответа\n" + summary.join("\n") });
       push({ text: ack });
       return;
     }
-    const message = state.status === "active" && step.action === "message";
+    const message = step.action === "end" && state.status === "ended" || state.status === "active" && step.action === "message";
     push({
       prompt: true,
       ...(message && step.document ? await render(step.document) : { text: prompt.text }),

@@ -15,7 +15,7 @@ from vetdietderm_api.owners.schemas import (
     BotCommandWrite, CommandReplyFile, CommandUrlButton, UnknownCommandReplyWrite,
 )
 from vetdietderm_api.owners.sessions import DB
-from vetdietderm_bot_builder.intake_flow import IntakeFlow, validate_flow
+from vetdietderm_bot_builder.intake_flow import IntakeFlow, validate_flow, validate_forms
 from vetdietderm_bot_builder.models import IntakeDraft, IntakeVersion
 
 router = APIRouter(prefix="/clinic-bot/builder", dependencies=[Depends(require_clinical_access)])
@@ -52,9 +52,14 @@ def live(db: DB, clinic: UUID) -> Workspace:
 
 
 def fingerprint(config: Workspace) -> str:
-    # Preserve the fingerprint of configurations saved before plugin metadata existed.
-    excluded = {index: {"plugin"} for index, command in enumerate(config.commands) if command.plugin is None}
-    return sha256(config.model_dump_json(exclude={"commands": excluded}).encode()).hexdigest()
+    # Preserve fingerprints when new configuration fields have their defaults.
+    commands = {index: {"plugin"} for index, command in enumerate(config.commands) if command.plugin is None}
+    steps = {key: {field for field in ("form_id", "success_text") if not getattr(step, field)}
+             for key, step in config.flow.steps.items()}
+    flow = {"steps": steps}
+    if not config.flow.forms:
+        flow["forms"] = True
+    return sha256(config.model_dump_json(exclude={"commands": commands, "flow": flow}).encode()).hexdigest()
 
 
 def attachments(db: DB, clinic: UUID, config: Workspace, lock: bool = False, allow_missing: bool = False):
@@ -67,7 +72,7 @@ def attachments(db: DB, clinic: UUID, config: Workspace, lock: bool = False, all
                        (ClinicBotUnknownReplyFile, set(config.fallback.file_ids))):
         query = select(model).where(model.clinic_id == clinic, model.uuid.in_(ids))
         rows = list(db.scalars(query.with_for_update() if lock else query))
-        if not allow_missing and (len(rows) != len(ids) or any(r.uuid in steps and r.command_uuid for r in rows)):
+        if not allow_missing and len(rows) != len(ids):
             raise HTTPException(422, "Файл не найден. Загрузите его заново.")
         files.extend(CommandReplyFile.model_validate(r) for r in rows)
     return files
@@ -116,6 +121,9 @@ def validate(config: Workspace, bot: ClinicBot | None):
             if button.id and not isinstance(button, CommandUrlButton):
                 entries.add(bot_commands.command_callback_data(button.id, unknown_reply=source is config.fallback))
     if not flow.steps and not flow.starts() and not flow.introductions:
+        issue = validate_forms(flow)
+        if issue:
+            raise HTTPException(422, issue.message)
         return
     if set(flow.introductions) - (names & flow.starts().keys()):
         raise HTTPException(422, "Укажите первый шаг после сообщения.")
@@ -128,7 +136,7 @@ def validate(config: Workspace, bot: ClinicBot | None):
         for target in [step.target, *(o.target for o in step.options)]:
             if target.startswith("/") and target[1:] not in enabled:
                 raise HTTPException(422, f"{step.name} · Выберите активную команду.")
-        if step.action != "message" and (step.document or step.file_ids):
+        if step.action not in ("message", "end") and (step.document or step.file_ids):
             raise HTTPException(422, "Вложение доступно только для сообщения.")
         if step.document:
             step.text = render_reply(step.document, allow_empty=bool(step.file_ids)).reply_text
@@ -213,6 +221,9 @@ def save(body: BuilderWrite, request: Request, db: DB) -> BuilderRead:
         row.revision += 1
         if body.publish:
             definition["retained_files"] = [str(key) for s in config.flow.steps.values() for key in s.file_ids]
+            for key in {key for step in config.flow.steps.values() for key in step.file_ids}:
+                file = db.get_one(ClinicBotCommandFile, key)
+                file.command_uuid = None
             starts = config.flow.starts()
             questionnaire_starts = [
                 starts[command.name.lower()] for command in config.commands
