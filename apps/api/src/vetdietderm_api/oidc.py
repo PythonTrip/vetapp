@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import delete
 from syndex_id import SyndexIdClient, SyndexIdError, TokenRejected, TokenSet
 
@@ -33,7 +33,10 @@ def callback_url() -> str:
 
 def digest(key: str) -> str:
     cfg = get_settings()
-    return sha256(f"{cfg.OIDC_ISSUER}\0{cfg.OIDC_CLIENT_ID}\0{key}".encode()).hexdigest()
+    namespace = f"{cfg.OIDC_ISSUER}\0{cfg.OIDC_CLIENT_ID}"
+    if cfg.BFF_SCOPES == "openid":
+        namespace += "\0openid"
+    return sha256(f"{namespace}\0{key}".encode()).hexdigest()
 
 
 @lru_cache
@@ -53,6 +56,10 @@ def cookie(response, name, key, ttl):
 
 
 def start():
+    return begin_login(embedded=False)
+
+
+def begin_login(*, embedded: bool):
     if not enabled():
         raise HTTPException(404)
     client()  # Validate configuration before redirecting the browser.
@@ -65,33 +72,38 @@ def start():
         nonce=secrets.token_urlsafe(32),
         expires=time.time() + 600,
     )
-    query = urlencode(
-        dict(
-            client_id=cfg.OIDC_CLIENT_ID,
-            redirect_uri=callback_url(),
-            response_type="code",
-            scope="openid email profile organizations offline_access",
-            state=flow.state,
-            nonce=flow.nonce,
-            code_challenge_method="S256",
-            code_challenge=urlsafe_b64encode(sha256(flow.verifier.encode()).digest()).decode().rstrip("="),
-        )
+    fields = dict(
+        client_id=cfg.OIDC_CLIENT_ID,
+        redirect_uri=callback_url(),
+        response_type="code",
+        scope=cfg.BFF_SCOPES,
+        state=flow.state,
+        nonce=flow.nonce,
+        code_challenge_method="S256",
+        code_challenge=urlsafe_b64encode(sha256(flow.verifier.encode()).digest()).decode().rstrip("="),
     )
     with get_session_factory()() as db:
         db.execute(delete(OidcLogin).where(OidcLogin.expires <= time.time()))
         db.add(flow)
         db.commit()
-    response = RedirectResponse(
-        cfg.OIDC_ISSUER.rstrip("/") + "/oauth/authorize?" + query, 303, headers=HEADERS
-    )
+    issuer = cfg.OIDC_ISSUER.rstrip("/")
+    if embedded:
+        response = JSONResponse({
+            "action": issuer + "/oauth/embedded",
+            "fields": fields,
+            "recovery": issuer + "/oauth/recover?" + urlencode({"client_id": cfg.OIDC_CLIENT_ID}),
+        }, headers=HEADERS)
+    else:
+        response = RedirectResponse(issuer + "/oauth/authorize?" + urlencode(fields), 303, headers=HEADERS)
     cookie(response, FLOW, key, 600)
     return response
 
 
 def store(row: OidcSession, tokens: TokenSet):
     access = client().validate_access_token(tokens.access_token)
-    scopes = access.scopes.intersection(tokens.scope.split())
-    if access.sub != row.subject or not REQUIRED <= scopes:
+    requested = get_settings().BFF_SCOPES.split()
+    scopes = access.scopes.intersection(tokens.scope.split(), requested)
+    if access.sub != row.subject or not REQUIRED.intersection(requested) <= scopes:
         raise TokenRejected("grant")
     row.access_token = tokens.access_token
     row.access_expires = access.exp
@@ -102,7 +114,9 @@ def store(row: OidcSession, tokens: TokenSet):
 
 def identity(row: OidcSession):
     info = client().userinfo(access_token=row.access_token)
-    if info.sub != row.subject or not info.email or not info.email_verified:
+    if info.sub != row.subject:
+        raise TokenRejected("subject")
+    if get_settings().BFF_SCOPES != "openid" and (not info.email or not info.email_verified):
         raise TokenRejected("identity")
     return info
 
@@ -119,8 +133,6 @@ def callback(request: Request):
         if (
             not flow
             or flow.expires <= time.time()
-            or "error" in query
-            or len(query.getlist("code")) != 1
             or len(query.getlist("state")) != 1
             or not secrets.compare_digest(flow.state.encode(), query["state"].encode())
         ):
@@ -128,6 +140,9 @@ def callback(request: Request):
         verifier, nonce = flow.verifier, flow.nonce
         db.delete(flow)
         db.commit()
+        failure.delete_cookie(FLOW)
+        if "error" in query or len(query.getlist("code")) != 1 or not query["code"]:
+            return failure
         key = secrets.token_urlsafe(32)
         try:
             tokens = client().exchange_code(code=query["code"], code_verifier=verifier)
@@ -146,6 +161,7 @@ def callback(request: Request):
         ttl = int(row.expires - time.time())
         db.commit()
     response = RedirectResponse(home, 303, headers=HEADERS)
+    response.delete_cookie(FLOW)
     cookie(response, COOKIE, key, ttl)
     return response
 
@@ -176,10 +192,17 @@ def discard(key: str):
         db.commit()
 
 
-def profile(request: Request, *, force=False, org_id=None, logout=False):
+def profile(request: Request, *, force=False, org_id=None, logout=False, check_identity=False):
     if not request.cookies.get(COOKIE):
         raise HTTPException(401, "Войдите через Syndex ID")
     key = digest(request.cookies[COOKIE])
+    limited = get_settings().BFF_SCOPES == "openid"
+    binding = get_settings().BFF_LOCAL_CLINIC
+    provider_org = org_id
+    if binding and org_id == str(binding.clinic_id):
+        provider_org = str(binding.local_org)
+    if limited and not (logout or check_identity):
+        raise HTTPException(401, "Требуется доступ к почте и организациям")
     try:
         row = session(key)
         rotated = force or row.access_expires <= time.time()
@@ -191,8 +214,10 @@ def profile(request: Request, *, force=False, org_id=None, logout=False):
                     client().logout(access_token=row.access_token)
                     return
                 info = identity(row)
+                if check_identity:
+                    return
                 if org_id:
-                    selection = client().switch_organization(access_token=row.access_token, org_id=org_id)
+                    selection = client().switch_organization(access_token=row.access_token, org_id=provider_org)
                 else:
                     selection = client().list_organizations(access_token=row.access_token)
                 break
@@ -207,15 +232,29 @@ def profile(request: Request, *, force=False, org_id=None, logout=False):
             if m.org_role in {"owner", "admin", "member", "viewer"}
         ]
         org = next((m for m in memberships if m["org_id"] == selection.selected_organization_id), None)
+        staff_id, role = row.subject, "user"
+        if binding:
+            # Resolve the live provider membership before translating any identifiers.
+            for membership in memberships:
+                if membership["org_id"] == str(binding.clinic_id):
+                    raise HTTPException(403, "Конфликт идентификаторов клиники")
+                if membership["org_id"] == str(binding.local_org):
+                    membership["org_id"] = str(binding.clinic_id)
+                    if org is membership and row.subject == str(binding.local_owner):
+                        if info.email.casefold() != binding.email.casefold():
+                            raise HTTPException(403, "Проверьте почту владельца клиники")
+                        staff_id = str(binding.staff_id)
+                        if binding.super_admin and org["org_role"] == "owner":
+                            role = "super_admin"
         if org_id and (not org or org["org_id"] != org_id):
             raise HTTPException(403, "Клиника недоступна")
         return dict(
-            user_id=row.subject,
+            user_id=staff_id,
             display_name=info.name,
             email=info.email,
             email_verified=True,
             account_status="active",
-            role="user",
+            role=role,
             organization=org,
             memberships=memberships,
             oidc=True,

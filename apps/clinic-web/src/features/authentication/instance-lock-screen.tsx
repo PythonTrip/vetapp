@@ -10,9 +10,11 @@ import { accountRequest } from "@/features/authentication/api";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { OrganizationSettings } from "@/features/authentication/organization-settings";
 
+type EmbeddedLogin = { action: string; fields: Record<string, string>; recovery: string };
+
 export function InstanceLockScreen({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { status, user, error: authError, login } = useAuth();
+  const { status, user, error: authError, login, logout } = useAuth();
   const [mode, setMode] = React.useState<"login" | "register" | "verify" | "forgot" | "reset">("login");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -22,12 +24,18 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  const [hosted, setHosted] = React.useState<boolean | "failed" | null>(null);
+  const [hosted, setHosted] = React.useState<boolean | "failed" | "limited" | EmbeddedLogin | null>(null);
   React.useEffect(() => {
     if (status !== "unauthenticated") return;
     let active = true;
-    void accountRequest<{ enabled: boolean }>("/oidc/config")
-      .then(({ enabled }) => { if (active) setHosted(enabled); })
+    void accountRequest<{ enabled: boolean; embedded?: boolean; identity_only?: boolean }>("/oidc/config")
+      .then(async ({ enabled, embedded, identity_only }) => {
+        if (!active) return;
+        if (identity_only) return setHosted("limited");
+        if (!enabled || !embedded) return setHosted(enabled);
+        const form = await accountRequest<EmbeddedLogin>("/oidc/embedded", "POST").catch(() => null);
+        if (active) setHosted(form ?? true);
+      })
       .catch(() => { if (active) setHosted("failed"); });
     return () => { active = false; };
   }, [status]);
@@ -68,14 +76,30 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
     return <main className="grid min-h-dvh place-items-center p-4">
       <section className="w-full max-w-md space-y-5 rounded-xl border bg-card p-8">
         <PawPrint className="size-8 text-primary" />
-        <h1 className="workspace-title">Войти в Vet Space</h1>
+        <h1 className="workspace-title">{hosted === "limited" ? "Вход подтверждён" : "Войти в Vet Space"}</h1>
         {hosted === null ? <Loader2 className="animate-spin" /> : hosted === "failed" ?
-          <Button onClick={() => window.location.reload()}>Повторить подключение</Button> : <>
-            <p className="text-sm text-muted-foreground">Вход, регистрация и восстановление доступа для сотрудников клиники проходят на сайте Syndex ID.</p>
+          <Button onClick={() => window.location.reload()}>Повторить подключение</Button> : hosted === "limited" ? <>
+            <p>Для доступа к клинике администратору нужно разрешить Vet Space получать почту и список организаций из Syndex ID.</p>
+            {error && <p role="alert">{error}</p>}
+            <Button onClick={() => void logout().then(() => window.location.reload()).catch(() => setError("Не удалось выйти. Попробуйте ещё раз."))}>Выйти</Button>
+          </> : <>
+            {typeof hosted === "object" ? <form method="post" action={hosted.action} target="_top" className="space-y-4">
+              {Object.entries(hosted.fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
+              <div className="space-y-2">
+                <Label htmlFor="staff-email">Электронная почта</Label>
+                <Input id="staff-email" name="email" type="email" autoComplete="username" required />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="staff-password">Пароль</Label>
+                <Input id="staff-password" name="password" type="password" autoComplete="current-password" required />
+              </div>
+              <Button type="submit" className="w-full">Войти</Button>
+              <a className="block text-sm underline" href={hosted.recovery}>Забыли пароль?</a>
+            </form> : <p className="text-sm text-muted-foreground">Вход, регистрация и восстановление доступа для сотрудников клиники проходят на сайте Syndex ID.</p>}
             {(authError || new URLSearchParams(window.location.search).get("login") === "failed") &&
               <p role="alert">{authError || "Вход не завершён. Проверьте подтверждение почты и повторите попытку."}</p>}
             <form method="get" action="/api/auth-service/oidc/start">
-              <Button type="submit" className="w-full">Войти через Syndex ID</Button>
+              <Button type="submit" variant={hosted === true ? "default" : "outline"} className="w-full">Войти через Syndex ID</Button>
             </form>
           </>}
       </section>

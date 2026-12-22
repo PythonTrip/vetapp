@@ -508,8 +508,18 @@ def add_internal_note(
 
 @inbox.get("/staff")
 def list_assignable_staff(request: Request) -> list[ConversationStaffMember]:
+    user = request.state.user
+    if user.get("oidc"):
+        # The grant discloses only the caller's live membership. Never infer
+        # eligibility from previous messages, cached profiles or other sessions.
+        org = user.get("organization") or {}
+        if org.get("org_id") != request.state.tenant_id:
+            return []
+        members = [{**user, "status": org.get("status"), "org_role": org.get("org_role")}]
+    else:
+        members = organization_members(request)
     staff = []
-    for member in organization_members(request):
+    for member in members:
         if not staff_telegram.eligible(member):
             continue
         label = member.get("display_name") or member.get("email")

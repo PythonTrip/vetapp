@@ -16,6 +16,22 @@ function mount(children: React.ReactNode) {
 }
 afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); });
 describe("clinic settings", () => {
+  it("posts the Local password directly to Syndex ID and offers hosted sign-in", async () => {
+    const action = "https://syndexid.syndex-ai.ru/oauth/embedded";
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
+      if (String(input).endsWith("/me")) return new Response("{}", { status: 401 });
+      if (String(input).endsWith("/oidc/config")) return json({ enabled: true, embedded: true });
+      return json({ action, recovery: "/recover", fields: { state: "opaque" } });
+    }));
+    mount(<h1>Пациенты</h1>);
+    const password = await screen.findByLabelText("Пароль");
+    const form = password.closest("form");
+    expect(form).toHaveAttribute("action", action);
+    expect(form).toHaveAttribute("method", "post");
+    expect(form?.querySelector('[name="state"]')).toHaveValue("opaque");
+    expect(screen.getByRole("button", { name: "Войти через Syndex ID" })).toBeInTheDocument();
+    expect(screen.queryByText("Пациенты")).toBeNull();
+  });
   it("opens the clinic without a workspace switch or create-organization step", async () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => json({ ...user, organization: clinic })));
     mount(<h1>Пациенты</h1>);

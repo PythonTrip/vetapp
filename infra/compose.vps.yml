@@ -1,0 +1,25 @@
+# Production login settings come from the server-only file for both services.
+services:
+  api:
+    env_file:
+      - /root/.config/vetapp/staff-login.env
+    extra_hosts:
+      - "syndexid.syndex-ai.ru:172.17.0.1"
+    environment:
+      MODULE_AUTH_URL: https://syndexid.syndex-ai.ru:8443
+      OIDC_CLIENT_ID: !reset null
+      OIDC_CLIENT_SECRET: !reset null
+      BFF_SCOPES: !reset null
+      BFF_EMBEDDED_LOCAL: !reset null
+      BFF_LOCAL_CLINIC: !reset null
+  bot-builder:
+    env_file:
+      - /root/.config/vetapp/staff-login.env
+    extra_hosts:
+      - "syndexid.syndex-ai.ru:172.17.0.1"
+    environment:
+      OIDC_CLIENT_ID: !reset null
+      OIDC_CLIENT_SECRET: !reset null
+      BFF_SCOPES: !reset null
+      BFF_EMBEDDED_LOCAL: !reset null
+      BFF_LOCAL_CLINIC: !reset null
