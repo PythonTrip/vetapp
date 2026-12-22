@@ -53,6 +53,25 @@ describe("clinic settings", () => {
     await api.get("/clients");
     expect(new Headers(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers).has("X-Vetapp-Workspace")).toBe(false);
   });
+  it("shows the OIDC staff roster and finds the account name by its VetApp user ID", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/me")) return json({ ...user, display_name: null, oidc: true, organization: clinic, memberships: [clinic] });
+      if (url.endsWith("/members")) return json({ members: [
+        { ...user, display_name: "Имя владельца", org_role: "owner" },
+        { user_id: "colleague", email: "doctor@example.com", display_name: "Имя врача", org_role: "member" },
+      ] });
+      return new Response("{}", { status: 403 });
+    }));
+    mount(<OrganizationSettings />);
+    expect(await screen.findAllByText("Имя владельца")).toHaveLength(2);
+    expect(screen.getByRole("heading", { name: "Команда" })).toBeInTheDocument();
+    expect(screen.getByText("Имя врача")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Удалить" })).not.toBeInTheDocument();
+    expect(calls.some(url => url.endsWith("/invites"))).toBe(false);
+  });
   it("lets an owner rename the clinic and keeps the name read-only for a member", async () => {
     const calls: Array<{ url: string; method: string; body: string | null; workspace: string | null }> = [];
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input, init) => {
