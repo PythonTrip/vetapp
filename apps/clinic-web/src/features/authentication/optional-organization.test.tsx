@@ -1,5 +1,5 @@
 import * as React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider } from "@/features/authentication/auth-provider";
@@ -14,20 +14,32 @@ function mount(children: React.ReactNode) {
   const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={query}><AuthProvider><InstanceLockScreen>{children}</InstanceLockScreen></AuthProvider></QueryClientProvider>);
 }
-afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); sessionStorage.clear(); });
 describe("clinic settings", () => {
   it("posts the Local password directly to Syndex ID and offers hosted sign-in", async () => {
     const action = "https://syndexid.syndex-ai.ru/oauth/embedded";
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input) => {
+    const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
+    const fetchMock = vi.fn().mockImplementation(async (input) => {
       if (String(input).endsWith("/me")) return new Response("{}", { status: 401 });
-      if (String(input).endsWith("/oidc/config")) return json({ enabled: true, embedded: true });
-      return json({ action, recovery: "/recover", fields: { state: "opaque" } });
-    }));
+      if (String(input).endsWith("/oidc/config"))
+        return json({ enabled: true, embedded: true, embedded_action: action, recovery: "/recover" });
+      return json({ action, fields: { state: "opaque" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
     mount(<h1>Пациенты</h1>);
     const password = await screen.findByLabelText("Пароль");
     const form = password.closest("form");
     expect(form).toHaveAttribute("action", action);
     expect(form).toHaveAttribute("method", "post");
+    expect(form).toHaveAttribute("target", "_top");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(form?.querySelector('[name="state"]')).toBeNull();
+    fireEvent.submit(form!);
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    const [url, init] = fetchMock.mock.calls.at(-1)!;
+    expect(url).toMatch(/\/oidc\/embedded$/);
+    expect(init).toMatchObject({ method: "POST", credentials: "same-origin" });
+    expect(init.body).toBeUndefined();
     expect(form?.querySelector('[name="state"]')).toHaveValue("opaque");
     expect(screen.getByRole("button", { name: "Войти через Syndex ID" })).toBeInTheDocument();
     expect(screen.queryByText("Пациенты")).toBeNull();

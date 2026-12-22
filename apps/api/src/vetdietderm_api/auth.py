@@ -7,10 +7,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
+from syndex_id import SyndexIdError
 
 from vetdietderm_api import auth_sessions, clinic_transfer, oidc
 from vetdietderm_api.auth_client import checked, upstream
-from vetdietderm_api.auth_models import BrowserSession, ClinicInviteTransfer as ClinicInviteTransfer
+from vetdietderm_api.auth_models import BrowserSession, OidcSession, ClinicInviteTransfer as ClinicInviteTransfer
 from vetdietderm_api.auth_sessions import COOKIE as COOKIE
 from vetdietderm_api.clinic_transfer import EMPTY_CLINIC_REFUSAL as EMPTY_CLINIC_REFUSAL
 from vetdietderm_api.clinic_transfer import OWNER_REQUIRED as OWNER_REQUIRED
@@ -89,6 +90,10 @@ def require_user(request: Request) -> dict:
 
 
 def organization_members(request: Request) -> list[dict]:
+    if oidc.enabled():
+        if not oidc.roster_enabled():
+            raise HTTPException(403, "Для списка сотрудников требуется право organization_members")
+        return oidc.organization_members(request, request.state.tenant_id)
     payload = authenticated_call(request, "GET", f"/organizations/{request.state.tenant_id}/members")
     members = payload.get("members") if isinstance(payload, dict) else payload
     if not isinstance(members, list):
@@ -97,11 +102,13 @@ def organization_members(request: Request) -> list[dict]:
 
 
 def staff_access_tokens(session: Session) -> list[str]:
-    if oidc.enabled():
+    hosted = oidc.enabled()
+    if hosted and not oidc.roster_enabled():
         return []
+    model = OidcSession if hosted else BrowserSession
     now = time.time()
-    return [token for token in session.scalars(select(BrowserSession.access_token).where(
-        BrowserSession.expires > now, BrowserSession.access_expires > now)) if isinstance(token, str) and token]
+    return [token for token in session.scalars(select(model.access_token).where(
+        model.expires > now, model.access_expires > now)) if isinstance(token, str) and token]
 
 
 def clinic_members(clinic_id: UUID, tokens: list[str]) -> list[dict]:
@@ -113,7 +120,15 @@ def clinic_members(clinic_id: UUID, tokens: list[str]) -> list[dict]:
     """
     from vetdietderm_api.questionnaires.repository import PUBLICATION_RETRY
 
-    if not tokens:
+    if oidc.enabled():
+        for token in tokens:
+            try:
+                return oidc.read_roster(token, str(clinic_id))
+            except SyndexIdError as exc:
+                if exc.status_code not in {401, 403, 404}:
+                    raise HTTPException(503, PUBLICATION_RETRY) from exc
+            except (HTTPException, ValueError) as exc:
+                raise HTTPException(503, PUBLICATION_RETRY) from exc
         raise HTTPException(503, PUBLICATION_RETRY)
     for token in tokens:
         try:
@@ -215,7 +230,12 @@ def login_config(request: Request, response: Response):
                 raise
         else:
             return {"enabled": True, "identity_only": True}
-    return {"enabled": oidc.enabled(), "embedded": get_settings().BFF_EMBEDDED_LOCAL}
+    embedded = get_settings().BFF_EMBEDDED_LOCAL
+    result: dict[str, bool | str] = {"enabled": oidc.enabled(), "embedded": embedded}
+    if embedded:
+        result["recovery"] = oidc.recovery_url()
+        result["embedded_action"] = get_settings().OIDC_ISSUER.rstrip("/") + "/oauth/embedded"
+    return result
 
 
 @router.post("/oidc/embedded", dependencies=[Depends(csrf)], include_in_schema=False)
@@ -287,6 +307,14 @@ def account_profile(request: Request, response: Response):
 @router.get("/organizations/{org_id}/members", response_model=OrganizationMembersRead,
             response_model_exclude_unset=True, dependencies=[Depends(csrf)])
 def account_members(org_id: str, request: Request, response: Response):
+    if oidc.enabled():
+        response.headers["Cache-Control"] = "no-store"
+        org = require_user(request).get("organization") or {}
+        if org.get("org_id") != org_id or org.get("status") != "active":
+            raise HTTPException(403, "Клиника недоступна")
+        if not oidc.roster_enabled():
+            raise HTTPException(403, "Для списка сотрудников требуется право organization_members")
+        return {"members": oidc.organization_members(request, org_id)}
     return account_proxy(f"organizations/{org_id}/members", request, response)
 
 

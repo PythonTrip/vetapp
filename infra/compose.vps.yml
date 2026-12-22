@@ -12,6 +12,7 @@ services:
       BFF_SCOPES: !reset null
       BFF_EMBEDDED_LOCAL: !reset null
       BFF_LOCAL_CLINIC: !reset null
+      BFF_LOCAL_MIGRATION: !reset null
   bot-builder:
     env_file:
       - /root/.config/vetapp/staff-login.env
@@ -23,3 +24,4 @@ services:
       BFF_SCOPES: !reset null
       BFF_EMBEDDED_LOCAL: !reset null
       BFF_LOCAL_CLINIC: !reset null
+      BFF_LOCAL_MIGRATION: !reset null

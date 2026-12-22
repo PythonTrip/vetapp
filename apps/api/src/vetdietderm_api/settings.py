@@ -1,12 +1,12 @@
 import re
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from cryptography.fernet import Fernet
-from pydantic import AliasChoices, AnyHttpUrl, BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -25,6 +25,45 @@ class LocalClinicBinding(BaseModel):
     staff_id: UUID
     email: str
     super_admin: bool = False
+
+
+class LocalMigration(BaseModel):
+    """Committed Syndex ID manifest, wrapped with the client it was exported for."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    issuer: str
+    client_id: str
+    users: dict[UUID, UUID]
+    organizations: dict[UUID, UUID]
+    shared_only_system_roles: list[UUID]
+    membership_count: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_maps(self) -> "LocalMigration":
+        for mapping in (self.users, self.organizations):
+            local_ids = set(mapping.values())
+            if len(local_ids) != len(mapping) or local_ids.intersection(mapping):
+                raise ValueError("Shared-to-Local IDs must be distinct and one-to-one")
+        if not set(self.shared_only_system_roles) <= self.users.keys():
+            raise ValueError("Unexpected Shared system role subject")
+        return self
+
+    @cached_property
+    def local_users(self) -> dict[UUID, UUID]:
+        return {local: shared for shared, local in self.users.items()}
+
+    @cached_property
+    def local_organizations(self) -> dict[UUID, UUID]:
+        return {local: shared for shared, local in self.organizations.items()}
+
+    @cached_property
+    def namespace(self) -> str:
+        # Require a fresh grant when the identity map changes.
+        from hashlib import sha256
+
+        pairs = (sorted(self.users.items()), sorted(self.organizations.items()))
+        return sha256(repr(pairs).encode()).hexdigest()
 
 
 class Settings(BaseSettings):
@@ -51,6 +90,7 @@ class Settings(BaseSettings):
     BFF_CLIENT_TYPE: Literal["confidential"] = "confidential"
     BFF_EMBEDDED_LOCAL: bool = False
     BFF_LOCAL_CLINIC: LocalClinicBinding | None = Field(None, repr=False)
+    BFF_LOCAL_MIGRATION: LocalMigration | None = Field(None, repr=False)
     BFF_SCOPES: str = "openid email profile organizations offline_access"
 
     @field_validator("BFF_SCOPES")
@@ -59,6 +99,8 @@ class Settings(BaseSettings):
         scopes = set(value.split())
         if scopes != {"openid"} and not {"openid", "email", "organizations"} <= scopes:
             raise ValueError("Expected openid alone or openid email organizations")
+        if "organization_members" in scopes and "organizations" not in scopes:
+            raise ValueError("organization_members requires organizations")
         return " ".join(dict.fromkeys(value.split()))
     AUTH_COOKIE_SECURE: bool = False
     AUTH_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
@@ -121,6 +163,23 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_cookie_settings(self) -> "Settings":
         binding = self.BFF_LOCAL_CLINIC
+        migration = self.BFF_LOCAL_MIGRATION
+        if migration and (
+            not self.OIDC_CLIENT_ID or migration.client_id != self.OIDC_CLIENT_ID
+            or migration.issuer.rstrip("/") != self.OIDC_ISSUER.rstrip("/")
+            or self.BFF_SCOPES == "openid"
+        ):
+            raise ValueError("Migration manifest requires the registered client and clinical scopes")
+        if migration and binding:
+            for mapping, reverse, shared, local in (
+                (migration.users, migration.local_users, binding.staff_id, binding.local_owner),
+                (migration.organizations, migration.local_organizations, binding.clinic_id, binding.local_org),
+            ):
+                if (
+                    shared in reverse or local in mapping
+                    or mapping.get(shared, local) != local or reverse.get(local, shared) != shared
+                ):
+                    raise ValueError("Migration manifest conflicts with the existing clinic binding")
         if binding and (
             not self.OIDC_CLIENT_ID or binding.client_id != self.OIDC_CLIENT_ID
             or binding.issuer != self.OIDC_ISSUER or not self.BFF_EMBEDDED_LOCAL

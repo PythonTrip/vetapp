@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, aliased, selectinload, with_expression
 
 from vetdietderm_api.attachments import storage
 from vetdietderm_api.attachments.models import Attachment
+from vetdietderm_api import oidc
 from vetdietderm_api.auth import organization_members
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
@@ -509,7 +510,7 @@ def add_internal_note(
 @inbox.get("/staff")
 def list_assignable_staff(request: Request) -> list[ConversationStaffMember]:
     user = request.state.user
-    if user.get("oidc"):
+    if user.get("oidc") and not oidc.roster_enabled():
         # The grant discloses only the caller's live membership. Never infer
         # eligibility from previous messages, cached profiles or other sessions.
         org = user.get("organization") or {}

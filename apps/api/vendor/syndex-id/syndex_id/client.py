@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import math
+import re
+import secrets
 import threading
 import time
 from dataclasses import dataclass
-from urllib.parse import unquote, urlsplit
+from typing import Literal
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from syndex_id.config import ConfidentialClientConfig, load_config
 from syndex_id.errors import SyndexIdError
@@ -14,6 +18,7 @@ from syndex_id.models import (
     AccessTokenClaims,
     IdTokenClaims,
     Introspection,
+    OrganizationMembersPage,
     OrganizationSelection,
     ProviderMetadata,
     TokenSet,
@@ -21,10 +26,19 @@ from syndex_id.models import (
     parse_model,
 )
 from syndex_id.tokens import TokenVerifier, reject_legacy_jwt
+from syndex_id.tracing import ServerTracing
 
 _CONTROL = ("\r", "\n", "\x00")
 _FLIGHTS: dict[tuple[str, bytes], _Flight] = {}
 _FLIGHTS_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True, repr=False)
+class AuthorizationStart:
+    url: str
+    state: str
+    nonce: str
+    code_verifier: str
 
 
 @dataclass(frozen=True)
@@ -81,7 +95,9 @@ class _Flight:
 
 
 class SyndexIdClient:
-    """Confidential server client for the Syndex ID provider.
+    """Server client for the Syndex ID provider.
+
+    Pass client_secret=None only for a registered public PKCE client.
 
     HTTP uses the standard library: each call is one form or JSON request.
     The client does not start a browser flow and does not take a refresh
@@ -93,9 +109,10 @@ class SyndexIdClient:
         *,
         issuer: str,
         client_id: str,
-        client_secret: str,
+        client_secret: str | None,
         redirect_uri: str,
         timeout: float = 10.0,
+        tracing: ServerTracing | None = None,
     ) -> None:
         self._config = load_config(
             issuer=issuer,
@@ -105,8 +122,10 @@ class SyndexIdClient:
         )
         self._timeout = _timeout(timeout)
         self._http = ProviderHttp(
+            issuer=self._config.issuer,
+            tracing=tracing,
             client_id=self._config.client_id,
-            client_secret=self._config.client_secret.get_secret_value(),
+            client_secret=client_secret,
             timeout=self._timeout,
         )
         self._tokens = TokenVerifier(
@@ -123,6 +142,63 @@ class SyndexIdClient:
             f"SyndexIdClient(issuer={self._config.issuer!r}, "
             f"client_id={self._config.client_id!r})"
         )
+
+    def create_authorization_request(
+        self,
+        *,
+        scope: str,
+        provider: Literal["google", "yandex", "syndex"] | None = None,
+        prompt: Literal["login"] | None = None,
+    ) -> AuthorizationStart:
+        """Prepare a PKCE redirect. Keep the verifier, nonce and state server-side."""
+        if provider not in (None, "google", "yandex", "syndex") or prompt not in (None, "login"):
+            raise SyndexIdError("invalid_request", status_code=400)
+        scope = _bounded(scope, 1024, "invalid_scope")
+        if not re.fullmatch(r"[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*", scope):
+            raise SyndexIdError("invalid_scope", status_code=400)
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        verifier = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(verifier.encode()).digest()
+        fields = {
+            "client_id": self._config.client_id,
+            "redirect_uri": self._config.redirect_uri,
+            "response_type": "code",
+            "scope": scope,
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": base64.urlsafe_b64encode(digest).decode().rstrip("="),
+            "code_challenge_method": "S256",
+        }
+        if provider is not None:
+            fields["provider"] = provider
+        if prompt is not None:
+            fields["prompt"] = prompt
+        url = self._config.issuer.rstrip("/") + "/oauth/authorize?" + urlencode(fields)
+        return AuthorizationStart(url, state, nonce, verifier)
+
+    @staticmethod
+    def authorization_code(query: str, *, expected_state: str) -> str | None:
+        """Validate the raw callback query. Only a bound cancellation returns None."""
+        try:
+            fields = parse_qs(query, keep_blank_values=True, max_num_fields=64)
+        except ValueError:
+            raise SyndexIdError("invalid_request", status_code=400) from None
+        states = fields.get("state", [])
+        if (
+            len(states) != 1
+            or not states[0].isascii()
+            or not expected_state
+            or not expected_state.isascii()
+            or not secrets.compare_digest(expected_state, states[0])
+        ):
+            raise SyndexIdError("invalid_request", status_code=400)
+        if fields.get("error") == ["access_denied"] and "code" not in fields:
+            return None
+        codes = fields.get("code", [])
+        if "error" in fields or len(codes) != 1 or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", codes[0]):
+            raise SyndexIdError("invalid_request", status_code=400)
+        return codes[0]
 
     def exchange_code(self, *, code: str, code_verifier: str) -> TokenSet:
         """Exchange an authorization code and PKCE S256 verifier for tokens."""
@@ -191,6 +267,22 @@ class SyndexIdClient:
         )
         return parse_model(OrganizationSelection, document, status_code=200)
 
+    def list_organization_members(
+        self, *, access_token: str, org_id: str, limit: int = 100,
+        after: str | None = None,
+    ) -> OrganizationMembersPage:
+        org_id = _bounded(org_id, 128, "invalid_request")
+        if org_id in {".", ".."} or "/" in org_id or "\\" in org_id:
+            raise SyndexIdError("invalid_request", status_code=400)
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise SyndexIdError("invalid_request", status_code=400)
+        params = {"limit": str(limit)}
+        if after is not None:
+            params["after"] = _bounded(after, 128, "invalid_request")
+        endpoint = f"{self._endpoints().organizations}/{quote(org_id, safe='')}/members"
+        document = self._bearer_json("GET", f"{endpoint}?{urlencode(params)}", access_token)
+        return parse_model(OrganizationMembersPage, document, status_code=200)
+
     def switch_organization(
         self, *, access_token: str, org_id: str
     ) -> OrganizationSelection:
@@ -237,8 +329,11 @@ class SyndexIdClient:
         *,
         expect_json: bool = False,
     ) -> dict[str, object] | None:
+        basic = self._config.client_secret is not None
+        if not basic:
+            fields = {**fields, "client_id": self._config.client_id}
         response = self._http.send(
-            "POST", url, fields=fields, bearer=None, basic=True
+            "POST", url, fields=fields, bearer=None, basic=basic
         )
         if response.status != 200:
             raise provider_error(response.body, status_code=response.status)

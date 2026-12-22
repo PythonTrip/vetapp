@@ -15,13 +15,13 @@ _CONTROL = ("\r", "\n", "\x00")
 
 
 class ConfidentialClientConfig(BaseModel):
-    """Confidential client settings. The secret is omitted from `repr`."""
+    """Client settings. An explicit None selects a public PKCE client."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     issuer: str
     client_id: str
-    client_secret: SecretStr = Field(repr=False)
+    client_secret: SecretStr | None = Field(repr=False)
     redirect_uri: str
 
     def __repr__(self) -> str:
@@ -64,12 +64,13 @@ def load_config(
     *,
     issuer: str,
     client_id: str,
-    client_secret: str,
+    client_secret: str | None,
     redirect_uri: str,
 ) -> ConfidentialClientConfig:
     issuer = _text(issuer, limit=2048)
     client_id = _text(client_id, limit=64)
-    client_secret = _text(client_secret, limit=256)
+    if client_secret is not None:
+        client_secret = _text(client_secret, limit=256)
     redirect_uri = _text(redirect_uri, limit=2048)
     if _CLIENT_ID.fullmatch(client_id) is None:
         raise SyndexIdError("invalid_configuration", status_code=0)
@@ -80,6 +81,6 @@ def load_config(
     return ConfidentialClientConfig.model_construct(
         issuer=issuer,
         client_id=client_id,
-        client_secret=SecretStr(client_secret),
+        client_secret=SecretStr(client_secret) if client_secret is not None else None,
         redirect_uri=redirect_uri,
     )
