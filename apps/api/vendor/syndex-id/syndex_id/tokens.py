@@ -59,6 +59,8 @@ class TokenVerifier:
             raise TokenRejected("malformed")
         if claims.org_id is not None and "organizations" not in claims.scopes:
             raise TokenRejected("malformed")
+        if claims.system_role is not None and not {"openid", "system_role"} <= claims.scopes:
+            raise TokenRejected("malformed")
         return claims
 
     def _validate[ModelT: (IdTokenClaims, AccessTokenClaims)](

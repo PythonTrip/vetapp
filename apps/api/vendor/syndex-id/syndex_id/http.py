@@ -9,6 +9,7 @@ from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import quote_plus, urlencode, urlsplit
 
 from syndex_id.errors import SyndexIdError
+from syndex_id.tracing import ServerTracing
 
 _BODY_LIMIT = 1_048_576
 _ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -28,9 +29,13 @@ class ProviderHttp:
         self,
         *,
         client_id: str,
-        client_secret: str,
+        client_secret: str | None,
         timeout: float,
+        issuer: str,
+        tracing: ServerTracing | None,
     ) -> None:
+        self._issuer = urlsplit(issuer)
+        self._tracing = tracing
         self._client_id = client_id
         self._client_secret = client_secret
         self._timeout = timeout
@@ -48,11 +53,20 @@ class ProviderHttp:
         basic: bool,
     ) -> HttpResponse:
         parts = urlsplit(url)
+        if (parts.scheme, parts.hostname, parts.port) != (
+            self._issuer.scheme, self._issuer.hostname, self._issuer.port
+        ):
+            raise SyndexIdError("invalid_response", status_code=0)
         if parts.scheme not in {"https", "http"} or not parts.hostname or parts.port == 0:
             raise SyndexIdError("invalid_response", status_code=0)
-        if parts.username or parts.password or parts.query or parts.fragment:
+        if (
+            parts.username or parts.password or parts.fragment
+            or (parts.query and (method != "GET" or bearer is None or basic))
+        ):
             raise SyndexIdError("invalid_response", status_code=0)
         target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
         try:
             target.encode("ascii")
         except UnicodeEncodeError:
@@ -72,22 +86,29 @@ class ProviderHttp:
         elif bearer is not None:
             headers["Authorization"] = "Bearer " + bearer
         connection = self._connect(parts.scheme, parts.hostname, parts.port)
+        span = self._tracing.client_span() if self._tracing else None
+        if span:
+            headers["traceparent"] = span.traceparent()
+        response_headers: dict[str, str] = {}
         try:
             connection.request(method, target, body=body, headers=headers)
             response = connection.getresponse()
             payload = response.read(_BODY_LIMIT + 1)
             status = response.status
-            response_headers: dict[str, str] = {}
             for name, value in response.getheaders():
                 key = name.lower()
                 if key in response_headers:
                     response_headers[key] = response_headers[key] + ", " + value
                 else:
                     response_headers[key] = value
+            if span:
+                span.status = status
         except (HTTPException, TimeoutError, OSError, ssl.SSLError):
             raise SyndexIdError("temporarily_unavailable", status_code=503) from None
         finally:
             connection.close()
+            if span and self._tracing:
+                self._tracing.finish_client(span, response_headers.get("x-request-id", ""))
         if len(payload) > _BODY_LIMIT:
             raise SyndexIdError("invalid_response", status_code=status)
         return HttpResponse(status=status, headers=response_headers, body=payload)
@@ -103,6 +124,8 @@ class ProviderHttp:
         return HTTPConnection(host, port, timeout=self._timeout)
 
     def _basic(self) -> str:
+        if self._client_secret is None:
+            raise SyndexIdError("invalid_configuration", status_code=0)
         encoded = quote_plus(self._client_id) + ":" + quote_plus(self._client_secret)
         return b64encode(encoded.encode("ascii")).decode("ascii")
 

@@ -18,6 +18,12 @@ from vetdietderm_api.patients.models import Client, Patient
 from vetdietderm_api.tenancy import TenantSession
 
 
+@pytest.fixture(autouse=True)
+def legacy_authority(monkeypatch):
+    # This suite stubs /auth/* independently of the developer's OIDC registration.
+    monkeypatch.setattr(auth.oidc, "enabled", lambda: False)
+
+
 @compiles(JSONB, "sqlite")
 def jsonb_sqlite(_type, _compiler, **_kw):
     return "JSON"

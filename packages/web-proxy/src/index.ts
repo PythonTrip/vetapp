@@ -22,8 +22,9 @@ export function createWebProxy(options: { audience: "staff"; frontendUrl?: () =>
   function filterHeaders(source: Headers): Headers {
     const headers = new Headers();
     source.forEach((value, key) => {
-      if (!HOP_BY_HOP.has(key.toLowerCase())) headers.set(key, value);
+      if (key !== "set-cookie" && !HOP_BY_HOP.has(key.toLowerCase())) headers.set(key, value);
     });
+    for (const cookie of source.getSetCookie()) headers.append("Set-Cookie", cookie);
     return headers;
   }
 

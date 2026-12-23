@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from syndex_id.errors import SyndexIdError
 
 _MODEL = ConfigDict(extra="ignore", frozen=True, hide_input_in_errors=True)
+SystemRole = Literal["super_admin", "owner", "admin", "member", "viewer"]
 
 
 class TokenSet(BaseModel):
@@ -44,6 +47,7 @@ class IdTokenClaims(BaseModel):
     nonce: str | None = Field(default=None, min_length=1)
     auth_time: int | None = Field(default=None, ge=0)
     nbf: int | None = Field(default=None, ge=0)
+    system_role: SystemRole | None = None
 
 
 class AccessTokenClaims(BaseModel):
@@ -60,6 +64,7 @@ class AccessTokenClaims(BaseModel):
     sid: str | None = Field(default=None, min_length=1)
     org_id: str | None = Field(default=None, min_length=1)
     nbf: int | None = Field(default=None, ge=0)
+    system_role: SystemRole | None = None
 
     @property
     def scopes(self) -> frozenset[str]:
@@ -92,6 +97,22 @@ class OrganizationSelection(BaseModel):
     selected_organization_id: str | None = None
 
 
+class OrganizationMember(BaseModel):
+    model_config = _MODEL
+
+    user_id: str = Field(min_length=1, max_length=128)
+    email: str = Field(min_length=1, max_length=320)
+    display_name: str | None = Field(max_length=120)
+    org_role: Literal["owner", "admin", "member", "viewer"]
+
+
+class OrganizationMembersPage(BaseModel):
+    model_config = _MODEL
+
+    members: list[OrganizationMember] = Field(max_length=200)
+    next_after: str | None = Field(min_length=1, max_length=128)
+
+
 class Introspection(BaseModel):
     model_config = _MODEL
 
@@ -106,6 +127,7 @@ class Introspection(BaseModel):
     token_type: str | None = None
     scope: str | None = None
     org_id: str | None = None
+    system_role: SystemRole | None = None
 
 
 class ProviderMetadata(BaseModel):

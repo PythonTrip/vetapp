@@ -14,14 +14,16 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from syndex_id.http import HttpResponse, ProviderHttp
 
 from vetdietderm_api import auth, oidc
 from vetdietderm_api.auth_models import OidcLogin, OidcSession
+from vetdietderm_api.messaging.router import list_assignable_staff
 from vetdietderm_api.owners.models import ClinicLink, JoinCode, OwnerAccount, StaffEmailReservation
-from vetdietderm_api.settings import Settings
+from vetdietderm_api.settings import LocalClinicBinding, LocalMigration, Settings
 
 ISSUER = "https://identity.test"
 CLIENT = "sid_" + "a" * 32
@@ -52,6 +54,7 @@ def hosted(monkeypatch, tmp_path):
     signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     sub, clinic = str(uuid4()), str(uuid4())
     data = dict(
+        sub=sub,
         clinic=clinic,
         selected=None,
         refresh=[],
@@ -109,6 +112,8 @@ def hosted(monkeypatch, tmp_path):
             )
         elif path == "/userinfo":
             assert bearer
+            if data["scope"] == "openid":
+                return HttpResponse(200, {}, json.dumps(dict(sub=sub)).encode())
             if data.get("revoked"):
                 return HttpResponse(401, {}, b'{"error":"invalid_token"}')
             result = dict(email_verified=True, email="staff@example.test", sub=sub)
@@ -116,9 +121,15 @@ def hosted(monkeypatch, tmp_path):
             if fields:
                 data["selected"] = fields["org_id"]
             result = dict(
-                memberships=[dict(org_id=clinic, name="Clinic", org_role="viewer")],
+                memberships=[dict(org_id=clinic, name="Clinic", org_role=data.get("role", "viewer"))],
                 selected_organization_id=data["selected"],
             )
+        elif urlsplit(path).path == f"/oauth/organizations/{clinic}/members":
+            assert bearer and method == "GET"
+            if data.get("roster_denied"):
+                return HttpResponse(403, {}, b'{"error":"insufficient_scope"}')
+            after = parse_qs(urlsplit(path).query).get("after", [None])[0]
+            result = data["roster"][after]
         else:
             assert path == "/oauth/logout" and bearer
             data["logout"] = True
@@ -128,6 +139,7 @@ def hosted(monkeypatch, tmp_path):
     monkeypatch.setattr(ProviderHttp, "send", send)
     app = FastAPI()
     app.include_router(auth.router)
+    app.add_api_route("/inbox/staff", list_assignable_staff, dependencies=[Depends(auth.require_clinical_access)])
 
     @app.api_route("/records", methods=["GET", "POST"], dependencies=[Depends(auth.require_clinical_access)])
     def records(request: Request):
@@ -168,6 +180,38 @@ def test_round_trip(hosted):
     assert data["logout"] and auth.COOKIE not in browser.cookies
 
 
+def test_local_owner_mapping_requires_live_ownership(hosted):
+    browser, data, callback = hosted
+    cfg = oidc.get_settings()
+    binding = LocalClinicBinding(
+        issuer=ISSUER, client_id=CLIENT, local_org=data["clinic"], clinic_id=uuid4(),
+        local_owner=uuid4(), staff_id=uuid4(), email="staff@example.test", super_admin=True,
+    )
+    cfg.BFF_LOCAL_CLINIC = binding
+    data["role"] = "owner"
+    browser.get(callback)
+    assert browser.get(BASE + "/me").json()["role"] == "user"
+    clinic_id = str(binding.clinic_id)
+    assert browser.post(BASE + "/oidc/switch", headers=CSRF, json={"org_id": clinic_id}).is_success
+    assert data["selected"] == data["clinic"]
+    assert browser.get(BASE + "/me").json()["role"] == "user"
+    binding.local_owner = data["sub"]
+    profile = browser.get(BASE + "/me").json()
+    assert profile["user_id"] == str(binding.staff_id)
+    assert profile["role"] == "super_admin"
+    assert browser.get("/inbox/staff").json() == [
+        {"user_id": str(binding.staff_id), "label": "staff@example.test"}
+    ]
+    assert browser.get("/records").json() == {"tenant": clinic_id}
+    data["role"] = "viewer"
+    assert browser.get("/inbox/staff").json() == []
+    assert browser.get(BASE + "/me").json()["role"] == "user"
+    assert browser.post("/records", headers=CSRF).status_code == 403
+    data["selected"] = None
+    assert browser.get("/inbox/staff").status_code == 403
+    assert browser.get("/records").status_code == 403
+
+
 def test_without_offline_access(hosted):
     browser, data, callback = hosted
     data["scope"] = "openid email organizations"
@@ -175,6 +219,106 @@ def test_without_offline_access(hosted):
     assert browser.get(BASE + "/me").is_success
     assert browser.post(BASE + "/auth/refresh", headers=CSRF).status_code == 401
     assert data["refresh"] == []
+
+
+def test_migrated_roster_uses_local_ids_at_provider_and_original_ids_in_vetapp(hosted):
+    browser, data, _ = hosted
+    cfg = oidc.get_settings()
+    shared_clinic, shared_staff, shared_colleague = (str(uuid4()) for _ in range(3))
+    local_colleague, viewer = str(uuid4()), str(uuid4())
+    cfg.BFF_LOCAL_MIGRATION = LocalMigration(
+        issuer=ISSUER, client_id=CLIENT, organizations={shared_clinic: data["clinic"]},
+        users={shared_staff: data["sub"], shared_colleague: local_colleague},
+        shared_only_system_roles=[shared_staff], membership_count=3,
+    )
+    data["scope"] += " organization_members"
+    cfg.BFF_SCOPES = data["scope"]
+    data.update(role="owner", selected=data["clinic"])
+    data["roster"] = {
+        None: dict(members=[
+            dict(user_id=data["sub"], email="staff@example.test", display_name=None, org_role="owner"),
+        ], next_after=data["sub"]),
+        data["sub"]: dict(members=[
+            dict(user_id=local_colleague, email="vet@example.test", display_name="Vet", org_role="member"),
+            dict(user_id=viewer, email="viewer@example.test", display_name=None, org_role="viewer"),
+        ], next_after=None),
+    }
+    query = parse_qs(urlsplit(browser.get(BASE + "/oidc/start").headers["location"]).query)
+    data.update(nonce=query["nonce"][0], challenge=query["code_challenge"][0])
+    browser.get(BASE + "/oidc/callback?code=test&state=" + query["state"][0])
+    profile = browser.get(BASE + "/me").json()
+    assert profile["organization"]["org_id"] == shared_clinic
+    assert profile["user_id"] == shared_staff and profile["role"] == "user"
+    assert browser.get("/records").json() == {"tenant": shared_clinic}
+    assert browser.get(BASE + f"/organizations/{data['clinic']}/members").status_code == 403
+    roster = browser.get(BASE + f"/organizations/{shared_clinic}/members").json()["members"]
+    assert [member["user_id"] for member in roster] == [shared_staff, shared_colleague, viewer]
+    assert [member["user_id"] for member in browser.get("/inbox/staff").json()] == [shared_staff, shared_colleague]
+    assert browser.post(BASE + "/oidc/switch", headers=CSRF, json={"org_id": shared_clinic}).is_success
+    assert data["selected"] == data["clinic"]
+    data["roster_denied"] = True
+    assert browser.get("/inbox/staff").status_code == 403
+
+
+def test_manifest_rejects_merging_staff_ids():
+    local_staff = str(uuid4())
+    with pytest.raises(ValidationError, match="one-to-one"):
+        LocalMigration.model_validate(dict(
+            issuer=ISSUER, client_id=CLIENT, organizations={},
+            users={str(uuid4()): local_staff, str(uuid4()): local_staff},
+            shared_only_system_roles=[], membership_count=0,
+        ))
+
+
+def test_embedded_identity_only(hosted):
+    browser, data, _ = hosted
+    cfg = oidc.get_settings()
+    url = BASE + "/oidc/embedded"
+    origin = "https://clinic.test"
+    headers = {**CSRF, "Origin": origin}
+    assert browser.post(url, headers=headers).status_code == 403
+    cfg.BFF_EMBEDDED_LOCAL = True
+    cfg.BFF_SCOPES = data["scope"] = "openid"
+    assert browser.post(url, headers=CSRF).status_code == 403
+    assert browser.post(url, headers={"Origin": origin}).status_code == 403
+    response = browser.post(url, headers=headers)
+    assert response.headers["cache-control"] == "no-store"
+    form = response.json()
+    assert form["action"] == ISSUER + "/oauth/embedded"
+    assert form["recovery"] == ISSUER + "/oauth/recover?client_id=" + CLIENT
+    fields = form["fields"]
+    assert fields["scope"] == "openid" and fields["code_challenge_method"] == "S256"
+    assert not {"code_verifier", "client_secret", "provider"}.intersection(fields)
+    data.update(nonce=fields["nonce"], challenge=fields["code_challenge"])
+    callback = BASE + "/oidc/callback?code=test&state=" + fields["state"]
+    assert browser.get(callback).headers["location"] == origin + "/"
+    assert browser.get(BASE + "/oidc/config").json()["identity_only"]
+    assert browser.get(BASE + "/me").status_code == 401
+    assert browser.get("/records").status_code in (401, 403)
+    assert browser.post(BASE + "/oidc/switch", headers=CSRF, json={"org_id": data["clinic"]}).status_code == 401
+    assert browser.post(BASE + "/auth/logout", headers=CSRF).is_success
+    assert data["logout"] and not data["refresh"]
+
+
+def test_cancel_consumes_flow(hosted):
+    browser, data, callback = hosted
+    assert "failed" in browser.get(callback.replace("code=test", "error=access_denied")).headers["location"]
+    assert "failed" in browser.get(callback).headers["location"]
+    assert not data["exchanges"]
+
+
+def test_overlapping_login_flows_and_mobile_callback_require_the_matching_browser_cookie(hosted):
+    browser, data, callback = hosted
+    second = browser.get(BASE + "/oidc/start")
+    assert second.status_code == 303
+    state = urlsplit(callback).query.split("state=")[1]
+    cookie_name = f"{oidc.FLOW}_{state}"
+    cookie_value = browser.cookies.pop(cookie_name)
+    assert "failed" in browser.get(callback).headers["location"]
+    assert not data["exchanges"]
+    browser.cookies.set(cookie_name, cookie_value, domain="clinic.test")
+    assert browser.get(callback).headers["location"] == "https://clinic.test/"
+    assert data["exchanges"] == 1
 
 
 @pytest.mark.parametrize("field,value", [("nonce", "other"), ("subject", str(uuid4())), ("scope", "openid")])

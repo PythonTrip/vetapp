@@ -10,7 +10,7 @@ import { accountRequest } from "@/features/authentication/api";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { OrganizationSettings } from "@/features/authentication/organization-settings";
 
-type EmbeddedLogin = { action: string; fields: Record<string, string>; recovery: string };
+type EmbeddedLogin = { action: string; fields: Record<string, string> };
 
 export function InstanceLockScreen({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -24,17 +24,21 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  const [hosted, setHosted] = React.useState<boolean | "failed" | "limited" | EmbeddedLogin | null>(null);
+  const [hosted, setHosted] = React.useState<boolean | "failed" | "limited" | "embedded" | null>(null);
+  const [embeddedAction, setEmbeddedAction] = React.useState<string>();
+  const [recovery, setRecovery] = React.useState<string>();
+  const submittingEmbedded = React.useRef(false);
   React.useEffect(() => {
     if (status !== "unauthenticated") return;
     let active = true;
-    void accountRequest<{ enabled: boolean; embedded?: boolean; identity_only?: boolean }>("/oidc/config")
-      .then(async ({ enabled, embedded, identity_only }) => {
+    void accountRequest<{ enabled: boolean; embedded?: boolean; identity_only?: boolean; recovery?: string; embedded_action?: string }>("/oidc/config")
+      .then(({ enabled, embedded, identity_only, recovery, embedded_action }) => {
         if (!active) return;
         if (identity_only) return setHosted("limited");
-        if (!enabled || !embedded) return setHosted(enabled);
-        const form = await accountRequest<EmbeddedLogin>("/oidc/embedded", "POST").catch(() => null);
-        if (active) setHosted(form ?? true);
+        if (!enabled || !embedded || !embedded_action) return setHosted(enabled);
+        setEmbeddedAction(embedded_action);
+        setRecovery(recovery);
+        setHosted("embedded");
       })
       .catch(() => { if (active) setHosted("failed"); });
     return () => { active = false; };
@@ -47,6 +51,33 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
     setInvite(url.pathname === "/org-invite");
   }, []);
   function changeMode(next: typeof mode) { setMode(next); setError(null); setNotice(""); setPassword(""); }
+  async function submitEmbedded(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submittingEmbedded.current) return;
+    const form = event.currentTarget;
+    submittingEmbedded.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const { action, fields } = await accountRequest<EmbeddedLogin>("/oidc/embedded", "POST");
+      if (!form.isConnected) return;
+      if (action !== embeddedAction) throw new Error("Unexpected embedded sign-in URL");
+      form.querySelectorAll("input[type=hidden]").forEach(field => field.remove());
+      for (const [name, value] of Object.entries(fields)) {
+        const field = document.createElement("input");
+        field.type = "hidden";
+        field.name = name;
+        field.value = value;
+        form.append(field);
+      }
+      HTMLFormElement.prototype.submit.call(form);
+    } catch {
+      setError("Не удалось начать вход. Повторите попытку или войдите через Syndex ID.");
+    } finally {
+      submittingEmbedded.current = false;
+      setBusy(false);
+    }
+  }
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError(null); setNotice("");
     try {
@@ -83,8 +114,7 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
             {error && <p role="alert">{error}</p>}
             <Button onClick={() => void logout().then(() => window.location.reload()).catch(() => setError("Не удалось выйти. Попробуйте ещё раз."))}>Выйти</Button>
           </> : <>
-            {typeof hosted === "object" ? <form method="post" action={hosted.action} target="_top" className="space-y-4">
-              {Object.entries(hosted.fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
+            {hosted === "embedded" ? <form method="post" action={embeddedAction} target="_top" onSubmit={submitEmbedded} className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="staff-email">Электронная почта</Label>
                 <Input id="staff-email" name="email" type="email" autoComplete="username" required />
@@ -93,11 +123,11 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
                 <Label htmlFor="staff-password">Пароль</Label>
                 <Input id="staff-password" name="password" type="password" autoComplete="current-password" required />
               </div>
-              <Button type="submit" className="w-full">Войти</Button>
-              <a className="block text-sm underline" href={hosted.recovery}>Забыли пароль?</a>
+              <Button type="submit" className="w-full" disabled={busy}>Войти</Button>
+              {recovery && <a className="block text-sm underline" href={recovery}>Забыли пароль?</a>}
             </form> : <p className="text-sm text-muted-foreground">Вход, регистрация и восстановление доступа для сотрудников клиники проходят на сайте Syndex ID.</p>}
-            {(authError || new URLSearchParams(window.location.search).get("login") === "failed") &&
-              <p role="alert">{authError || "Вход не завершён. Проверьте подтверждение почты и повторите попытку."}</p>}
+            {(error || authError || new URLSearchParams(window.location.search).get("login") === "failed") &&
+              <p role="alert">{error || authError || "Не удалось завершить вход. Повторите попытку. Если ошибка остаётся, выберите «Войти через Syndex ID»."}</p>}
             <form method="get" action="/api/auth-service/oidc/start">
               <Button type="submit" variant={hosted === true ? "default" : "outline"} className="w-full">Войти через Syndex ID</Button>
             </form>
