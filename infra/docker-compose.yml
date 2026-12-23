@@ -8,7 +8,14 @@ services:
     container_name: vetapp-api
     restart: unless-stopped
 
+    env_file:
+      - /root/.config/vetapp/staff-login.env
+
+    extra_hosts:
+      - "syndexid.syndex-ai.ru:172.17.0.1"
+
     environment: &api-env
+      MODULE_AUTH_URL: https://syndexid.syndex-ai.ru:8443
       BOT_BUILDER_URL: http://bot-builder:8010
       DATABASE_ADDRESS: ${DATABASE_ADDRESS:?Set DATABASE_ADDRESS in .env}
       DATABASE_PORT: ${DATABASE_PORT:-5432}
@@ -17,10 +24,7 @@ services:
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
       DATABASE_SSLMODE: ${DATABASE_SSLMODE:-prefer}
 
-      MODULE_AUTH_URL: ${MODULE_AUTH_URL:-http://127.0.0.1:8321}
       OIDC_ISSUER: ${OIDC_ISSUER:-https://syndexid.syndex-ai.ru}
-      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
       AUTH_COOKIE_SAMESITE: ${AUTH_COOKIE_SAMESITE:-lax}
       FRONTEND_URL: ${FRONTEND_URL:-https://vetapp.syndex-ai.ru}
@@ -44,7 +48,7 @@ services:
     command:
       - /bin/sh
       - -c
-      - alembic upgrade head && exec uvicorn vetdietderm_api.main:app --host 0.0.0.0 --port 8000
+      - alembic upgrade head && exec uvicorn vetdietderm_api.main:app --no-access-log --host 0.0.0.0 --port 8000
 
     healthcheck:
       test:
@@ -63,9 +67,15 @@ services:
 
   bot-builder:
     build: *api-build
+    env_file:
+      - /root/.config/vetapp/staff-login.env
+    extra_hosts:
+      - "syndexid.syndex-ai.ru:172.17.0.1"
     restart: unless-stopped
     stop_grace_period: 90s
-    environment: *api-env
+    environment:
+      <<: *api-env
+      MODULE_AUTH_URL: ${MODULE_AUTH_URL:?Set MODULE_AUTH_URL reachable from the API container}
     command: ["uvicorn", "vetdietderm_bot_builder.main:app", "--host", "0.0.0.0", "--port", "8010", "--workers", "1"]
     networks: [shared]
     volumes:

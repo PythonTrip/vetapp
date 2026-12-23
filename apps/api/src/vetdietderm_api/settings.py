@@ -3,14 +3,28 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from cryptography.fernet import Fernet
-from pydantic import AnyHttpUrl, Field, field_validator, model_validator
+from pydantic import AliasChoices, AnyHttpUrl, BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
 _API_ROOT = Path(__file__).resolve().parents[2]
 _REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+class LocalClinicBinding(BaseModel):
+    """Explicit mapping for a migrated clinic. Only the server operator can set it."""
+
+    issuer: str
+    client_id: str
+    local_org: UUID
+    clinic_id: UUID
+    local_owner: UUID
+    staff_id: UUID
+    email: str
+    super_admin: bool = False
 
 
 class Settings(BaseSettings):
@@ -29,9 +43,23 @@ class Settings(BaseSettings):
     DATABASE_PASSWORD: str | None = Field(default=None, repr=False)
     DATABASE_SSLMODE: str = "prefer"
     MODULE_AUTH_URL: str = "http://127.0.0.1:8321"
-    OIDC_ISSUER: str = "https://syndexid.syndex-ai.ru"
-    OIDC_CLIENT_ID: str = ""
-    OIDC_CLIENT_SECRET: str = Field(default="", repr=False)
+    OIDC_ISSUER: str = Field("https://syndexid.syndex-ai.ru",
+                             validation_alias=AliasChoices("OIDC_ISSUER", "BFF_ISSUER"))
+    OIDC_CLIENT_ID: str = Field("", validation_alias=AliasChoices("OIDC_CLIENT_ID", "BFF_CLIENT_ID"))
+    OIDC_CLIENT_SECRET: str = Field("", repr=False,
+                                    validation_alias=AliasChoices("OIDC_CLIENT_SECRET", "BFF_CLIENT_SECRET"))
+    BFF_CLIENT_TYPE: Literal["confidential"] = "confidential"
+    BFF_EMBEDDED_LOCAL: bool = False
+    BFF_LOCAL_CLINIC: LocalClinicBinding | None = Field(None, repr=False)
+    BFF_SCOPES: str = "openid email profile organizations offline_access"
+
+    @field_validator("BFF_SCOPES")
+    @classmethod
+    def validate_scopes(cls, value: str) -> str:
+        scopes = set(value.split())
+        if scopes != {"openid"} and not {"openid", "email", "organizations"} <= scopes:
+            raise ValueError("Expected openid alone or openid email organizations")
+        return " ".join(dict.fromkeys(value.split()))
     AUTH_COOKIE_SECURE: bool = False
     AUTH_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
     FRONTEND_URL: str = "http://127.0.0.1:3000"
@@ -92,6 +120,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_cookie_settings(self) -> "Settings":
+        binding = self.BFF_LOCAL_CLINIC
+        if binding and (
+            not self.OIDC_CLIENT_ID or binding.client_id != self.OIDC_CLIENT_ID
+            or binding.issuer != self.OIDC_ISSUER or not self.BFF_EMBEDDED_LOCAL
+            or self.BFF_SCOPES == "openid"
+        ):
+            raise ValueError("Clinic binding requires the registered Local client and clinical scopes")
+        if self.BFF_EMBEDDED_LOCAL and (
+            not self.OIDC_CLIENT_ID
+            or self.FRONTEND_URL.rstrip("/") != "https://vetapp.syndex-ai.ru"
+            or self.OIDC_ISSUER.rstrip("/") != "https://syndexid.syndex-ai.ru"
+        ):
+            raise ValueError("Embedded Local requires the registered VetApp and Syndex ID HTTPS origins")
         if bool(self.OIDC_CLIENT_ID) != bool(self.OIDC_CLIENT_SECRET):
             raise ValueError("Set both OIDC_CLIENT_ID and OIDC_CLIENT_SECRET")
         if self.AUTH_COOKIE_SAMESITE == "none" and not self.AUTH_COOKIE_SECURE:

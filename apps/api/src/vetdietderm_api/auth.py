@@ -205,9 +205,25 @@ def require_clinical_access(request: Request, user: Annotated[dict, Depends(requ
 
 
 @router.get("/oidc/config", include_in_schema=False)
-def login_config(response: Response):
+def login_config(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return {"enabled": oidc.enabled()}
+    if oidc.enabled() and get_settings().BFF_SCOPES == "openid" and request.cookies.get(COOKIE):
+        try:
+            oidc.profile(request, check_identity=True)
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+        else:
+            return {"enabled": True, "identity_only": True}
+    return {"enabled": oidc.enabled(), "embedded": get_settings().BFF_EMBEDDED_LOCAL}
+
+
+@router.post("/oidc/embedded", dependencies=[Depends(csrf)], include_in_schema=False)
+def embedded_login(request: Request):
+    cfg = get_settings()
+    if not cfg.BFF_EMBEDDED_LOCAL or request.headers.get("origin") != cfg.FRONTEND_URL.rstrip("/"):
+        raise HTTPException(403, "Встроенный вход недоступен")
+    return oidc.begin_login(embedded=True)
 
 
 router.add_api_route("/oidc/start", oidc.start, methods=["GET"], include_in_schema=False)
