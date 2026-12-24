@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
@@ -21,6 +22,9 @@ from vetdietderm_api.settings import get_settings
 from vetdietderm_bot_builder.webhook import router as webhook_router
 from vetdietderm_api.telegram.worker import run_worker
 from vetdietderm_api.v1_security import csrf_marker, require_staff_identity
+
+REACQUIRE_DELAY_SECONDS = 1
+MAX_REACQUIRE_DELAY_SECONDS = 30
 
 
 def acquire_lease():
@@ -39,10 +43,13 @@ def acquire_lease():
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lease = await run_in_threadpool(acquire_lease)
     await run_in_threadpool(repair_callback_subscriptions)
-    workers = [asyncio.create_task(run()) for run in (
-        run_worker, run_business_worker, run_delivery_worker, run_draft_file_sweeper,
-    )]
-    app.state.workers = workers
+
+    def start_workers() -> None:
+        app.state.workers = [asyncio.create_task(run()) for run in (
+            run_worker, run_business_worker, run_delivery_worker, run_draft_file_sweeper,
+        )]
+
+    start_workers()
     stopping = asyncio.Event()
     probe_lock = asyncio.Lock()
     lease_lost = False
@@ -55,21 +62,53 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     # The lock belongs to this open transaction. A pooled ping
                     # could succeed even after PostgreSQL terminated its owner.
                     await run_in_threadpool(lease.exec_driver_sql, "SELECT 1")
-                except SQLAlchemyError:
+                except SQLAlchemyError as exc:
                     lease_lost = True
-                    logger.error("Bot Builder lost its database lease, stopping workers")
-                    for worker in workers:
+                    logger.error("Bot Builder lease check failed ({}), stopping workers", type(exc).__name__)
+                    for worker in app.state.workers:
                         worker.cancel()
             return not lease_lost
 
+    async def pause(seconds: float) -> bool:
+        """Wait unless shutdown starts; report whether it has."""
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=seconds)
+        except TimeoutError:
+            pass
+        return stopping.is_set()
+
+    def discard_lease(connection: Connection) -> None:
+        # Never return this connection to the pool: it may still hold the lock.
+        try:
+            connection.invalidate()
+            connection.close()
+        except Exception as exc:
+            logger.warning("Bot Builder lease close failed ({})", type(exc).__name__)
+
     async def monitor_lease() -> None:
+        nonlocal lease, lease_lost
         while not stopping.is_set():
-            if not await check_lease():
-                return
-            try:
-                await asyncio.wait_for(stopping.wait(), timeout=1)
-            except TimeoutError:
-                pass
+            if await check_lease():
+                await pause(1)
+                continue
+            # No new owner attempt while an old worker can still touch the queue.
+            await asyncio.gather(*app.state.workers, return_exceptions=True)
+            await run_in_threadpool(discard_lease, lease)
+            lease = None
+            delay = REACQUIRE_DELAY_SECONDS
+            while lease is None:
+                if await pause(delay):
+                    return
+                try:
+                    # Not cancelled on shutdown, so a late connection is still closed below.
+                    lease = await run_in_threadpool(acquire_lease)
+                except Exception as exc:
+                    logger.warning("Bot Builder lease re-acquire failed ({})", type(exc).__name__)
+                    delay = min(delay * 2, MAX_REACQUIRE_DELAY_SECONDS)
+            if not stopping.is_set():
+                start_workers()
+                lease_lost = False
+                logger.info("Bot Builder lease re-acquired, workers restarted")
 
     app.state.check_lease = check_lease
     monitor = asyncio.create_task(monitor_lease())
@@ -78,11 +117,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         stopping.set()
         await monitor
+        # Workers of a lost lease are cancelled already; a second cancel would
+        # interrupt the drain of their current transaction.
         if not lease_lost:
-            for worker in workers:
+            for worker in app.state.workers:
                 worker.cancel()
-        await asyncio.gather(*workers, return_exceptions=True)
-        await run_in_threadpool(lease.close)
+        await asyncio.gather(*app.state.workers, return_exceptions=True)
+        if lease is not None:
+            await run_in_threadpool(lease.close)
 
 
 def create_app() -> FastAPI:

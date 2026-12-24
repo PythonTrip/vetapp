@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
@@ -114,9 +116,11 @@ def test_startup_recovers_abandoned_claims_and_preserves_completion(api_app):
 def test_row_failure_retries_then_worker_continues_with_another_clinic(api_app, monkeypatch):
     factory = get_session_factory()
     with factory.begin() as db:
-        recoverable = update_row(1)
-        failing = update_row(2)
-        next_clinic = update_row(3)
+        # Distinct times: equal ones would leave the queue order to random UUIDs.
+        start = utc_now()
+        recoverable, failing, next_clinic = (
+            update_row(i, created_at=start + timedelta(microseconds=i)) for i in (1, 2, 3)
+        )
         db.add_all([recoverable, failing, next_clinic])
 
     def complete(db, uuid):
@@ -142,3 +146,70 @@ def test_row_failure_retries_then_worker_continues_with_another_clinic(api_app, 
                     break
             assert monotonic() < deadline, "A failed update blocked the next clinic"
             sleep(0.05)
+
+
+def test_worker_survives_database_failures_and_resumes_pending_updates(api_app, monkeypatch):
+    factory = get_session_factory()
+    with factory.begin() as db:
+        abandoned = update_row(1, transport_status="claimed", claimed_at=utc_now())
+        db.add(abandoned)
+
+    outage = Event()
+    outage.set()
+    failures = {"release_abandoned_claims": 0, "mark_transport_complete": 0, "record_transport_failure": 0}
+
+    def fail_during_outage(name):
+        operation = getattr(worker, name)
+
+        def run(db, *args):
+            result = operation(db, *args)
+            if outage.is_set():
+                failures[name] += 1
+                # A real database error after the write rolls the transaction back.
+                db.execute(text("SELECT 1 / 0"))
+            return result
+
+        monkeypatch.setattr(worker, name, run)
+
+    for name in failures:
+        fail_during_outage(name)
+    monkeypatch.setattr(worker, "RETRY_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "MAX_RETRY_DELAY_SECONDS", 0.05)
+
+    def wait_until(condition, message):
+        deadline = monotonic() + 10
+        while not condition():
+            assert monotonic() < deadline, message
+            sleep(0.02)
+
+    def stored(row):
+        with factory() as db:
+            return transport_state(db.get(TelegramUpdate, row.uuid))
+
+    with TestClient(api_app):
+        # Startup recovery fails: nothing is written and the task stays alive.
+        wait_until(lambda: failures["release_abandoned_claims"] >= 2, "Recovery was not retried")
+        assert stored(abandoned)[:2] == ("claimed", 0)
+
+        # Recovery works, then both result writes fail for the replayed claim.
+        outage.clear()
+        wait_until(lambda: stored(abandoned)[0] == "complete", "Recovery did not resume")
+        assert stored(abandoned) == ("complete", 1, None)
+        outage.set()
+        with factory.begin() as db:
+            pending = update_row(2)
+            db.add(pending)
+        wait_until(lambda: failures["record_transport_failure"] >= 2, "Failure record was not retried")
+        assert failures["mark_transport_complete"] == 1
+        assert stored(pending)[:2] == ("claimed", 0)
+
+        outage.clear()
+        with factory.begin() as db:
+            new = update_row(3)
+            db.add(new)
+        wait_until(lambda: stored(new)[0] == "complete", "The worker did not resume")
+        assert stored(pending) == ("complete", 1, None)
+        assert stored(new) == ("complete", 0, None)
+
+    with factory() as db:
+        assert [row.uuid for row in worker.unconsumed_updates(db)].count(pending.uuid) == 1

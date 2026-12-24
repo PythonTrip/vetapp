@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: S
 criticality: High
 context: M
@@ -41,3 +41,10 @@ context: M
 ## Verification
 
 Из `apps/api` запустить `uv run pytest tests/unit/test_telegram_claim_retry.py tests/integration/postgres/test_telegram_worker.py -ra` с локальной PostgreSQL.
+
+## Evidence
+
+- Профиль mega-implementer. attempt 0: не принят, Bot Builder после потери соединения с БД не возобновлял обработку. attempt 1 (повтор использован): DONE, проверка passed на 8ecf256 (dirty).
+- test_telegram_claim_retry и test_telegram_worker: 9 passed; test_bot_builder с обрывом соединения через pg_terminate_backend: 4 passed.
+- Не проверялись: полная остановка сервера PostgreSQL и контейнер Docker.
+- Замечание для ревью: /ready остаётся 200, пока запись в очередь повторяется при живой блокировке.

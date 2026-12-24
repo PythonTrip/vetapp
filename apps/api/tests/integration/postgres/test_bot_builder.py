@@ -1,7 +1,9 @@
 """Exercise both ASGI apps, their HTTP boundary and the real PostgreSQL queue."""
-from threading import Event
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event, Timer
 from time import monotonic, sleep
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -118,31 +120,148 @@ def test_bot_builder_gateway_flow_and_restart(api_app, monkeypatch):
             assert len(session.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")).all()) == 3
 
 
-def test_builder_stops_workers_after_lease_connection_loss(api_app, postgres_admin, monkeypatch):
-    from vetdietderm_api.owners import telegram
-    from vetdietderm_bot_builder import main
+LEASE_KEY = 864109317152
 
-    monkeypatch.setattr(telegram, "set_webhook", lambda *args: True)
-    monkeypatch.setattr(telegram, "set_chat_menu_button", lambda *args: True)
+
+def wait_until(condition, message):
+    deadline = monotonic() + 10
+    while not condition():
+        assert monotonic() < deadline, message
+        sleep(0.02)
+
+
+def track_leases(monkeypatch, main, before_acquire=lambda: None):
+    """Record every acquired lease with its backend; keep retry delays short."""
     acquire = main.acquire_lease
-    owners = []
+    leases = []
 
-    def track_owner():
+    def tracked():
+        before_acquire()
         connection = acquire()
-        owners.append(connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one())
+        leases.append((connection, connection.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()))
         return connection
 
-    monkeypatch.setattr(main, "acquire_lease", track_owner)
-    first = main.create_app()
-    with TestClient(first) as client:
+    monkeypatch.setattr(main, "acquire_lease", tracked)
+    monkeypatch.setattr(main, "REACQUIRE_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(main, "MAX_REACQUIRE_DELAY_SECONDS", 0.05)
+    return leases
+
+
+def terminate_backend(postgres_admin, pid):
+    with postgres_admin.begin() as db:
+        assert db.exec_driver_sql("SELECT pg_terminate_backend(%s)", (pid,)).scalar_one()
+
+
+@contextmanager
+def competing_owner(postgres_admin, lease_pid):
+    """Queue for the lease lock, then take it over by terminating its backend."""
+    with postgres_admin.connect() as holder, ThreadPoolExecutor(max_workers=1) as executor:
+        holder_pid = holder.exec_driver_sql("SELECT pg_backend_pid()").scalar_one()
+        locked = executor.submit(holder.exec_driver_sql, f"SELECT pg_advisory_xact_lock({LEASE_KEY})")
+
+        def queued():
+            with postgres_admin.connect() as db:
+                return db.exec_driver_sql(
+                    "SELECT count(*) FROM pg_locks WHERE pid = %s AND locktype = 'advisory' AND NOT granted",
+                    (holder_pid,),
+                ).scalar_one()
+
+        wait_until(queued, "The competing owner did not queue for the lock")
+        terminate_backend(postgres_admin, lease_pid)
+        locked.result(timeout=10)
+        yield holder
+
+
+def test_builder_resumes_in_the_same_app_after_lease_loss(api_app, postgres_admin, monkeypatch):
+    from vetdietderm_bot_builder import main
+
+    app = main.create_app()
+    attempts = []
+
+    def before_acquire():
+        # Old workers must be gone before the app asks for the lock again.
+        attempts.append(all(worker.done() for worker in getattr(app.state, "workers", ())))
+
+    leases = track_leases(monkeypatch, main, before_acquire)
+    with TestClient(app) as client:
         assert client.get("/ready").status_code == 200
-        with postgres_admin.begin() as db:
-            assert db.exec_driver_sql("SELECT pg_terminate_backend(%s)", (owners[0],)).scalar_one()
-        # Stop autonomously even when no load balancer polls readiness.
-        deadline = monotonic() + 10
-        while not all(worker.done() for worker in first.state.workers) and monotonic() < deadline:
-            sleep(0.05)
-        assert all(worker.cancelled() for worker in first.state.workers)
-        with TestClient(main.create_app()) as replacement:
-            assert replacement.get("/ready").status_code == 200
+        old_workers = app.state.workers
+        lease, pid = leases[0]
+        with competing_owner(postgres_admin, pid) as holder:
+            # The loss is noticed without any readiness poll, and retries continue.
+            wait_until(lambda: len(attempts) >= 4, "The lease was not requested again")
+            assert all(attempts)
             assert client.get("/ready").status_code == 503
+            assert app.state.workers is old_workers
+            assert all(worker.cancelled() for worker in old_workers)
+            assert lease.closed
+            assert len(leases) == 1
+            with get_session_factory().begin() as db:
+                pending = TelegramUpdate(
+                    uuid=uuid4(), clinic_id=uuid4(), integration_id=uuid4(),
+                    bot_id=1, update_id=1, update_kind="message", payload={},
+                )
+                db.add(pending)
+            holder.rollback()
+
+        def status():
+            with get_session_factory()() as db:
+                return db.get(TelegramUpdate, pending.uuid).transport_status
+
+        wait_until(lambda: status() == "complete", "The pending update was not processed")
+        assert client.get("/ready").status_code == 200
+        assert app.state.workers is not old_workers
+        assert not any(worker.done() for worker in app.state.workers)
+        assert len(leases) == 2
+    assert all(connection.closed for connection, _ in leases)
+    assert all(worker.done() for worker in app.state.workers)
+
+
+def test_builder_shutdown_interrupts_the_wait_for_the_lease(api_app, postgres_admin, monkeypatch):
+    from vetdietderm_bot_builder import main
+
+    leases = track_leases(monkeypatch, main)
+    monkeypatch.setattr(main, "REACQUIRE_DELAY_SECONDS", 3600)
+    app = main.create_app()
+    client = TestClient(app)
+    client.__enter__()
+    try:
+        with competing_owner(postgres_admin, leases[0][1]):
+            wait_until(lambda: leases[0][0].closed, "The lost lease was not discarded")
+            assert client.get("/ready").status_code == 503
+            started = monotonic()
+            client.__exit__(None, None, None)
+            client = None
+            assert monotonic() - started < 5
+    finally:
+        if client is not None:
+            client.__exit__(None, None, None)
+    assert len(leases) == 1
+
+
+def test_builder_releases_a_lease_acquired_during_shutdown(api_app, postgres_admin, monkeypatch):
+    from vetdietderm_bot_builder import main
+
+    requested, proceed = Event(), Event()
+    proceed.set()
+
+    def before_acquire():
+        if not proceed.is_set():
+            requested.set()
+            assert proceed.wait(10)
+
+    leases = track_leases(monkeypatch, main, before_acquire)
+    app = main.create_app()
+    with TestClient(app):
+        old_workers = app.state.workers
+        proceed.clear()
+        terminate_backend(postgres_admin, leases[0][1])
+        assert requested.wait(10)
+        # Let the blocked attempt finish only after shutdown has started.
+        Timer(0.5, proceed.set).start()
+
+    assert len(leases) == 2
+    assert leases[1][0].closed
+    assert app.state.workers is old_workers
+    with postgres_admin.begin() as db:
+        assert db.exec_driver_sql(f"SELECT pg_try_advisory_xact_lock({LEASE_KEY})").scalar_one()

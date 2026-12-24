@@ -12,6 +12,8 @@ from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.telegram.models import TelegramUpdate
 
 RETRY_LIMIT = 3
+RETRY_DELAY_SECONDS = 1
+MAX_RETRY_DELAY_SECONDS = 30
 updates = TelegramUpdate.__table__
 
 
@@ -53,10 +55,12 @@ def mark_transport_complete(session: Session, uuid: UUID) -> None:
     )
 
 
-def record_transport_failure(session: Session, uuid: UUID) -> int | None:
+def record_transport_failure(
+    session: Session, uuid: UUID, statuses: tuple[str, ...] = ("queued", "claimed")
+) -> int | None:
     return session.scalar(
         _retry_update()
-        .where(updates.c.uuid == uuid, updates.c.transport_status.in_(("queued", "claimed")))
+        .where(updates.c.uuid == uuid, updates.c.transport_status.in_(statuses))
         .returning(updates.c.attempt_count)
     )
 
@@ -74,7 +78,7 @@ def unconsumed_updates(session: Session) -> list[TelegramUpdate]:
     return list(session.scalars(pending_business_updates()))
 
 
-async def _transaction[T](operation: Callable[..., T], *args: UUID) -> T:
+async def _transaction[T](operation: Callable[..., T], *args: object) -> T:
     def execute() -> T:
         with get_session_factory().begin() as session:
             return operation(session, *args)
@@ -89,22 +93,32 @@ async def _transaction[T](operation: Callable[..., T], *args: UUID) -> T:
         raise
 
 
-@logger.catch
-async def run_worker() -> None:
-    await _transaction(release_abandoned_claims)
+async def _retrying[T](stage: str, operation: Callable[..., T], *args: object) -> T:
+    """Run a queue transaction until it succeeds; cancellation ends the wait at once."""
+    delay = RETRY_DELAY_SECONDS
     while True:
         try:
-            uuid = await _transaction(claim_next)
+            return await _transaction(operation, *args)
         except Exception as exc:
-            logger.warning("Telegram queue claim failed ({}), retrying in 1 second", type(exc).__name__)
-            await asyncio.sleep(1)
-            continue
+            logger.warning("Telegram queue {} failed ({}), retrying in {} seconds", stage, type(exc).__name__, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, MAX_RETRY_DELAY_SECONDS)
+
+
+@logger.catch
+async def run_worker() -> None:
+    await _retrying("recovery", release_abandoned_claims)
+    while True:
+        uuid = await _retrying("claim", claim_next)
         if uuid is None:
             await asyncio.sleep(1)
             continue
 
         try:
             await _transaction(mark_transport_complete, uuid)
-        except Exception:
-            attempts = await _transaction(record_transport_failure, uuid)
-            logger.warning("Telegram transport failed for update {} (attempt count {})", uuid, attempts)
+        except Exception as exc:
+            error = type(exc).__name__
+            # Only a still claimed row counts: a commit whose reply was lost
+            # must not spend a second attempt when this write is repeated.
+            attempts = await _retrying("failure record", record_transport_failure, uuid, ("claimed",))
+            logger.warning("Telegram transport failed ({}) for update {} (attempt count {})", error, uuid, attempts)
