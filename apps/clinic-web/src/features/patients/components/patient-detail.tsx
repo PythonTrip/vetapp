@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/di
 import { Skeleton } from "@/shared/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 
-import { usePatientQuery, useUpdateClient, useUpdatePatient } from "@/features/patients/hooks";
+import { usePatientQuery, useUpdatePatientWithClient } from "@/features/patients/hooks";
 import { ACTIVITY_OPTIONS, clientFormToPayload, emptyClientForm, emptyPatientForm, formToPatientPayload, formatWeightKg, LIFE_STAGE_OPTIONS, patientToForm, speciesLabel, sexLabel, type ClientFormValues, type PatientFormValues } from "@/features/patients/form";
 import { apiErrorMessage } from "@/shared/api/error-message";
 
@@ -38,8 +38,7 @@ type PatientDetailProps = {
 
 export function PatientDetail({ patientId, activeTab, onTabChange, onOpenPatientList, onDirtyChange, renderTab }: PatientDetailProps) {
   const patientQuery = usePatientQuery(patientId);
-  const updateClient = useUpdateClient();
-  const updatePatient = useUpdatePatient();
+  const updateCard = useUpdatePatientWithClient();
   const [clientValues, setClientValues] = React.useState<ClientFormValues>(emptyClientForm);
   const [patientValues, setPatientValues] = React.useState<PatientFormValues>(emptyPatientForm);
   const [error, setError] = React.useState<string | null>(null);
@@ -85,7 +84,7 @@ export function PatientDetail({ patientId, activeTab, onTabChange, onOpenPatient
     setHydratedId(patient.uuid);
   }, [hydrateForms, hydratedId, patientQuery.data]);
 
-  const pending = updateClient.isPending || updatePatient.isPending;
+  const pending = updateCard.isPending;
 
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -93,8 +92,14 @@ export function PatientDetail({ patientId, activeTab, onTabChange, onOpenPatient
     if (!patient) return;
     setError(null);
     try {
-      await updateClient.mutateAsync({ id: patient.client.uuid, body: clientFormToPayload(clientValues) });
-      await updatePatient.mutateAsync({ id: patient.uuid, body: formToPatientPayload(patientValues) });
+      await updateCard.mutateAsync({
+        id: patient.uuid,
+        body: {
+          client_uuid: patient.client.uuid,
+          client: clientFormToPayload(clientValues),
+          patient: formToPatientPayload(patientValues),
+        },
+      });
       toast.success("Карточка сохранена");
       setEditing(false);
     } catch (cause) {

@@ -21,7 +21,7 @@ import { Input } from "@/shared/ui/input";
 import { ScrollArea } from "@/shared/ui/scroll-area";
 import { Skeleton } from "@/shared/ui/skeleton";
 import type { ClientRecord, PatientRecord } from "@/features/patients/api";
-import { useClientsQuery, useCreateClient, useCreatePatient, usePatientsQuery } from "@/features/patients/hooks";
+import { useClientsQuery, useCreateClient, useCreatePatient, useCreatePatientWithClient, usePatientsQuery } from "@/features/patients/hooks";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
 import { apiErrorMessage } from "@/shared/api/error-message";
 import { clientFormToPayload, emptyClientForm, emptyPatientForm, formToPatientPayload, formatWeightKg, speciesLabel, type ClientFormValues, type PatientFormValues } from "@/features/patients/form";
@@ -373,8 +373,10 @@ function CreateClientDialog({ open, onOpenChange }: { open: boolean; onOpenChang
 
 function CreatePatientDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const router = useRouter();
-  const createClient = useCreateClient();
   const createPatient = useCreatePatient();
+  const createWithClient = useCreatePatientWithClient();
+  // One key per opened form, so a repeat after a lost response cannot create a second pair.
+  const creationKey = React.useRef("");
   const [mode, setMode] = React.useState<"existing" | "new">("existing");
   const [clientQuery, setClientQuery] = React.useState("");
   const debouncedClientQuery = useDebouncedValue(clientQuery, 300);
@@ -383,10 +385,11 @@ function CreatePatientDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [clientValues, setClientValues] = React.useState<ClientFormValues>(emptyClientForm);
   const [patientValues, setPatientValues] = React.useState<PatientFormValues>(emptyPatientForm);
   const [error, setError] = React.useState<string | null>(null);
-  const pending = createClient.isPending || createPatient.isPending;
+  const pending = createPatient.isPending || createWithClient.isPending;
 
   React.useEffect(() => {
     if (open) {
+      creationKey.current = crypto.randomUUID();
       setMode("existing");
       setClientQuery("");
       setSelectedClient(null);
@@ -401,15 +404,18 @@ function CreatePatientDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     setError(null);
     try {
       const patientPayload = formToPatientPayload(patientValues);
-      let clientUuid = selectedClient?.uuid;
+      let patient: PatientRecord;
       if (mode === "new") {
-        const created = await createClient.mutateAsync(clientFormToPayload(clientValues));
-        clientUuid = created.uuid;
-      } else if (!clientUuid) {
+        patient = await createWithClient.mutateAsync({
+          key: creationKey.current,
+          body: { client: clientFormToPayload(clientValues), patient: patientPayload },
+        });
+      } else if (selectedClient) {
+        patient = await createPatient.mutateAsync({ client_uuid: selectedClient.uuid, ...patientPayload });
+      } else {
         setError("Выберите владельца или создайте нового");
         return;
       }
-      const patient = await createPatient.mutateAsync({ client_uuid: clientUuid, ...patientPayload });
       toast.success("Пациент сохранён");
       onOpenChange(false);
       router.push(patientHref(patient.uuid, "card"), { scroll: false });

@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: M
 criticality: Blocker
 context: M
@@ -47,3 +47,10 @@ context: M
 ## Verification
 
 Проверить отказ, корректную форму и повтор в API-тесте на PostgreSQL. Запустить `pnpm --filter vetdietderm-web test` и `pnpm api:check`.
+
+## Evidence
+
+- attempt 0, профиль mega-implementer, без повтора: DONE_WITH_CONCERNS, проверка passed на dd8306d (dirty).
+- API на PostgreSQL: 4 passed; web: 192 passed; typecheck, lint, api:check, upgrade/downgrade 0075: passed.
+- Проверка в браузере не выполнялась. alembic check сообщает о расхождениях в других таблицах.
+- Замечания для ревью: форма создания клиента из переписки (inbox-create-client-form) по-прежнему отправляет отдельные запросы; имя пациента длиннее 255 символов даёт 500.

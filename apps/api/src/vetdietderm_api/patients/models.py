@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, Uuid
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -30,6 +30,7 @@ class Client(TenantOwned, Base):
 
 class Patient(TenantOwned, Base):
     __tablename__ = "patients"
+    __table_args__ = (UniqueConstraint("tenant_id", "creation_key", name="uq_patients_creation_key"),)
 
     uuid: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid6)
     client_uuid: Mapped[UUID] = mapped_column(
@@ -56,6 +57,9 @@ class Patient(TenantOwned, Base):
     allergies: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     chronic_conditions: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     feeding_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set only by combined owner + patient creation, to answer a repeated request.
+    creation_key: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    creation_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )

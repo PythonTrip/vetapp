@@ -152,6 +152,17 @@ class PatientUpdate(BaseModel):
         return _string_list(value)
 
 
+class PatientWithClientCreate(BaseModel):
+    client: ClientCreate
+    patient: PatientBase
+
+
+class PatientWithClientUpdate(BaseModel):
+    client_uuid: UUID = Field(description="Владелец, контакты которого показаны в форме")
+    client: ClientUpdate
+    patient: PatientUpdate
+
+
 class PatientRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

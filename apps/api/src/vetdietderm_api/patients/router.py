@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from loguru import logger
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,8 @@ from vetdietderm_api.patients.schemas import (
     PatientCreate,
     PatientRead,
     PatientUpdate,
+    PatientWithClientCreate,
+    PatientWithClientUpdate,
 )
 
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -65,6 +67,32 @@ def list_patients(
 @logger.catch(reraise=True)
 def create_patient(payload: PatientCreate, session: SessionDep) -> PatientRead:
     return PatientRead.model_validate(repository.create_patient(session, payload))
+
+
+@patients_router.post(
+    "/patients/with-client", response_model=PatientRead, status_code=201,
+    responses={200: {"model": PatientRead, "description": "Existing patient for this idempotency key"}},
+)
+@logger.catch(reraise=True)
+def create_patient_with_client(
+    payload: PatientWithClientCreate,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+    idempotency_key: Annotated[UUID, Header()],
+) -> PatientRead:
+    patient, created = repository.create_patient_with_client(
+        session, payload, idempotency_key, UUID(str(request.state.tenant_id)),
+    )
+    if not created:
+        response.status_code = 200
+    return PatientRead.model_validate(patient)
+
+
+@patients_router.patch("/patients/{patient_id}/with-client", response_model=PatientRead)
+@logger.catch(reraise=True)
+def patch_patient_with_client(patient_id: UUID, payload: PatientWithClientUpdate, session: SessionDep) -> PatientRead:
+    return PatientRead.model_validate(repository.update_patient_with_client(session, patient_id, payload))
 
 
 @patients_router.get("/patients/{patient_id}", response_model=PatientRead)

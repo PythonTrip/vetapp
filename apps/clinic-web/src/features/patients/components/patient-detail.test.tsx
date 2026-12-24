@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "@/shared/api/client";
-import { patientsApi, type PatientConversationLink, type PatientRecord } from "@/features/patients/api";
+import { clientsApi, patientsApi, type PatientConversationLink, type PatientRecord } from "@/features/patients/api";
 import { PatientDetail } from "@/features/patients/components/patient-detail";
+import { PatientsWorkspace } from "@/features/patients/components/patients-workspace";
 
 const PATIENT = "11111111-1111-4111-8111-111111111111";
 const ANNA = "22222222-2222-4222-8222-222222222222";
@@ -171,4 +172,66 @@ it("does not navigate to the inbox after leaving the patient card during loading
   });
 
   expect(push).not.toHaveBeenCalled();
+});
+
+async function startEditing() {
+  fireEvent.click(await screen.findByRole("button", { name: "Редактировать" }));
+}
+
+it("saves owner and patient with one request and keeps the form open when it fails", async () => {
+  const update = vi.spyOn(patientsApi, "updateWithClient").mockRejectedValueOnce(new ApiError("Сбой записи", 500));
+  const updateClient = vi.spyOn(clientsApi, "update");
+  renderCard();
+  await startEditing();
+  fireEvent.change(screen.getByLabelText("Имя клиента"), { target: { value: "Новый владелец" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Сбой записи");
+
+  update.mockResolvedValueOnce(patient);
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Редактировать" })).toBeInTheDocument());
+  expect(update).toHaveBeenLastCalledWith(PATIENT, expect.objectContaining({
+    client_uuid: patient.client.uuid,
+    client: expect.objectContaining({ name: "Новый владелец" }),
+    patient: expect.objectContaining({ name: "Бонни" }),
+  }));
+  expect(updateClient).not.toHaveBeenCalled();
+});
+
+it.each(["Неделя лактации", "Размер помёта"])("rejects a fractional «%s» before any write", async (label) => {
+  const update = vi.spyOn(patientsApi, "updateWithClient");
+  renderCard();
+  await startEditing();
+  fireEvent.change(screen.getByLabelText(label), { target: { value: "1,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(`Поле «${label}» должно быть целым числом`);
+  expect(update).not.toHaveBeenCalled();
+});
+
+it("repeats a lost combined creation with the same key and never creates the owner separately", async () => {
+  vi.spyOn(patientsApi, "list").mockResolvedValue([]);
+  vi.spyOn(clientsApi, "list").mockResolvedValue([]);
+  const createClient = vi.spyOn(clientsApi, "create");
+  const create = vi.spyOn(patientsApi, "createWithClient")
+    .mockRejectedValueOnce(new ApiError("Ответ потерян", 502))
+    .mockResolvedValueOnce(patient);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <PatientsWorkspace queue={null} renderTab={() => null} />
+    </QueryClientProvider>,
+  );
+  fireEvent.click((await screen.findAllByRole("button", { name: "Добавить пациента" }))[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Новый владелец" }));
+  fireEvent.change(screen.getByLabelText("Имя клиента"), { target: { value: "Анна" } });
+  fireEvent.change(screen.getByLabelText("Кличка"), { target: { value: "Бонни" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Ответ потерян");
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+  await waitFor(() => expect(push).toHaveBeenCalledWith(`/patients/${PATIENT}?tab=card`, { scroll: false }));
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(create.mock.calls[0][1]).toBeTruthy();
+  expect(create.mock.calls[1][1]).toBe(create.mock.calls[0][1]);
+  expect(createClient).not.toHaveBeenCalled();
 });

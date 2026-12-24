@@ -1,11 +1,20 @@
+import hashlib
+import json
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from vetdietderm_api.patients.models import Client, Patient, utc_now
-from vetdietderm_api.patients.schemas import ClientCreate, ClientUpdate, PatientCreate, PatientUpdate
+from vetdietderm_api.patients.schemas import (
+    ClientCreate,
+    ClientUpdate,
+    PatientCreate,
+    PatientUpdate,
+    PatientWithClientCreate,
+    PatientWithClientUpdate,
+)
 
 LIST_CAP = 50
 CLIENT_LIST_CAP = 200
@@ -117,5 +126,62 @@ def update_patient(session: Session, patient_uuid: UUID, data: PatientUpdate) ->
     for key, value in payload.items():
         setattr(patient, key, value)
     patient.updated_at = utc_now()
+    session.commit()
+    return patient
+
+
+def create_patient_with_client(
+    session: Session, data: PatientWithClientCreate, key: UUID, clinic_id: UUID,
+) -> tuple[Patient, bool]:
+    """Create the owner and the patient in one transaction.
+
+    Returns the pair and whether it was created now. A repeated key returns the
+    stored pair; the same key with other data is rejected.
+    """
+    digest = hashlib.sha256(json.dumps(data.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+    if session.get_bind().dialect.name == "postgresql":
+        # A concurrent request with the same key waits here and then finds the committed row.
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                        {"key": f"vetapp:patient-create:{clinic_id}:{key}"})
+    existing = session.scalars(_patient_stmt().where(
+        Patient.tenant_id == clinic_id, Patient.creation_key == key,
+    )).unique().one_or_none()
+    if existing is not None:
+        if existing.creation_hash != digest:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Пациент уже сохранён с прежними данными. Найдите его в списке и отредактируйте.",
+            )
+        return existing, False
+    client = create_client(session, data.client, commit=False)
+    patient = Patient(**data.patient.model_dump(), client_uuid=client.uuid, creation_key=key, creation_hash=digest)
+    patient.client = client
+    session.add(patient)
+    session.commit()
+    return patient, True
+
+
+def update_patient_with_client(session: Session, patient_uuid: UUID, data: PatientWithClientUpdate) -> Patient:
+    """Change the patient and the current owner's contacts in one transaction."""
+    changes = data.patient.model_dump(exclude_unset=True)
+    for field in ("client_uuid", "name", "species", "breed", "neutered", "pregnant", "lactating"):
+        if field in changes and changes[field] is None:
+            raise HTTPException(422, "Обязательное поле не может быть пустым")
+    if changes.pop("client_uuid", data.client_uuid) != data.client_uuid:
+        raise HTTPException(422, "Смена владельца выполняется отдельно от изменения его контактов")
+    patient = session.scalar(select(Patient).where(Patient.uuid == patient_uuid).with_for_update())
+    if patient is None:
+        raise _not_found("Пациент не найден")
+    client = session.scalar(select(Client).where(Client.uuid == data.client_uuid).with_for_update())
+    if client is None:
+        raise _not_found("Клиент не найден")
+    if patient.client_uuid != client.uuid:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Владелец пациента изменился. Обновите карточку.")
+    now = utc_now()
+    for row, values in ((client, data.client.model_dump(exclude_unset=True)), (patient, changes)):
+        for key, value in values.items():
+            setattr(row, key, value)
+        row.updated_at = now
+    patient.client = client
     session.commit()
     return patient

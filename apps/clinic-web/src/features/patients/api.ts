@@ -1,6 +1,6 @@
 
 import type { Schemas } from "@/shared/api/schema";
-import { api } from "@/shared/api/client";
+import { api, apiRequest } from "@/shared/api/client";
 
 export type Species = Schemas["Species"];
 
@@ -15,6 +15,10 @@ export type ClientWrite = Schemas["ClientCreate"];
 export type PatientWrite = Schemas["PatientCreate"];
 
 export type PatientPatch = Schemas["PatientUpdate"];
+
+export type PatientWithClientCreate = Schemas["PatientWithClientCreate"];
+
+export type PatientWithClientUpdate = Schemas["PatientWithClientUpdate"];
 
 export type PatientConversationLink = Schemas["PatientConversationLink"];
 
@@ -49,6 +53,14 @@ export const patientsApi = {
     api.post<PatientRecord>("/patients", body, fallbackMessage),
   update: (id: string, body: PatientPatch, fallbackMessage = "Не удалось сохранить пациента") =>
     api.patch<PatientRecord>(`/patients/${id}`, body, fallbackMessage),
+  createWithClient: (body: PatientWithClientCreate, idempotencyKey: string, fallbackMessage = "Не удалось создать пациента") =>
+    apiRequest<PatientRecord>("/patients/with-client", {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }, fallbackMessage),
+  updateWithClient: (id: string, body: PatientWithClientUpdate, fallbackMessage = "Не удалось сохранить карточку") =>
+    api.patch<PatientRecord>(`/patients/${id}/with-client`, body, fallbackMessage),
   conversations: (patientId: string, fallbackMessage = "Не удалось загрузить переписки") =>
     api.get<PatientConversationLink[]>(`/patients/${patientId}/conversations`, fallbackMessage),
 };

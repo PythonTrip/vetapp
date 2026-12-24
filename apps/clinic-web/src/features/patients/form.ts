@@ -88,12 +88,15 @@ export function patientToForm(patient: PatientRecord): PatientFormValues {
   };
 }
 
-function optionalNumber(raw: string, label: string, opts?: { gt?: number; ge?: number; le?: number }): number | null {
+function optionalNumber(raw: string, label: string, opts?: { gt?: number; ge?: number; le?: number; integer?: boolean }): number | null {
   const trimmed = raw.trim().replace(",", ".");
   if (!trimmed) return null;
   const value = Number(trimmed);
   if (!Number.isFinite(value)) {
     throw new Error(`Поле «${label}» должно быть числом`);
+  }
+  if (opts?.integer && !Number.isInteger(value)) {
+    throw new Error(`Поле «${label}» должно быть целым числом`);
   }
   if (opts?.gt != null && !(value > opts.gt)) {
     throw new Error(`Поле «${label}» должно быть больше ${opts.gt}`);
@@ -134,9 +137,9 @@ export function formToPatientPayload(values: PatientFormValues): Omit<PatientWri
     neutered: values.neutered,
     pregnant: values.pregnant,
     lactating: values.lactating,
-    lactation_week: optionalNumber(values.lactation_week, "Неделя лактации", { ge: 0 }),
-    litter_size: optionalNumber(values.litter_size, "Размер помёта", { ge: 0 }),
-    bcs: optionalNumber(values.bcs, "BCS", { ge: 1, le: 9 }),
+    lactation_week: optionalNumber(values.lactation_week, "Неделя лактации", { ge: 0, integer: true }),
+    litter_size: optionalNumber(values.litter_size, "Размер помёта", { ge: 0, integer: true }),
+    bcs: optionalNumber(values.bcs, "BCS", { ge: 1, le: 9, integer: true }),
     allergies: splitList(values.allergies),
     chronic_conditions: splitList(values.chronic_conditions),
     feeding_notes: values.feeding_notes.trim() || null,
