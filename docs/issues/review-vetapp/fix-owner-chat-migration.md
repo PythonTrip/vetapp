@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 context: M
@@ -40,3 +40,9 @@ context: M
 ## Verification
 
 Из `apps/api` запустить `uv run pytest tests/integration/postgres/test_owner_chat_migration.py tests/integration/postgres/test_alembic.py -ra` с настроенной локальной `VAT_QA_POSTGRES_DSN`.
+
+## Evidence
+
+- attempt 0, профиль mega-implementer, без повтора: DONE, проверка passed на 8ecf256 (dirty).
+- test_owner_chat_migration и test_alembic: 7 passed; сбой UndefinedColumn assignee_user_id воспроизведён до исправления.
+- Файл 0051_owner_chat_history.py не менялся: исправление целиком в вызываемом модуле.

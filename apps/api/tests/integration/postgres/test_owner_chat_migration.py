@@ -6,17 +6,14 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, insert, select, text
+from alembic.script import ScriptDirectory
+from sqlalchemy import MetaData, func, insert, select, text
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.attachments.models import Attachment
-from vetdietderm_api.chat.models import ChatMessage, ChatThread
 from vetdietderm_api.messaging.audit import ClinicContactLinkEvent
 from vetdietderm_api.messaging.migrate_owner_chats import migrate_owner_cabinet_chats
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
-from vetdietderm_api.messaging.repository import open_contact
-from vetdietderm_api.owners.models import OwnerAccount, OwnerAnimal, OwnerRegistration, OwnerUpload, TelegramIdentity
-from vetdietderm_api.patients.models import Client, Patient
 
 pytestmark = pytest.mark.integration
 API_ROOT = Path(__file__).resolve().parents[3]
@@ -24,43 +21,57 @@ PREVIOUS = "0050_message_patient_tag"
 OCCURRED = datetime(2025, 1, 1, tzinfo=UTC)
 
 
-def _seed_owner(db, clinic, raw_id, *, client=None, tagged_patients=()):
+def _insert(db, tables, table_name, /, **values):
+    """Insert through the reflected 0050 schema, so no current ORM default or column leaks in."""
+    table = tables[table_name]
+    for column in ("created_at", "updated_at"):
+        if column in table.c:
+            values.setdefault(column, OCCURRED)
+    db.execute(insert(table).values(**values))
+
+
+def _seed_owner(db, tables, clinic, raw_id, *, client=None, tagged_patients=()):
     owner = uuid4()
     registration = uuid4()
-    db.execute(insert(OwnerAccount.__table__).values(uuid=owner, name="Owner", phone=str(owner), tenant_id=clinic))
+    _insert(db, tables, "owner_accounts", uuid=owner, name="Owner", phone=str(owner), tenant_id=clinic)
     if raw_id is not None:
-        db.execute(insert(TelegramIdentity.__table__).values(
+        _insert(
+            db, tables, "owner_telegram_identities",
             owner_account_uuid=owner, tenant_id=clinic, telegram_user_id=raw_id,
-        ))
-    db.execute(insert(OwnerRegistration.__table__).values(
-        uuid=registration, owner_account_uuid=owner, client_uuid=client,
+        )
+    _insert(
+        db, tables, "owner_registrations", uuid=registration, owner_account_uuid=owner, client_uuid=client,
         status="accepted" if client else "pending", accepted_at=OCCURRED if client else None,
-    ))
+    )
     source_messages = []
     for index, patient in enumerate(tagged_patients or (None,)):
         animal, thread, message = uuid4(), uuid4(), uuid4()
-        db.execute(insert(OwnerAnimal.__table__).values(
+        _insert(
+            db, tables, "owner_animals",
             uuid=animal, registration_uuid=registration, patient_uuid=patient, name="Pet", species="dog",
-        ))
+        )
         # Accepted-patient threads could have been created without an owner_animal_uuid.
-        db.execute(insert(ChatThread.__table__).values(
+        _insert(
+            db, tables, "chat_threads",
             uuid=thread, owner_animal_uuid=animal if index == 0 or patient is None else None, patient_uuid=patient,
-        ))
-        db.execute(insert(ChatMessage.__table__).values(
+        )
+        _insert(
+            db, tables, "chat_messages",
             uuid=message, thread_uuid=thread, author_kind="owner" if index == 0 else "staff",
             author_id=owner, author_label=f"Author {index}", body=f"Message {index}",
             created_at=OCCURRED + timedelta(minutes=index),
-        ))
+        )
         source_messages.append((message, animal))
     return owner, source_messages
 
 
-def _seed_upload(db, owner, message, animal, *, number, kind="chat", content_type="image/png", byte_size=4096):
-    db.execute(insert(OwnerUpload.__table__).values(
+def _seed_upload(db, tables, owner, message, animal, *, number, kind="chat", content_type="image/png", byte_size=4096):
+    _insert(
+        db, tables, "owner_uploads",
         uuid=UUID(int=number), owner_account_uuid=owner, animal_uuid=animal, message_uuid=message,
         kind=kind, storage_key=f"original/{number}", filename="upload", content_type=content_type,
         byte_size=byte_size, created_at=OCCURRED,
-    ))
+    )
 
 
 @pytest.mark.parametrize("scenario", ["linked", "untagged", "conflicting_with_telegram", "existing_contact"])
@@ -79,35 +90,51 @@ def test_owner_chat_history_upgrade_replay_and_downgrade(
     clinic, client, other_client = uuid4(), uuid4(), uuid4()
     patients = (uuid4(), uuid4())
     tags = (patients[0], None) if scenario == "untagged" else patients
+    historical = MetaData()
+    historical.reflect(engine)
+    tables = historical.tables
     with Session(engine) as db, db.begin():
         for client_id in (client, other_client):
-            db.execute(insert(Client.__table__).values(uuid=client_id, name="Same name", tenant_id=clinic))
+            _insert(db, tables, "clients", uuid=client_id, name="Same name", tenant_id=clinic)
         for index, patient in enumerate(patients):
-            db.execute(insert(Patient.__table__).values(
-                uuid=patient, name="Pet", species="dog", tenant_id=clinic,
-                client_uuid=other_client if index and scenario == "conflicting_with_telegram" else client,
-            ))
+            _insert(db, tables, "patients", uuid=patient, name="Pet", species="dog", tenant_id=clinic,
+                client_uuid=other_client if index and scenario == "conflicting_with_telegram" else client)
         owner, ((first, animal), (second, second_animal)) = _seed_owner(
-            db, clinic, "  +0042 ", client=client, tagged_patients=tags,
+            db, tables, clinic, "  +0042 ", client=client, tagged_patients=tags,
         )
-        _seed_upload(db, owner, first, animal, number=1, kind="document")
-        _seed_upload(db, owner, first, animal, number=3, content_type="application/pdf")
-        _seed_upload(db, owner, first, animal, number=2, byte_size=8 * 1024**2)
-        _seed_upload(db, owner, second, second_animal, number=4, byte_size=8 * 1024**2 + 1)
-        _seed_upload(db, owner, second, second_animal, number=5)
+        _seed_upload(db, tables, owner, first, animal, number=1, kind="document")
+        _seed_upload(db, tables, owner, first, animal, number=3, content_type="application/pdf")
+        _seed_upload(db, tables, owner, first, animal, number=2, byte_size=8 * 1024**2)
+        _seed_upload(db, tables, owner, second, second_animal, number=4, byte_size=8 * 1024**2 + 1)
+        _seed_upload(db, tables, owner, second, second_animal, number=5)
         skipped = [(None, "43"), (clinic, None), (clinic, "9223372036854775808"), (clinic, "-9"), (clinic, "x")]
         for tenant_id, user_id in skipped:
-            _seed_owner(db, tenant_id, user_id)
+            _seed_owner(db, tables, tenant_id, user_id)
         if scenario == "existing_contact":
-            contact, conversation = open_contact(db, clinic, 42, 42, "Telegram Name", "telegram_username")
-            original_pair = contact.uuid, conversation.uuid
-            db.execute(insert(ConversationMessage.__table__).values(
-                clinic_id=clinic, conversation_uuid=conversation.uuid, direction="inbound",
-                channel="telegram", origin="owner_cabinet", occurred_at=OCCURRED, source_chat_message_uuid=uuid4(),
-            ))
+            original_pair = uuid4(), uuid4()
+            _insert(
+                db, tables, "clinic_contacts", uuid=original_pair[0], clinic_id=clinic,
+                telegram_user_id=42, telegram_chat_id=42, profile_name="Telegram Name",
+                username="telegram_username", local_name="Telegram Name",
+            )
+            _insert(
+                db, tables, "clinic_conversations",
+                uuid=original_pair[1], clinic_id=clinic, contact_uuid=original_pair[0],
+            )
+            _insert(
+                db, tables, "conversation_messages", uuid=uuid4(), clinic_id=clinic,
+                conversation_uuid=original_pair[1], direction="inbound", channel="telegram",
+                origin="owner_cabinet", occurred_at=OCCURRED, source_chat_message_uuid=uuid4(),
+            )
 
     command.upgrade(config, "head")
+    head, = ScriptDirectory.from_config(config).get_heads()
+    with Session(engine) as db:
+        upgraded_count = db.scalar(select(func.count()).select_from(ConversationMessage))
+    command.upgrade(config, "head")
     with Session(engine) as db, db.begin():
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == head
+        assert db.scalar(select(func.count()).select_from(ConversationMessage)) == upgraded_count
         contact = db.scalars(select(ClinicContact)).one()
         conversation = db.scalars(select(ClinicConversation)).one()
         pair = contact.uuid, conversation.uuid
@@ -164,17 +191,22 @@ def test_owner_chat_history_upgrade_replay_and_downgrade(
 
     command.downgrade(config, PREVIOUS)
     with Session(engine) as db:
-        remaining = db.execute(select(ConversationMessage.source_chat_message_uuid)).all()
+        def count(name):
+            return db.scalar(select(func.count()).select_from(tables[name]))
+
+        def exists(name, uuid):
+            return db.execute(select(tables[name].c.uuid).where(tables[name].c.uuid == uuid)).first() is not None
+
+        remaining = db.scalars(select(tables["conversation_messages"].c.source_chat_message_uuid)).all()
         if scenario in {"linked", "untagged"}:
             assert remaining == []
-            assert db.get(ClinicContact, pair[0]) is db.get(ClinicConversation, pair[1]) is None
+            assert not exists("clinic_contacts", pair[0]) and not exists("clinic_conversations", pair[1])
         else:
             assert len(remaining) == 1
-            assert remaining[0].source_chat_message_uuid not in (first, second)
-            assert db.get(ClinicContact, pair[0]) is not None
-            assert db.get(ClinicConversation, pair[1]) is not None
-        assert db.scalar(select(func.count()).select_from(ChatMessage)) == 7
-        assert db.scalar(select(func.count()).select_from(ChatThread)) == 7
-        assert db.scalar(select(func.count()).select_from(OwnerUpload)) == 5
-        assert db.scalar(select(func.count()).select_from(TelegramIdentity)) == 5
+            assert remaining[0] not in (first, second)
+            assert exists("clinic_contacts", pair[0]) and exists("clinic_conversations", pair[1])
+        assert count("chat_messages") == 7
+        assert count("chat_threads") == 7
+        assert count("owner_uploads") == 5
+        assert count("owner_telegram_identities") == 5
         assert db.scalar(text("SELECT to_regclass('owner_chat_history_rows')")) is None
