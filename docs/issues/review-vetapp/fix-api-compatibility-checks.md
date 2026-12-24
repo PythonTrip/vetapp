@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: M
 criticality: Blocker
 context: M
@@ -46,3 +46,10 @@ context: M
 ## Verification
 
 Запустить указанные интеграционные файлы и `pnpm api:check`. Повторить проверки timestamp с UTC и часовым поясом со смещением.
+
+## Evidence
+
+- attempt 0, профиль mega-implementer, без повтора: DONE_WITH_CONCERNS, проверка passed на fbf8cbd (dirty).
+- test_v1_api: 9 passed; test_outbound_delivery и test_conversation_intake: по 41 passed с PGTZ=UTC и Asia/Kathmandu; Bot Builder: 27 passed; api:check и web: passed.
+- Пропуск: файловая система без жёстких ссылок недоступна, копирование проверено принудительным отказом.
+- Для ревью: точный список путей с telegram в test_v1_api дополнен тремя действующими маршрутами /inbox/telegram.

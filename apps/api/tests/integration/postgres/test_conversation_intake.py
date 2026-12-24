@@ -575,7 +575,32 @@ def test_message_files_follow_accepted_versions_and_clinic_access(api_app, staff
     assert set(paths["/messages/{message_id}/content"]) == {"patch"}
 
 
-def test_gallery_save_preserves_message_provenance_and_independent_files(api_app, staff_client, monkeypatch):
+def _instants(*items):
+    """Compare timestamps by value and every other field exactly, whatever the session time zone."""
+    return [
+        {key: _instants(value)[0] if isinstance(value, dict)
+         else datetime.fromisoformat(value) if key.endswith("_at") and value else value
+         for key, value in item.items()}
+        for item in items
+    ]
+
+
+@pytest.mark.parametrize("copy_mode", ["hardlink", "copy"])
+def test_gallery_save_preserves_message_provenance_and_independent_files(
+    api_app, staff_client, monkeypatch, tmp_path, copy_mode,
+):
+    def unavailable_hardlink(_destination, _source):
+        raise OSError("Hard links unavailable")
+
+    if copy_mode == "copy":
+        monkeypatch.setattr(Path, "hardlink_to", unavailable_hardlink)
+    probe = tmp_path / "hardlink-probe"
+    probe.write_bytes(b"")
+    try:
+        (tmp_path / "hardlink-probe-link").hardlink_to(probe)
+        shares_inode = True
+    except OSError:
+        shares_inode = False
     jpeg = b"\xff\xd8\xffphoto"
     pdf = b"%PDF-report"
     replacement = b"%PDF-replacement"
@@ -637,16 +662,18 @@ def test_gallery_save_preserves_message_provenance_and_independent_files(api_app
             assert (row["owner_visible"], row["uploaded_by_owner"]) == (False, False)
             assert row["message_source"]["message_uuid"] == source_id
             assert row["message_source"]["sender_contact_uuid"] == str(contact_id)
-            assert row["message_source"]["received_at"] == listed[0]["occurred_at"]
+            received_at = datetime.fromisoformat(row["message_source"]["received_at"])
+            assert received_at == datetime.fromisoformat(listed[0]["occurred_at"])
         duplicate = staff.post(f"{path}/from-messages", json={**body, "caption": "Новая подпись"})
-        assert duplicate.json() == [image_row, pdf_row]
+        assert _instants(*duplicate.json()) == _instants(image_row, pdf_row)
         assert len(staff.get(path).json()) == 2
 
         with factory() as db:
             image = db.get(Attachment, UUID(image_row["uuid"]))
             original_key = messages[0].attachment_storage_key
             assert image.storage_key != original_key
-            assert resolve_file(image.storage_key).samefile(resolve_file(original_key))
+            assert resolve_file(image.storage_key).read_bytes() == resolve_file(original_key).read_bytes() == jpeg
+            assert resolve_file(image.storage_key).samefile(resolve_file(original_key)) is shares_inode
 
         queue_update(7, 1, None, edited=True, edit_date=SENT_AT + 1, caption="Изменено", document={"file_id": "replacement"})
         assert intake.process_next_business_update() is not None
@@ -654,13 +681,10 @@ def test_gallery_save_preserves_message_provenance_and_independent_files(api_app
         image_path = f"/attachments/{image_row['uuid']}"
         pdf_path = f"/attachments/{pdf_row['uuid']}"
         assert staff.get(f"{image_path}/file").content == jpeg
-        assert staff.get(image_path).json() == image_row
+        assert _instants(staff.get(image_path).json()) == _instants(image_row)
         assert staff.get(f"/messages/{ids[0]}/file").content == replacement
         assert staff.delete(pdf_path).status_code == 204
         assert staff.get(f"/messages/{ids[1]}/file").content == pdf
-
-        def unavailable_hardlink(_destination, _source):
-            raise OSError("Hard links unavailable")
 
         with monkeypatch.context() as patch:
             patch.setattr(Path, "hardlink_to", unavailable_hardlink)
@@ -679,7 +703,7 @@ def test_gallery_save_preserves_message_provenance_and_independent_files(api_app
         assert first["patient_current"] is False
         assert first["gallery_source"] == {"attachment_uuid": image_row["uuid"], "patient_uuid": patient_id}
         assert second["gallery_source"] is None
-        assert staff.get(image_path).json() == image_row
+        assert _instants(staff.get(image_path).json()) == _instants(image_row)
         with factory() as db:
             assert count(db, GalleryMessageSource) == 1
 

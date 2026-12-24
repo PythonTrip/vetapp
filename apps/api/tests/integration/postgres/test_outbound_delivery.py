@@ -1,20 +1,20 @@
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select, text as sql
 
 from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
 from vetdietderm_api import auth
 from vetdietderm_api.attachments.models import Attachment
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
-from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.db import get_engine, get_session_factory
 from vetdietderm_api.encounters.models import VisitSummaryArtifact
 from vetdietderm_api.messaging import router
 from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES
@@ -51,6 +51,30 @@ def delivery_app(monkeypatch, request):
             token=encrypt_secret(TOKEN, key), webhook_secret_ciphertext=encrypt_secret(SECRET, key),
         ))
     return app
+
+
+@pytest.fixture(params=["UTC", "Asia/Kathmandu"])
+def session_time_zone(request, delivery_app):
+    """Run against database sessions whose offset differs from the UTC values set in Python."""
+    engine = get_engine()
+
+    def set_zone(connection, _record):
+        with connection.cursor() as cursor:
+            cursor.execute(f"SET TIME ZONE '{request.param}'")
+        connection.commit()
+
+    event.listen(engine, "connect", set_zone)
+    engine.dispose()
+    with engine.connect() as db:
+        assert db.scalar(sql("SHOW TIME ZONE")) == request.param
+
+
+def _instants(*items):
+    """Compare timestamps by value and every other field exactly."""
+    return [
+        {key: datetime.fromisoformat(value) if key.endswith("_at") and value else value for key, value in item.items()}
+        for item in items
+    ]
 
 
 def _contact(chat_id, *, bot_id=BOT_ID, origin="telegram"):
@@ -174,6 +198,7 @@ def test_read_cursor_is_private_and_advances_through_send_replay(delivery_app, s
         assert not unread(author)
 
 
+@pytest.mark.usefixtures("session_time_zone")
 @pytest.mark.parametrize(("method", "field"), [("editMessageText", "text"), ("editMessageCaption", "caption")])
 def test_staff_edit_reconciles_telegram_after_a_lost_response(delivery_app, staff_client, monkeypatch, method, field):
     thread = _contact(42)
@@ -225,8 +250,11 @@ def test_staff_edit_reconciles_telegram_after_a_lost_response(delivery_app, staf
         assert confirmed.status_code == 200, confirmed.text
         assert confirmed.json()["body"] == "Другой текст"
         edited_at = confirmed.json()["edited_at"]
-        assert edited_at and edited_at != restored.json()["edited_at"]
-        assert staff.patch(path, json={"body": "Другой текст"}).json()["edited_at"] == edited_at
+        assert edited_at
+        edited_at = datetime.fromisoformat(edited_at)
+        assert edited_at != datetime.fromisoformat(restored.json()["edited_at"])
+        repeated = staff.patch(path, json={"body": "Другой текст"}).json()["edited_at"]
+        assert datetime.fromisoformat(repeated) == edited_at
 
 
 def test_staff_composition_and_send_gate(delivery_app, staff_client, monkeypatch):
@@ -380,6 +408,7 @@ def test_command_attachment_uses_a_compatible_telegram_method(monkeypatch, name,
     assert result.status == "sent"
 
 
+@pytest.mark.usefixtures("session_time_zone")
 def test_clinic_reply_templates_and_sent_message(delivery_app, staff_client, monkeypatch):
     path = "/reply-templates"
     foreign = uuid4()
@@ -415,7 +444,7 @@ def test_clinic_reply_templates_and_sent_message(delivery_app, staff_client, mon
             rejected = owner.post(path, json=invalid)
             assert rejected.status_code == 422
             assert rejected.json()["detail"].startswith("Введите")
-        assert owner.get(path).json() == [first, second]
+        assert _instants(*owner.get(path).json()) == _instants(first, second)
         text = "  Здравствуйте!\nКак чувствует себя питомец?  "
         response = editor.patch(f"/v1/staff{item}", json={"title": "Уточнение", "body": text})
         assert response.status_code == 200, response.text
@@ -425,7 +454,7 @@ def test_clinic_reply_templates_and_sent_message(delivery_app, staff_client, mon
         assert owner.delete(f"{path}/{foreign}").status_code == 404
 
         editor_role = "member"
-        assert editor.get(path).json() == [edited, second]
+        assert _instants(*editor.get(path).json()) == _instants(edited, second)
         for prefix in ("", "/v1/staff"):
             assert editor.post(f"{prefix}{path}", json={"title": "Запрет", "body": "Текст"}).status_code == 403
             assert editor.patch(f"{prefix}{item}", json={"title": "Запрет"}).status_code == 403
@@ -444,7 +473,7 @@ def test_clinic_reply_templates_and_sent_message(delivery_app, staff_client, mon
         monkeypatch.setattr(telegram.httpx, "post", telegram_post)
         assert process_next_delivery(get_session_factory())
         assert owner.delete(item).status_code == 204
-        assert editor.get(path).json() == [second]
+        assert _instants(*editor.get(path).json()) == _instants(second)
         outbound_rows = [row for row in editor.get(message_path).json() if row["direction"] == "outbound"]
         assert [(row["body"], row["delivery_status"]) for row in outbound_rows] == [(sent_text, "sent")]
 

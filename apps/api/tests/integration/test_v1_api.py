@@ -49,8 +49,61 @@ def test_schema_covers_legacy_resources_under_staff_security(staff_app):
     assert schema["components"]["securitySchemes"]["StaffSession"]["name"] == auth.COOKIE
     assert "{path}" not in " ".join(path for path in paths if path.startswith("/v1/"))
     assert not [path for path in paths if "/owner/" in path]
-    assert [path for path in paths if "telegram" in path] == [TELEGRAM_WEBHOOK]
+    # Staff notification linking is a session API; the webhook remains the only Telegram transport.
+    linking = {f"{prefix}/inbox/telegram{suffix}"
+               for prefix in ("", "/v1/staff") for suffix in ("", "/link", "/confirm")}
+    assert {path for path in paths if "telegram" in path} == {TELEGRAM_WEBHOOK, *linking}
     assert not paths[TELEGRAM_WEBHOOK]["post"].get("security")
+
+
+def test_clinic_bot_contract_matches_bot_builder(staff_app):
+    from vetdietderm_bot_builder.main import create_app as create_builder
+
+    def contract(app):
+        schema = app.openapi()
+
+        # Compare referenced bodies by content: upload component names derive from route names.
+        def resolved(value, seen=()):
+            if isinstance(value, list):
+                return [resolved(item, seen) for item in value]
+            if not isinstance(value, dict):
+                return value
+            ref = value.get("$ref")
+            if ref and ref not in seen:
+                return resolved(schema["components"]["schemas"][ref.rsplit("/", 1)[-1]], (*seen, ref))
+            return {key: resolved(item, seen) for key, item in value.items()}
+
+        return {
+            (path, method): without_titles(resolved({
+                "parameters": sorted(operation.get("parameters", []), key=lambda item: (item["in"], item["name"])),
+                "requestBody": operation.get("requestBody"),
+                "responses": operation["responses"],
+                "security": operation.get("security"),
+            }))
+            for path, operations in schema["paths"].items() if path.startswith("/v1/staff/clinic-bot")
+            for method, operation in operations.items()
+        }
+
+    staff, _, _, _ = staff_app
+    served = contract(create_builder())
+    assert {method for path, method in served if path == "/v1/staff/clinic-bot/builder"} == {"get", "put"}
+    assert contract(staff.app) == served
+
+
+def test_embedded_builder_keeps_session_csrf_and_role_checks(staff_app):
+    staff, anonymous, _, _ = staff_app
+    path = "/v1/staff/clinic-bot/builder"
+    response = anonymous.get(path)
+    assert response.status_code == 401, response.text
+    assert response.json()["error"]["code"] == "unauthenticated"
+    assert staff.put(path, headers={"X-Vetapp-CSRF": "0"}, json={}).status_code == 403
+    loaded = staff.get(path)
+    assert loaded.status_code == 200, loaded.text
+    assert loaded.json() == staff.get("/clinic-bot/builder").json()
+    body = {"revision": 0, "base": loaded.json()["base"], "draft": loaded.json()["draft"]}
+    response = staff.put(path, json=body)
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "forbidden"
 
 
 def test_versions_share_state_and_owner_cookie_grants_no_access(staff_app):
