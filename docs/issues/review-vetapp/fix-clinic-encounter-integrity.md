@@ -1,0 +1,50 @@
+---
+source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
+cycle_id: 2026-12-24-review-vetapp
+status: Not Started
+complexity: M
+criticality: Blocker
+context: M
+---
+
+# Приём сохраняется в контексте выбранного пациента и записи
+
+## Description
+
+Запоздалое автосохранение может изменить приём другого пациента. Две сессии могут независимо создать приёмы для одной записи. Пустая дата ломает расписание, через которое врач открывает запись.
+
+## Requirements
+
+- **F1** · `apps/clinic-web/src/app/_components/encounter-workspace.tsx:283`. Фиксировать контекст сохранения и применять состояние ответа только к тому пациенту, записи и приёму, для которых начат запрос.
+- **F6** · `apps/api/src/vetdietderm_api/appointments/repository.py:169`. Сделать создание приёма и первую связь с записью одной атомарной серверной операцией под блокировкой записи. Сохранить возможность приёма без записи и явного завершения начатого приёма.
+- Для повторной операции с той же записью возвращать уже связанный приём или явный конфликт. Исключить молчаливую смену связи и создание второго приёма при повторе после ошибки.
+- **F12** · `apps/clinic-web/src/features/appointments/components/schedule-board.tsx:46`. При пустой или невалидной дате использовать последнюю принятую дату либо держать запрос неактивным до валидного ввода. Сохранить границы локального календарного дня.
+
+## Acceptance Criteria
+
+- Поздний ответ пациента А после выбора Б не меняет форму Б; последующее сохранение Б работает только с его приёмом.
+- Два одновременных запроса к одной записи оставляют один связанный приём. Сбой операции оставляет согласованные запись и приём.
+- Смена даты, её очистка и повторный ввод не ломают страницу и не отправляют некорректный диапазон.
+
+## Dependencies
+
+- `docs/issues/review-vetapp/fix-clinical-list-nulls.md` первым обновляет сгенерированный API-контракт.
+- PostgreSQL для проверки конкурентных записей.
+
+## Context to Load
+
+- `apps/clinic-web/src/app/_components/encounter-workspace.tsx` (edit)
+- `apps/api/src/vetdietderm_api/appointments/repository.py` (edit)
+- `apps/api/src/vetdietderm_api/appointments/router.py` (edit)
+- `apps/api/src/vetdietderm_api/encounters/repository.py`
+- `apps/clinic-web/src/features/appointments/api.ts` (edit)
+- `apps/clinic-web/src/features/appointments/components/schedule-board.tsx` (edit)
+- `apps/clinic-web/src/app/_components/audit-regressions.test.tsx` (edit)
+- `apps/clinic-web/src/features/appointments/components/schedule-board.test.tsx` (edit)
+- `apps/api/tests/integration/postgres/test_concurrent_writes.py` (edit)
+- `packages/api-contract/openapi.json` (edit)
+- `packages/api-contract/src/generated.ts` (edit)
+
+## Verification
+
+Проверить API тестами конкурентных записей на изолированной PostgreSQL. Запустить `pnpm --filter vetdietderm-web test` и `pnpm api:check` после обновления контракта.
