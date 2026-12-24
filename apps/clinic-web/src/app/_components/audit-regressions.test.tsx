@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appointmentsApi, type AppointmentRecord } from "@/features/appointments/api";
+import { ApiError } from "@/shared/api/client";
 import { patientsApi, type PatientRecord } from "@/features/patients/api";
 import { attachmentsApi, encountersApi, type EncounterRecord } from "@/features/encounters/api";
 import { clinicalCatalogApi, encounterTemplatesApi } from "@/features/clinical-builder/api";
@@ -116,14 +117,16 @@ describe("audit clinical regressions", () => {
     const slot = { ...appointment, encounter_uuid: null, owner_problem: "Owner problem", notes: "Staff notes" };
     const record = { uuid: "new-encounter", patient_uuid: patient.uuid, specialty: "general", type: "appointment", status: "in_progress", chief_complaint: "Doctor replacement", occurred_at: slot.starts_at, diagnoses: [], vas_score: null } as unknown as EncounterRecord;
     const getSlot = vi.spyOn(appointmentsApi, "get").mockResolvedValue(slot);
-    const create = vi.spyOn(encountersApi, "create").mockResolvedValue(record);
+    const create = vi.spyOn(appointmentsApi, "createEncounter").mockResolvedValue(record);
     vi.spyOn(encountersApi, "get").mockResolvedValue(record);
-    vi.spyOn(appointmentsApi, "update").mockResolvedValue({ ...slot, encounter_uuid: record.uuid });
+    const link = vi.spyOn(appointmentsApi, "update");
     setup(<EncounterWorkspace initialAppointmentId={slot.uuid} />);
     fireEvent.change(await screen.findByDisplayValue("Owner problem"), { target: { value: "Doctor replacement" } });
     fireEvent.click(screen.getByRole("button", { name: "Начать консультацию" }));
-    await waitFor(() => expect(create).toHaveBeenCalledWith(patient.uuid, expect.objectContaining({ chief_complaint: "Doctor replacement" })));
-    await waitFor(() => expect(appointmentsApi.update).toHaveBeenCalled());
+    await waitFor(() => expect(create).toHaveBeenCalledWith(slot.uuid, patient.uuid, expect.objectContaining({ chief_complaint: "Doctor replacement" })));
+    expect(await screen.findByText("Изменения будут сохранены в существующий приём")).toBeInTheDocument();
+    // The visit and its first link are one request.
+    expect(link).not.toHaveBeenCalled();
     cleanup();
     getSlot.mockResolvedValue({ ...slot, encounter_uuid: record.uuid });
     setup(<EncounterWorkspace initialAppointmentId={slot.uuid} />);
@@ -156,6 +159,58 @@ describe("audit clinical regressions", () => {
     expect(appointmentsApi.get).toHaveBeenCalledWith(appointment.uuid);
     expect(encountersApi.get).toHaveBeenCalledWith("linked-visit");
   });
+  function twoSlots() {
+    const patientB = { ...patient, uuid: "patient-b", name: "Patient B" } as PatientRecord;
+    const slotA = { ...appointment, uuid: "slot-a", encounter_uuid: null, owner_problem: "Problem A" } as AppointmentRecord;
+    const slotB = { ...appointment, uuid: "slot-b", encounter_uuid: null, owner_problem: "Problem B", patient_uuid: patientB.uuid, patient: patientB, starts_at: "2026-09-06T10:00:00Z" } as AppointmentRecord;
+    vi.spyOn(appointmentsApi, "get").mockImplementation(async (id) => id === slotA.uuid ? slotA : slotB);
+    return { patientB, slotA, slotB };
+  }
+  const visit = (uuid: string, patientId: string, complaint: string) => ({ uuid, patient_uuid: patientId, specialty: "general", type: "appointment", status: "draft", chief_complaint: complaint, occurred_at: appointment.starts_at, diagnoses: [], vas_score: null }) as unknown as EncounterRecord;
+  async function chooseSlot(name: RegExp) {
+    fireEvent.click(screen.getByRole("combobox", { name: "Запись на приём" }));
+    fireEvent.click(await screen.findByRole("option", { name }));
+  }
+
+  it("ignores patient A's late save after patient B is selected", async () => {
+    const { patientB, slotA, slotB } = twoSlots();
+    let respond!: (record: EncounterRecord) => void;
+    const create = vi.spyOn(appointmentsApi, "createEncounter")
+      .mockImplementationOnce(() => new Promise((resolve) => { respond = resolve; }))
+      .mockResolvedValue(visit("visit-b", patientB.uuid, "Edited B"));
+    const update = vi.spyOn(encountersApi, "update").mockResolvedValue(visit("visit-b", patientB.uuid, "Edited B"));
+    vi.spyOn(encountersApi, "get").mockResolvedValue(visit("visit-b", patientB.uuid, "Edited B"));
+    setup(<EncounterWorkspace initialAppointmentId={slotA.uuid} />, [slotA, slotB]);
+    fireEvent.click(await screen.findByRole("button", { name: "Начать консультацию" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    await chooseSlot(/Patient B/);
+    expect(await screen.findByDisplayValue("Problem B")).toBeInTheDocument();
+    respond(visit("visit-a", patient.uuid, "Problem A"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Начать консультацию" })).toBeEnabled());
+    expect(screen.getByLabelText("Жалоба")).toHaveValue("Problem B");
+    expect(screen.getByText("Будет создан новый приём")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Жалоба"), { target: { value: "Edited B" } });
+    await waitFor(() => expect(create).toHaveBeenLastCalledWith(slotB.uuid, patientB.uuid, expect.objectContaining({ chief_complaint: "Edited B" })), { timeout: 3000 });
+    expect(update).not.toHaveBeenCalledWith("visit-a", expect.anything());
+  });
+
+  it("keeps the typed text on a link conflict until the saved visit is opened", async () => {
+    const { slotA } = twoSlots();
+    const create = vi.spyOn(appointmentsApi, "createEncounter").mockRejectedValue(new ApiError("По этой записи уже создан приём", 409));
+    vi.spyOn(encountersApi, "get").mockResolvedValue(visit("other-visit", patient.uuid, "Saved elsewhere"));
+    setup(<EncounterWorkspace initialAppointmentId={slotA.uuid} />, [slotA]);
+    fireEvent.change(await screen.findByLabelText("Жалоба"), { target: { value: "Typed here" } });
+    fireEvent.click(screen.getByRole("button", { name: "Начать консультацию" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("уже создан приём");
+    expect(screen.getByLabelText("Жалоба")).toHaveValue("Typed here");
+    expect(screen.getByRole("button", { name: "Завершить" })).toBeDisabled();
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    expect(create).toHaveBeenCalledTimes(1);
+    vi.mocked(appointmentsApi.get).mockResolvedValue({ ...slotA, encounter_uuid: "other-visit" });
+    fireEvent.click(screen.getByRole("button", { name: "Открыть сохранённый приём" }));
+    expect(await screen.findByDisplayValue("Saved elsewhere")).toBeInTheDocument();
+  });
+
   it("searches the server for no-appointment patients", async () => {
     setup(<EncounterWorkspace />);
     fireEvent.change(screen.getByRole("textbox", { name: "Поиск пациента" }), { target: { value: "Older" } });

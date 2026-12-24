@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: M
 criticality: Blocker
 context: M
@@ -48,3 +48,10 @@ context: M
 ## Verification
 
 Проверить API тестами конкурентных записей на изолированной PostgreSQL. Запустить `pnpm --filter vetdietderm-web test` и `pnpm api:check` после обновления контракта.
+
+## Evidence
+
+- attempt 0, профиль mega-implementer, без повтора: DONE, проверка passed на cad6168 (dirty).
+- API на PostgreSQL (конкурентные записи, связи, клинический поток): 11 passed; web: 176 passed; typecheck, lint, api:check: passed.
+- Повтор для записи с приёмом возвращает 409. Проверка в браузере не выполнялась.
+- Вне задачи: test_v1_api падает на контракте конструктора (F18).

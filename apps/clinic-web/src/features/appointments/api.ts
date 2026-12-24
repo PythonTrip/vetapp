@@ -48,6 +48,14 @@ export const appointmentsApi = {
     api.post<AppointmentRecord>("/appointments", body, fallbackMessage),
   update: (id: string, body: AppointmentPatch, fallbackMessage = "Не удалось сохранить запись") =>
     api.patch<AppointmentRecord>(`/appointments/${id}`, body, fallbackMessage),
+  createEncounter: (
+    id: string,
+    patientId: string,
+    body: Schemas["EncounterWrite"],
+    fallbackMessage = "Не удалось создать приём",
+  ) => api.post<Schemas["EncounterRead"]>(
+    `/appointments/${id}/encounter?${new URLSearchParams({ patientId })}`, body, fallbackMessage,
+  ),
   delete: (id: string, fallbackMessage = "Не удалось удалить запись") =>
     api.delete(`/appointments/${id}`, fallbackMessage),
 };

@@ -5,6 +5,7 @@ from time import monotonic
 from uuid import UUID
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import event, text
 
 from vetdietderm_api.catalog.models import FoodNutrientValue
@@ -170,3 +171,65 @@ def test_concurrent_as_fed_replacements(api_app, staff_client, seeded_nutrients)
         ("CP", Decimal("99"), "measured", "per_100g_dm", None),
     ]
     assert sorted(as_fed, key=lambda row: row[0]) in allowed
+
+
+def _slot(client, name="Рекс"):
+    owner = body(client.post("/clients", json={"name": "Анна"}), 201)["uuid"]
+    patient = body(client.post("/patients", json={
+        "client_uuid": owner, "name": name, "species": "dog",
+    }), 201)["uuid"]
+    appointment = body(client.post("/appointments", json={
+        "patient_uuid": patient, "starts_at": "2026-03-10T10:00:00+00:00",
+    }), 201)["uuid"]
+    return patient, appointment
+
+
+def _visits(client, patient):
+    return [row["uuid"] for row in body(client.get(f"/patients/{patient}/encounters"), 200)]
+
+
+def test_concurrent_appointment_encounter_creation_links_one_visit(api_app, staff_client):
+    engine = get_engine()
+    with staff_client(api_app) as first, staff_client(api_app, "editor@example.test") as second:
+        patient, appointment = _slot(first)
+        url = f"/appointments/{appointment}/encounter?patientId={patient}"
+        won, lost = overlap(
+            engine,
+            lambda: first.post(url, json={"chief_complaint": "Первый"}),
+            lambda: second.post(url, json={"chief_complaint": "Второй"}),
+            first_write="INSERT INTO ENCOUNTERS",
+        )
+        visit = body(won, 201)["uuid"]
+        body(lost, 409)
+        body(second.post(url, json={}), 409)
+        assert _visits(first, patient) == [visit]
+        assert body(first.get(f"/appointments/{appointment}"), 200)["encounter_uuid"] == visit
+
+
+def test_appointment_encounter_is_atomic_and_never_relinks(api_app, staff_client, monkeypatch):
+    from vetdietderm_api.appointments import repository
+
+    with staff_client(api_app) as staff:
+        patient, appointment = _slot(staff)
+        other_patient, _ = _slot(staff, "Бим")
+        path = f"/appointments/{appointment}"
+        url = f"{path}/encounter?patientId={patient}"
+
+        body(staff.post(f"{path}/encounter?patientId={other_patient}", json={}), 400)
+
+        def fail(*_args):
+            raise HTTPException(503, "boom")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(repository, "_link_sources", fail)
+            body(staff.post(url, json={}), 503)
+        assert _visits(staff, patient) == [] and _visits(staff, other_patient) == []
+        assert body(staff.get(path), 200)["encounter_uuid"] is None
+
+        visit = body(staff.post(url, json={"status": "completed"}), 201)["uuid"]
+        saved = body(staff.get(path), 200)
+        assert (saved["encounter_uuid"], saved["status"]) == (visit, "completed")
+        spare = body(staff.post(f"/patients/{patient}/encounters", json={}), 201)["uuid"]
+        body(staff.patch(path, json={"encounter_uuid": spare}), 409)
+        body(staff.patch(path, json={"encounter_uuid": visit}), 200)
+        assert body(staff.get(path), 200)["encounter_uuid"] == visit

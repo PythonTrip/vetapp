@@ -8,10 +8,11 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from vetdietderm_api.appointments.models import Appointment, utc_now
 from vetdietderm_api.appointments.schemas import AppointmentUpdate, AppointmentWrite
-from vetdietderm_api.encounters.models import EncounterMessageLink
+from vetdietderm_api.encounters.models import Encounter, EncounterMessageLink
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage
 from vetdietderm_api.messaging.repository import clinic_messages, require_contact_patient
-from vetdietderm_api.encounters.repository import get_encounter
+from vetdietderm_api.encounters.repository import create_encounter, get_encounter
+from vetdietderm_api.encounters.schemas import EncounterStatus, EncounterWrite
 from vetdietderm_api.patients.models import Patient
 from vetdietderm_api.patients.repository import get_patient
 from vetdietderm_api.questionnaires.schemas import VisitType as BookableVisitType
@@ -166,14 +167,53 @@ def create_appointment(session: Session, data: AppointmentWrite) -> Appointment:
     return get_appointment(session, appointment.uuid)
 
 
-def update_appointment(session: Session, appointment_uuid: UUID, data: AppointmentUpdate) -> Appointment:
+def _lock_appointment(session: Session, appointment_uuid: UUID) -> tuple[Appointment, VisitRequest | None]:
     # Same lock order as owner cancellation: request, then appointment. The
     # statement only runs after verifying the appointment in the current workspace.
     appointment = get_appointment(session, appointment_uuid)
     linked = session.scalar(select(VisitRequest).where(VisitRequest.appointment_uuid == appointment_uuid).with_for_update())
     session.scalar(select(Appointment).where(Appointment.uuid == appointment_uuid).with_for_update()
                    .execution_options(populate_existing=True))
+    return appointment, linked
+
+
+def _copy_owner_reason(encounter: Encounter, linked: VisitRequest | None) -> None:
+    if linked and not (encounter.chief_complaint or "").strip() and (linked.reason or "").strip():
+        encounter.chief_complaint = linked.reason
+        encounter.updated_at = utc_now()
+
+
+def create_appointment_encounter(
+    session: Session, appointment_uuid: UUID, patient_uuid: UUID, data: EncounterWrite,
+) -> Encounter:
+    """Create the visit and its first appointment link in one transaction."""
+    get_patient(session, patient_uuid)
+    appointment, linked = _lock_appointment(session, appointment_uuid)
+    if appointment.patient_uuid != patient_uuid:
+        raise _bad_request("Запись относится к другому пациенту")
+    if appointment.encounter_uuid is not None:
+        raise HTTPException(409, "По этой записи уже создан приём")
+    encounter = create_encounter(session, patient_uuid, data, commit=False)
+    _copy_owner_reason(encounter, linked)
+    appointment.encounter_uuid = encounter.uuid
+    _link_sources(session, appointment)
+    if data.status == EncounterStatus.completed:
+        appointment.status = "completed"
+        if linked:
+            linked.status, linked.updated_at = appointment.status, utc_now()
+    appointment.updated_at = utc_now()
+    session.commit()
+    session.refresh(encounter)
+    session.expire(appointment, ["encounter"])
+    return encounter
+
+
+def update_appointment(session: Session, appointment_uuid: UUID, data: AppointmentUpdate) -> Appointment:
+    appointment, linked = _lock_appointment(session, appointment_uuid)
     payload = data.model_dump(exclude_unset=True)
+    if (appointment.encounter_uuid is not None and payload.get("encounter_uuid") is not None
+            and payload["encounter_uuid"] != appointment.encounter_uuid):
+        raise HTTPException(409, "По этой записи уже создан приём")
     for field in ("patient_uuid", "starts_at", "duration_min", "visit_type", "status"):
         if field in payload and payload[field] is None:
             raise HTTPException(422, "Обязательное поле не может быть пустым")
@@ -194,10 +234,7 @@ def update_appointment(session: Session, appointment_uuid: UUID, data: Appointme
         payload["status"] = payload["status"].value
     apply_charge(appointment, payload)
     if appointment.encounter_uuid is None and payload.get("encounter_uuid") is not None and linked:
-        encounter = get_encounter(session, payload["encounter_uuid"])
-        if not (encounter.chief_complaint or "").strip() and (linked.reason or "").strip():
-            encounter.chief_complaint = linked.reason
-            encounter.updated_at = utc_now()
+        _copy_owner_reason(get_encounter(session, payload["encounter_uuid"]), linked)
     for key, value in payload.items():
         setattr(appointment, key, value)
     if appointment.source_contact_uuid and payload.get("encounter_uuid"):

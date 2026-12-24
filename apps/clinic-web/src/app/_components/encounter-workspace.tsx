@@ -28,7 +28,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/select";
-import type { AppointmentRecord } from "@/features/appointments/api";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { appointmentsApi, type AppointmentRecord } from "@/features/appointments/api";
+import { ApiError } from "@/shared/api/client";
 import type { EncounterRecord, EncounterSpecialty, EncounterType, EncounterWrite } from "@/features/encounters/api";
 import { ENCOUNTER_TYPE_LABELS, SPECIALTY_LABELS } from "@/features/encounters/labels";
 import { VISIT_TYPE_LABELS } from "@/features/appointments/labels";
@@ -100,6 +102,14 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   const loadedContext = React.useRef("");
   const lastPersistedForm = React.useRef("");
   const autosaveCallback = React.useRef<(() => Promise<void>) | null>(null);
+  const [openedEncounterId, setOpenedEncounterId] = React.useState(initialEncounterId ?? "");
+  const [linkConflict, setLinkConflict] = React.useState(false);
+  // A response belongs to the screen only while the context that sent it is still selected.
+  const contextGeneration = React.useRef(0);
+  const savingGeneration = React.useRef<number | null>(null);
+  const latest = React.useRef({ form, appointmentId });
+  React.useEffect(() => { latest.current = { form, appointmentId }; });
+  const queryClient = useQueryClient();
 
   const appointments = useAppointmentsQuery();
   const appointmentQuery = useAppointmentQuery(byAppointment ? appointmentId : "");
@@ -108,11 +118,15 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   const patientQuery = usePatientQuery(patientId);
   const linkedEncounterQuery = useEncounterQuery(byAppointment
     ? appointmentQuery.data?.encounter_uuid ?? ""
-    : initialEncounterId ?? "");
+    : openedEncounterId);
   const patientEncounters = useEncountersQuery(patientId);
   const createEncounter = useCreateEncounter(patientId);
   const updateEncounter = useUpdateEncounter(patientId);
   const updateAppointment = useUpdateAppointment();
+  const createLinkedEncounter = useMutation({
+    mutationFn: (target: { appointmentId: string; patientId: string; body: EncounterWrite }) =>
+      appointmentsApi.createEncounter(target.appointmentId, target.patientId, target.body),
+  });
   const debouncedDoctorName = useDebouncedValue(doctorName, 250);
   const templateQuery = useEncounterTemplatesQuery(debouncedDoctorName);
   const clinicalCatalogQuery = useClinicalCatalogQuery(debouncedDoctorName);
@@ -148,7 +162,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   const contextReady = Boolean(selectedPatient) && (!byAppointment || Boolean(selectedAppointment
     && selectedAppointment.patient_uuid === patientId
     && (!selectedAppointment.encounter_uuid || linkedEncounterQuery.data)))
-    && (!initialEncounterId || byAppointment || Boolean(linkedEncounterQuery.data));
+    && (!openedEncounterId || byAppointment || Boolean(linkedEncounterQuery.data));
 
   const loadEncounter = React.useCallback((encounter: EncounterRecord) => {
     const documents = objectRecord(encounter.anamnesis_data?.documents);
@@ -185,7 +199,8 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   }, []);
 
   React.useEffect(() => {
-    if (!selectedAppointment) return;
+    // After a conflict the typed text stays until the doctor opens the saved visit.
+    if (!selectedAppointment || linkConflict) return;
     setPatientId(selectedAppointment.patient_uuid);
     const linked = linkedEncounterQuery.data;
     const key = linked ? `encounter:${linked.uuid}` : `appointment:${selectedAppointment.uuid}`;
@@ -206,42 +221,64 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     setForm(nextForm);
     lastPersistedForm.current = JSON.stringify(nextForm);
     setSaveState("idle");
-  }, [loadEncounter, selectedAppointment, linkedEncounterQuery.data]);
+  }, [loadEncounter, selectedAppointment, linkedEncounterQuery.data, linkConflict]);
 
   React.useEffect(() => {
-    if (byAppointment || !initialEncounterId) return;
+    if (byAppointment || !openedEncounterId) return;
     const encounter = linkedEncounterQuery.data;
     if (!encounter || loadedContext.current === `encounter:${encounter.uuid}`) return;
     loadedContext.current = `encounter:${encounter.uuid}`;
     loadEncounter(encounter);
-  }, [byAppointment, initialEncounterId, loadEncounter, linkedEncounterQuery.data]);
+  }, [byAppointment, openedEncounterId, loadEncounter, linkedEncounterQuery.data]);
 
-  function changeMode(next: boolean) {
-    setByAppointment(next);
-    setFormError(null);
-    setContextQuery("");
-    loadedContext.current = "";
+  function resetContext(loadedKey: string) {
+    contextGeneration.current += 1;
+    loadedContext.current = loadedKey;
+    setOpenedEncounterId("");
     setEditingEncounterId("");
     const nextForm = emptyForm();
     setForm(nextForm);
     lastPersistedForm.current = JSON.stringify(nextForm);
     setSaveState("idle");
+    setFormError(null);
+    setPendingAction(null);
+    setLinkConflict(false);
+  }
+
+  function changeMode(next: boolean) {
+    resetContext("");
+    setByAppointment(next);
+    setContextQuery("");
     setAppointmentId("");
     setPatientId("");
   }
 
   function selectPatient(nextPatientId: string) {
+    resetContext(`patient:${nextPatientId}`);
     setPatientId(nextPatientId);
-    setEditingEncounterId("");
-    loadedContext.current = `patient:${nextPatientId}`;
-    const nextForm = emptyForm();
-    setForm(nextForm);
-    lastPersistedForm.current = JSON.stringify(nextForm);
-    setSaveState("idle");
+  }
+
+  function selectAppointment(nextAppointmentId: string) {
+    resetContext("");
+    setAppointmentId(nextAppointmentId);
+    setPatientId("");
+  }
+
+  async function openSavedEncounter() {
+    const generation = contextGeneration.current;
+    // Keep the typed text until the server confirms which visit is linked.
+    const { data } = await appointmentQuery.refetch();
+    if (contextGeneration.current !== generation || !data?.encounter_uuid) return;
+    loadedContext.current = "";
+    setFormError(null);
+    setLinkConflict(false);
   }
 
   async function saveEncounter(finalize: boolean, silent = false, startConsultation = false) {
-    if (!contextReady) return;
+    if (!contextReady || linkConflict) return;
+    const generation = contextGeneration.current;
+    if (savingGeneration.current === generation) return;
+    const isCurrent = () => contextGeneration.current === generation;
     if (!patientId) {
       setFormError(byAppointment ? "Выберите запись" : "Выберите пациента");
       return;
@@ -280,45 +317,77 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       occurred_at: form.occurredAt ? fromDateTimeLocal(form.occurredAt) : new Date().toISOString(),
     };
 
+    const target = {
+      patientId,
+      appointmentId: byAppointment ? appointmentId : "",
+      appointment: byAppointment ? selectedAppointment : null,
+      encounterId: editingEncounterId,
+      form,
+    };
+    savingGeneration.current = generation;
     try {
-      const saved = editingEncounterId
-        ? await updateEncounter.mutateAsync({ id: editingEncounterId, body: payload })
-        : await createEncounter.mutateAsync(payload);
-      setEditingEncounterId(saved.uuid);
-      loadedContext.current = `encounter:${saved.uuid}`;
-      lastPersistedForm.current = JSON.stringify(form);
-      setSaveState("saved");
-      const appointmentNeedsUpdate = byAppointment
-        && appointmentId
-        && (selectedAppointment?.encounter_uuid !== saved.uuid
-          || (finalize && selectedAppointment?.status !== "completed"));
-      if (appointmentNeedsUpdate) {
-        await updateAppointment.mutateAsync({
-          id: appointmentId,
-          body: {
-            encounter_uuid: saved.uuid,
-            status: finalize ? "completed" : selectedAppointment?.status === "completed" ? "completed" : "scheduled",
-          },
+      let saved: EncounterRecord;
+      if (target.encounterId) {
+        saved = await updateEncounter.mutateAsync({ id: target.encounterId, body: payload });
+      } else if (target.appointmentId) {
+        saved = await createLinkedEncounter.mutateAsync({
+          appointmentId: target.appointmentId, patientId: target.patientId, body: payload,
         });
+      } else {
+        saved = await createEncounter.mutateAsync(payload);
+      }
+      // Caches are keyed by id, so they are safe to refresh even for a stale response.
+      queryClient.setQueryData(["encounter", saved.uuid], saved);
+      void queryClient.invalidateQueries({ queryKey: ["encounters", target.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ["encounters", "work"] });
+      if (target.appointmentId && !target.encounterId) {
+        queryClient.setQueryData<AppointmentRecord>(["appointment", target.appointmentId], (current) => current
+          && { ...current, encounter_uuid: saved.uuid, status: finalize ? "completed" : current.status });
+        void queryClient.invalidateQueries({ queryKey: ["appointments"] });
+      }
+      if (isCurrent()) {
+        setEditingEncounterId(saved.uuid);
+        loadedContext.current = `encounter:${saved.uuid}`;
+        lastPersistedForm.current = JSON.stringify(target.form);
+        setSaveState("saved");
+      }
+      // An existing visit is completed explicitly; a new one is completed by the create itself.
+      if (finalize && target.encounterId && target.appointmentId && target.appointment?.status !== "completed") {
+        await updateAppointment.mutateAsync({
+          id: target.appointmentId,
+          body: { encounter_uuid: saved.uuid, status: "completed" },
+        });
+      }
+      if (!isCurrent()) {
+        // The same visit may be open again with the values from before this save.
+        const untouched = JSON.stringify(latest.current.form) === lastPersistedForm.current;
+        if (untouched && loadedContext.current === `encounter:${saved.uuid}`) loadEncounter(saved);
+        else if (!untouched && !target.encounterId && target.appointmentId
+          && latest.current.appointmentId === target.appointmentId) setLinkConflict(true);
+        return;
       }
       if (!silent) {
         toast.success(
           finalize
-            ? byAppointment
+            ? target.appointmentId
               ? "Приём завершён и связан с записью"
               : "Приём завершён"
             : startConsultation ? "Консультация началась" : "Приём сохранён",
         );
       }
     } catch (cause) {
+      if (!isCurrent()) return;
+      if (cause instanceof ApiError && cause.status === 409 && target.appointmentId) setLinkConflict(true);
       setFormError(apiErrorMessage(cause));
       setSaveState("error");
     } finally {
-      if (finalize) setPendingAction(null);
+      if (savingGeneration.current === generation) savingGeneration.current = null;
+      if (finalize && isCurrent()) setPendingAction(null);
     }
   }
 
-  const saveInFlight = !contextReady || createEncounter.isPending || updateEncounter.isPending || updateAppointment.isPending;
+  const saveInFlight = !contextReady || linkConflict || createEncounter.isPending || createLinkedEncounter.isPending
+    || updateEncounter.isPending || updateAppointment.isPending;
   const saveContext = byAppointment && selectedAppointment
     ? `${selectedPatient?.name ?? "Пациент"} · ${formatDateTime(selectedAppointment.starts_at)}`
     : `${selectedPatient?.name ?? "Пациент"} · без записи`;
@@ -376,7 +445,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
               aria-label={byAppointment ? "Поиск записи" : "Поиск пациента"}
             />
             {byAppointment ? (
-              <Select value={appointmentId} onValueChange={(value) => { loadedContext.current = ""; setAppointmentId(value); }}>
+              <Select value={appointmentId} onValueChange={selectAppointment}>
                 <SelectTrigger aria-label="Запись на приём">
                   <SelectValue placeholder="Выберите запись" />
                 </SelectTrigger>
@@ -407,6 +476,12 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       </header>
 
       {formError ? <p className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive" role="alert">{formError}</p> : null}
+      {linkConflict ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border p-3 text-sm">
+          <p>По этой записи уже есть приём. Скопируйте несохранённый текст: сохранённый приём заменит его на экране.</p>
+          <Button type="button" variant="secondary" onClick={() => void openSavedEncounter()}>Открыть сохранённый приём</Button>
+        </div>
+      ) : null}
       {[appointmentQuery, patientQuery, linkedEncounterQuery, patients].filter((query) => query.isError).map((query, index) => (
         <p key={index} role="alert" className="text-sm text-destructive">{apiErrorMessage(query.error)}</p>
       ))}

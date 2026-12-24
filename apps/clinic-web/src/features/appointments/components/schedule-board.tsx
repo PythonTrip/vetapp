@@ -37,13 +37,23 @@ function toDateInput(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+// A cleared or half-typed date input must not reach the range query.
+function isDay(value: string): boolean {
+  return /^(19|20|21)\d{2}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00`));
+}
+
 export function ScheduleBoard({ queue, requestCount, viewer = false }: {
   queue?: React.ReactNode;
   requestCount?: number;
   viewer?: boolean;
 }) {
   const [view, setView] = React.useState<"appointments" | "requests">("appointments");
-  const [day, setDay] = React.useState(toDateInput(new Date()));
+  const [day, setAcceptedDay] = React.useState(toDateInput(new Date()));
+  const [dayInput, setDayInput] = React.useState(day);
+  const setDay = React.useCallback((value: string) => {
+    setDayInput(value);
+    if (isDay(value)) setAcceptedDay(value);
+  }, []);
   const selected = new Date(`${day}T00:00:00`);
   const range = {
     from: startOfDay(selected).toISOString(),
@@ -68,7 +78,7 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
     consumedId.current = appointmentId;
     setDay(toDateInput(new Date(requested.data.starts_at)));
     setEditor({ editing: requested.data });
-  }, [appointmentId, requested.data]);
+  }, [appointmentId, requested.data, setDay]);
   const requestedPatient = useSearchParams().get("patient");
   const consumedPatient = React.useRef(false);
   React.useEffect(() => {
@@ -116,7 +126,7 @@ export function ScheduleBoard({ queue, requestCount, viewer = false }: {
       <div className="flex flex-wrap items-end gap-3">
         <div className="space-y-2">
           <Label htmlFor="schedule-day">День</Label>
-          <Input id="schedule-day" type="date" value={day} onChange={(event) => setDay(event.target.value)} />
+          <Input id="schedule-day" type="date" value={dayInput} onChange={(event) => setDay(event.target.value)} />
         </div>
         <Button type="button" variant="outline" onClick={() => setDay(toDateInput(new Date()))}>
           Сегодня

@@ -46,7 +46,9 @@ def get_encounter(session: Session, encounter_uuid: UUID) -> Encounter:
     return encounter
 
 
-def create_encounter(session: Session, patient_uuid: UUID, data: EncounterWrite) -> Encounter:
+def create_encounter(
+    session: Session, patient_uuid: UUID, data: EncounterWrite, *, commit: bool = True,
+) -> Encounter:
     get_patient(session, patient_uuid)
     payload = data.model_dump()
     occurred_at = payload.pop("occurred_at") or utc_now()
@@ -60,8 +62,11 @@ def create_encounter(session: Session, patient_uuid: UUID, data: EncounterWrite)
         **payload,
     )
     session.add(encounter)
-    session.commit()
-    session.refresh(encounter)
+    if commit:
+        session.commit()
+        session.refresh(encounter)
+    else:
+        session.flush()
     return encounter
 
 

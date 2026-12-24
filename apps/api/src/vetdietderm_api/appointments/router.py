@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from vetdietderm_api.appointments import repository
 from vetdietderm_api.appointments.schemas import AppointmentRead, AppointmentUpdate, AppointmentWrite
 from vetdietderm_api.db import get_session
+from vetdietderm_api.encounters.schemas import EncounterRead, EncounterWrite
 
 SessionDep = Annotated[Session, Depends(get_session)]
 
@@ -49,6 +50,18 @@ def patch_appointment(
     session: SessionDep,
 ) -> AppointmentRead:
     return AppointmentRead.model_validate(repository.update_appointment(session, appointment_id, payload))
+
+
+@router.post("/{appointment_id}/encounter", response_model=EncounterRead, status_code=201)
+@logger.catch(reraise=True)
+def create_appointment_encounter(
+    appointment_id: UUID,
+    patient_id: Annotated[UUID, Query(alias="patientId")],
+    payload: EncounterWrite,
+    session: SessionDep,
+) -> EncounterRead:
+    return EncounterRead.model_validate(
+        repository.create_appointment_encounter(session, appointment_id, patient_id, payload))
 
 
 @router.delete("/{appointment_id}", status_code=204)

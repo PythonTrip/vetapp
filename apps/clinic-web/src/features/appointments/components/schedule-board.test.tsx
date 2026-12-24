@@ -76,3 +76,23 @@ it("does not open the create dialog for a viewer or a blank patient query", asyn
   fireEvent.click(screen.getByRole("button", { name: "Новая запись" }));
   expect(screen.getByLabelText("Начало")).not.toHaveValue("");
 });
+
+it("keeps the last valid day range while the date is cleared or incomplete", async () => {
+  renderBoard();
+  const input = screen.getByLabelText("День");
+  await waitFor(() => expect(appointmentsApi.list).toHaveBeenCalled());
+  const range = (day: string) => ({
+    from: new Date(`${day}T00:00:00`).toISOString(),
+    to: new Date(`${day}T23:59:59.999`).toISOString(),
+  });
+  fireEvent.change(input, { target: { value: "2026-03-10" } });
+  await waitFor(() => expect(appointmentsApi.list).toHaveBeenLastCalledWith(range("2026-03-10")));
+  const calls = vi.mocked(appointmentsApi.list).mock.calls.length;
+  fireEvent.change(input, { target: { value: "" } });
+  expect(input).toHaveValue("");
+  expect(screen.getByText("Список на 2026-03-10")).toBeInTheDocument();
+  fireEvent.change(input, { target: { value: "0002-03-11" } });
+  expect(appointmentsApi.list).toHaveBeenCalledTimes(calls);
+  fireEvent.change(input, { target: { value: "2026-03-11" } });
+  await waitFor(() => expect(appointmentsApi.list).toHaveBeenLastCalledWith(range("2026-03-11")));
+});
