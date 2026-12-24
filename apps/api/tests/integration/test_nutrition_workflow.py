@@ -469,3 +469,74 @@ def test_catalog_assessment_and_diet_plan_snapshot_are_integrated(
     )
     assert active_guideline.standard_code == "fediaf"
     assert active_guideline.provider_checksum == replaced_plan.assessment_snapshot.provider_checksum
+
+
+@pytest.mark.parametrize("prefix", ["", "/v1/staff"])
+def test_viewer_runs_calculations_without_saving(
+    api_client: TestClient,
+    seeded_nutrients: dict[str, UUID],
+    monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
+) -> None:
+    client = _body(api_client.post("/clients", json={"name": "Анна Соколова"}), 201)
+    patient = _body(api_client.post("/patients", json={
+        "client_uuid": client["uuid"], "name": "Рэй", "species": "dog", "body_weight_kg": 30,
+    }), 201)
+    food = _body(api_client.post("/foods", json={
+        "name": "Viewer Adult Dog", "type": "commercial", "feed_form": "dry",
+    }), 201)
+    _body(api_client.put(f"/foods/{food['uuid']}/nutrient-values", json=[{"code": "ME", "value": 380}]), 200)
+    animal = {
+        "species": "dog", "current_body_weight_kg": 30, "age_months": 60,
+        "life_stage": "adult", "activity": "low", "neutered": True, "bcs": 5,
+    }
+    assessment_request = {
+        "animal": animal, "feed_form": "dry", "components": [{"food_uuid": food["uuid"], "grams": 300}],
+    }
+    plan_payload = {
+        "name": "План Рэя", "patient_uuid": patient["uuid"], "assessment_request": assessment_request,
+    }
+    plan = _body(api_client.post("/diet-plans", json=plan_payload), 201)
+
+    from vetdietderm_api import auth
+    from vetdietderm_api.db import Base, get_engine
+
+    organization = {"org_id": "00000000-0000-0000-0000-000000000002",
+                    "name": "Test clinic", "status": "active", "org_role": "viewer"}
+    authority = auth.upstream
+
+    def viewer_authority(method, path, body=None, token=None):
+        response = authority(method, path, body, token)
+        if path != "/me":
+            return response
+        return type(response)(200, json={**response.json(), "role": "user", "organization": organization})
+
+    monkeypatch.setattr(auth, "upstream", viewer_authority)
+
+    def stored_rows():
+        with get_engine().connect() as connection:
+            return {table.name: sorted(map(repr, connection.execute(table.select()).all()))
+                    for table in Base.metadata.sorted_tables}
+
+    before = stored_rows()
+    calculations = {
+        "/assessments": assessment_request,
+        "/assessments/suggestions": {"animal": animal},
+        "/assessments/energy-estimate": {"animal": animal},
+    }
+    for path, payload in calculations.items():
+        assert _body(api_client.post(prefix + path, json=payload), 200), path
+        assert api_client.post(prefix + path, json={}).status_code == 422, path
+
+    for method, path, payload in [
+        ("POST", "/diet-plans", plan_payload),
+        ("PATCH", f"/diet-plans/{plan['uuid']}", plan_payload),
+        ("PATCH", f"/patients/{patient['uuid']}", {"name": "Другое имя"}),
+        ("POST", "/clients", {"name": "Новый клиент"}),
+    ]:
+        assert api_client.request(method, prefix + path, json=payload).status_code == 403, (method, path)
+    assert stored_rows() == before
+
+    organization["status"] = "suspended"
+    for path, payload in calculations.items():
+        assert api_client.post(prefix + path, json=payload).status_code == 403, path

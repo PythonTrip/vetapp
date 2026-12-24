@@ -151,7 +151,7 @@ def test_viewer_cannot_mutate_and_missing_clinic_is_forbidden(monkeypatch):
         auth.require_clinical_access(req("/patients", "POST"), user)
     assert error.value.status_code == 403
     auth.require_clinical_access(req("/patients", "GET"), user)
-    auth.require_clinical_access(req("/assessments/energy", "POST"), user)
+    auth.require_clinical_access(req("/assessments/energy-estimate", "POST"), user)
     request = req("/clients", "GET")
     auth.require_clinical_access(request, user)
     assert request.state.tenant_id == user["organization"]["org_id"]

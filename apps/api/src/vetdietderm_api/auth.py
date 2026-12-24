@@ -181,6 +181,13 @@ def ensure_clinic_link(request: Request, user: dict) -> None:
         db.commit()
 
 
+# POST endpoints that only compute a result and persist nothing. Exact paths: a new
+# /assessments/... route stays closed to viewers until it is listed here.
+VIEWER_CALCULATIONS = frozenset({
+    "/assessments", "/assessments/suggestions", "/assessments/energy-estimate",
+})
+
+
 def require_clinical_access(request: Request, user: Annotated[dict, Depends(require_user)]) -> None:
     org = user.get("organization") or {}
     if org.get("status") != "active" or not org.get("org_id"):
@@ -197,14 +204,16 @@ def require_clinical_access(request: Request, user: Annotated[dict, Depends(requ
             "owner", "admin",
         }:
             raise HTTPException(403, "Шаблоны клиники изменяют владелец и администратор")
-        calculation = path.startswith("/assessments/")
+        viewer_calculation = (
+            org.get("org_role") == "viewer" and request.method == "POST" and path in VIEWER_CALCULATIONS
+        )
         viewer_read_mark = (
             org.get("org_role") == "viewer"
             and request.method == "POST"
             and re.fullmatch(r"/contacts/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/read", path, re.IGNORECASE)
         )
         viewer_preview = org.get("org_role") == "viewer" and intake_preview
-        if org.get("org_role") not in {"owner", "admin", "member"} and not (calculation or viewer_read_mark or viewer_preview):
+        if org.get("org_role") not in {"owner", "admin", "member"} and not (viewer_calculation or viewer_read_mark or viewer_preview):
             raise HTTPException(403, "Роль наблюдателя разрешает только просмотр")
         if path.startswith("/foods") and user.get("role") != "super_admin":
             raise HTTPException(403, "Общий каталог изменяет только администратор сервиса")

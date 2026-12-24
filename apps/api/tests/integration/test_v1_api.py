@@ -177,7 +177,7 @@ def test_versioned_resource_policies_keep_catalog_and_observer_boundaries(prefix
     with pytest.raises(auth.HTTPException) as exc:
         auth.require_clinical_access(request("/patients"), user)
     assert exc.value.status_code == 403
-    auth.require_clinical_access(request("/assessments/energy"), user)
+    auth.require_clinical_access(request("/assessments/energy-estimate"), user)
     user["organization"]["org_role"] = "member"
     with pytest.raises(auth.HTTPException) as exc:
         auth.require_clinical_access(request("/foods"), user)
