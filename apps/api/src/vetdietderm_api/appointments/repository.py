@@ -211,7 +211,10 @@ def create_appointment_encounter(
 def update_appointment(session: Session, appointment_uuid: UUID, data: AppointmentUpdate) -> Appointment:
     appointment, linked = _lock_appointment(session, appointment_uuid)
     payload = data.model_dump(exclude_unset=True)
-    if (appointment.encounter_uuid is not None and payload.get("encounter_uuid") is not None
+    # Moving the record to another patient together with that patient's visit stays allowed:
+    # it is explicit, and _validate_encounter checks the pair below.
+    if (payload.get("patient_uuid", appointment.patient_uuid) in (None, appointment.patient_uuid)
+            and appointment.encounter_uuid is not None and payload.get("encounter_uuid") is not None
             and payload["encounter_uuid"] != appointment.encounter_uuid):
         raise HTTPException(409, "По этой записи уже создан приём")
     for field in ("patient_uuid", "starts_at", "duration_min", "visit_type", "status"):

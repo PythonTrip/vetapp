@@ -231,5 +231,11 @@ def test_appointment_encounter_is_atomic_and_never_relinks(api_app, staff_client
         assert (saved["encounter_uuid"], saved["status"]) == (visit, "completed")
         spare = body(staff.post(f"/patients/{patient}/encounters", json={}), 201)["uuid"]
         body(staff.patch(path, json={"encounter_uuid": spare}), 409)
+        body(staff.patch(path, json={"patient_uuid": patient, "encounter_uuid": spare}), 409)
         body(staff.patch(path, json={"encounter_uuid": visit}), 200)
         assert body(staff.get(path), 200)["encounter_uuid"] == visit
+
+        moved = body(staff.post(f"/patients/{other_patient}/encounters", json={}), 201)["uuid"]
+        body(staff.patch(path, json={"patient_uuid": other_patient, "encounter_uuid": moved}), 200)
+        saved = body(staff.get(path), 200)
+        assert (saved["patient_uuid"], saved["encounter_uuid"]) == (other_patient, moved)
