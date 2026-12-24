@@ -13,6 +13,7 @@ import { inboxDraftFor, inboxMessagesQueryKey, useInbox, type InboxDraft } from 
 import { replyTemplatesApi, replyTemplatesQueryKey } from "@/features/inbox/reply-templates-api";
 import { ApiConnectionError, ApiError } from "@/shared/api/client";
 import { apiErrorMessage } from "@/shared/api/error-message";
+import { onStaffSessionReset, staffSession, subscribeStaffSession } from "@/shared/lib/staff-session";
 import { Button } from "@/shared/ui/button";
 import { Label } from "@/shared/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
@@ -45,6 +46,14 @@ const preparedBatches = new Map<string, PreparedBatch>();
 export function clearPendingSendKeys() {
   pendingSendKeys.clear();
   preparedBatches.clear();
+}
+
+onStaffSessionReset(clearPendingSendKeys);
+
+function withoutAfterSend(files: InboxDraft["preparedFiles"]): InboxDraft["preparedFiles"] {
+  return files.map((item) => item.source === "gallery" && item.afterSend
+    ? { source: item.source, id: item.id, name: item.name, contentType: item.contentType }
+    : item);
 }
 
 function draftFingerprint(draft: InboxDraft): string {
@@ -164,7 +173,13 @@ function ReplyTemplatePicker({ disabled, insert }: { disabled: boolean; insert: 
   );
 }
 
-export function Composer({
+export function Composer(props: React.ComponentProps<typeof ComposerForm>) {
+  // Another staff member or clinic must not inherit errors, note keys or a send in progress.
+  const session = React.useSyncExternalStore(subscribeStaffSession, staffSession, staffSession);
+  return <ComposerForm key={session} {...props} />;
+}
+
+function ComposerForm({
   contactId,
   canWrite,
   bot,
@@ -221,7 +236,8 @@ export function Composer({
     if (latest?.pendingReplyIds !== pendingReplyIds) return;
     forgetIdempotencyKey(contactId);
     preparedBatches.delete(contactId);
-    setDraft(contactId, { ...EMPTY_DRAFT, noteText: latest?.noteText });
+    const added = latest?.preparedFiles.filter((item) => item.source === "gallery" && item.afterSend) ?? [];
+    setDraft(contactId, { ...EMPTY_DRAFT, preparedFiles: withoutAfterSend(added), noteText: latest?.noteText });
   }, [contactId, pendingReplyIds, replySent, setDraft]);
 
   function updateDraft(next: InboxDraft) {
@@ -250,6 +266,8 @@ export function Composer({
     if (!canCompose || sending || (!text && !draft.file && prepared.length === 0)) return;
     setSending(true);
     setSendError(null);
+    const session = staffSession();
+    const stale = () => session !== staffSession();
     const sentIds: string[] = [];
     function newBody() {
       const body = new FormData();
@@ -282,24 +300,38 @@ export function Composer({
           if (itemText) body.append("text", itemText);
           body.append("gallery_attachment_id", item.id);
           const sent = await inboxApi.sendMessage(contactId, body, attempt.key);
+          if (stale()) return;
           sentIds.push(sent.uuid);
           attempt.queued = true;
           attempt.messageId = sent.uuid;
           if (itemText) batch.textQueued = true;
         }
       }
+      if (stale()) return;
+      // The gallery may have added files to this draft while the request was in flight.
+      const added = (inboxDraftFor(contactId)?.preparedFiles ?? [])
+        .filter((item) => !prepared.some((sentFile) => sentFile.id === item.id));
       if (draft.replyTo) {
         const batchIds = [...(preparedBatches.get(contactId)?.items.values() ?? [])]
           .flatMap((item) => item.messageId ? [item.messageId] : []);
-        updateDraft({ ...draft, pendingReplyIds: batchIds.length ? batchIds : sentIds });
+        updateDraft({
+          ...draft,
+          file: added.length ? null : draft.file,
+          preparedFiles: [
+            ...withoutAfterSend(prepared),
+            ...added.map((item) => item.source === "gallery" ? { ...item, afterSend: true } : item),
+          ],
+          pendingReplyIds: batchIds.length ? batchIds : sentIds,
+        });
       } else {
         forgetIdempotencyKey(contactId);
-        updateDraft({ text: "", file: null, preparedFiles: [], replyTo: undefined });
+        updateDraft({ text: "", file: null, preparedFiles: added, replyTo: undefined });
       }
       setFileError(null);
       onSent?.(sentIds);
       await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) }).catch(() => undefined);
     } catch (error) {
+      if (stale()) return;
       if (sentIds.length > 0) onSent?.(sentIds);
       if (prepared.length > 0) {
         await queryClient.invalidateQueries({ queryKey: inboxMessagesQueryKey(contactId) }).catch(() => undefined);
@@ -347,8 +379,10 @@ export function Composer({
     setSending(true);
     setNoteError(null);
     if (noteAttempt.current?.text !== text) noteAttempt.current = { text, key: crypto.randomUUID() };
+    const session = staffSession();
     try {
       await inboxApi.addNote(contactId, text, noteAttempt.current.key);
+      if (session !== staffSession()) return;
       noteAttempt.current = null;
       const latest = inboxDraftFor(contactId) ?? EMPTY_DRAFT;
       setDraft(contactId, { ...latest, noteText: "" });

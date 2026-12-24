@@ -1,6 +1,7 @@
 "use client";
 
 import { accountRequest } from "@/features/authentication/api";
+import { bindStaffSession } from "@/shared/lib/staff-session";
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, registerAuthRecovery } from "@/shared/api/client";
@@ -33,6 +34,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clear = React.useCallback(() => {
     profileVersion.current += 1;
     queryClient.clear();
+    bindStaffSession(null);
     identity.current = "";
     setUser(null);
     setStatus("unauthenticated");
@@ -49,6 +51,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const next = `${profile.user_id}:${profile.organization?.org_id ?? ""}:${profile.organization?.org_role ?? ""}`;
     if (identity.current !== next) queryClient.clear();
     identity.current = next;
+    bindStaffSession(`${profile.user_id}:${profile.organization?.org_id ?? ""}`);
     setUser(profile);
     setStatus("authenticated");
     setError(null);

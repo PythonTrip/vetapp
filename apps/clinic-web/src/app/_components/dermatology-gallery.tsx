@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/features/authentication/auth-provider";
 import { inboxApi, type MessagingRecipient } from "@/features/inbox/api";
 import { preparedGalleryFile } from "@/shared/lib/prepared-gallery-file";
-import { setInboxDraft, type PreparedGalleryFile } from "@/features/inbox/inbox-context";
+import { inboxDraftFor, setInboxDraft, type InboxDraft, type PreparedGalleryFile } from "@/features/inbox/inbox-context";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/shared/ui/dialog";
@@ -32,6 +32,7 @@ import { SPECIALTY_LABELS } from "@/features/encounters/labels";
 import { formatDateTime } from "@/shared/lib/date-time";
 import { useAttachmentsQuery, useDeleteAttachment, useEncountersQuery, useUpdateAttachment, useUploadAttachment } from "@/features/encounters/hooks";
 import { apiErrorMessage } from "@/shared/api/error-message";
+import { staffSession } from "@/shared/lib/staff-session";
 
 function AttachmentThumb({ attachment }: { attachment: AttachmentRecord }) {
   const [url, setUrl] = React.useState<string | null>(null);
@@ -103,7 +104,8 @@ export function DermatologyGallery({
   const [preparing, setPreparing] = React.useState(false);
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [recipientChoices, setRecipientChoices] = React.useState<MessagingRecipient[] | null>(null);
-  const pendingFiles = React.useRef<PreparedGalleryFile[]>([]);
+  const pendingFiles = React.useRef<{ files: PreparedGalleryFile[]; session: number }>({ files: [], session: 0 });
+  const [replacement, setReplacement] = React.useState<{ contactUuid: string; files: PreparedGalleryFile[]; session: number } | null>(null);
   const scrollToAttachment = React.useCallback((card: HTMLDivElement | null) => {
     card?.scrollIntoView?.({ block: "center" });
   }, []);
@@ -152,20 +154,52 @@ export function DermatologyGallery({
     }
   }
 
-  function openComposer(contactUuid: string, files: PreparedGalleryFile[]) {
-    setRecipientChoices(null);
-    setInboxDraft(contactUuid, { text: "", file: null, preparedFiles: files });
+  function saveAndOpen(contactUuid: string, draft: InboxDraft) {
+    setInboxDraft(contactUuid, draft);
     router.push(`/messages?contact=${contactUuid}`);
   }
 
+  function openComposer(contactUuid: string, files: PreparedGalleryFile[], session: number) {
+    setRecipientChoices(null);
+    // The files were picked by a staff member or clinic that is no longer signed in.
+    if (session !== staffSession()) return;
+    const draft = inboxDraftFor(contactUuid) ?? { text: "", file: null, preparedFiles: [] };
+    if (draft.file || draft.preparedFiles.some((item) => item.source === "visit-summary")) {
+      if (draft.pendingReplyIds) {
+        setSendError("В этом чате ответ с другим вложением ещё ожидает доставки. Черновик не изменён.");
+      } else {
+        setReplacement({ contactUuid, files, session });
+      }
+      return;
+    }
+    const added = files.filter((file) => !draft.preparedFiles.some((item) => item.id === file.id));
+    saveAndOpen(contactUuid, {
+      ...draft,
+      preparedFiles: [
+        ...draft.preparedFiles,
+        ...(draft.pendingReplyIds ? added.map((file) => ({ ...file, afterSend: true })) : added),
+      ],
+    });
+  }
+
+  function replaceAttachment() {
+    if (!replacement) return;
+    setReplacement(null);
+    const { contactUuid, files, session } = replacement;
+    const draft = inboxDraftFor(contactUuid);
+    if (session !== staffSession() || !draft) return;
+    saveAndOpen(contactUuid, { ...draft, file: null, preparedFiles: files });
+  }
+
   function chooseRecipient(contactUuid: string) {
-    openComposer(contactUuid, pendingFiles.current);
+    openComposer(contactUuid, pendingFiles.current.files, pendingFiles.current.session);
   }
 
   async function sendToOwner(items: AttachmentRecord[]) {
     if (!canShare || preparing || recipientChoices !== null || items.length === 0) return;
     setPreparing(true);
     setSendError(null);
+    const session = staffSession();
     try {
       const result = await inboxApi.messagingRecipients(clientId);
       if (!result.bot_connected) {
@@ -179,10 +213,10 @@ export function DermatologyGallery({
       const files = items.map(preparedGalleryFile);
       if (result.contacts.length === 1) {
         const only = result.contacts[0];
-        if (only) openComposer(only.contact_uuid, files);
+        if (only) openComposer(only.contact_uuid, files, session);
         return;
       }
-      pendingFiles.current = files;
+      pendingFiles.current = { files, session };
       setRecipientChoices(result.contacts);
     } catch (cause) {
       setSendError(apiErrorMessage(cause));
@@ -366,6 +400,18 @@ export function DermatologyGallery({
                   {contact.local_name}
                 </Button>
               ))}
+            </div>
+          </DialogContent>
+        </Dialog>
+        <Dialog open={replacement !== null} onOpenChange={(open) => { if (!open) setReplacement(null); }}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Заменить вложение?</DialogTitle>
+              <DialogDescription>В черновике этого чата уже есть другое вложение. Текст, заметка и цитата сохранятся.</DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setReplacement(null)}>Отмена</Button>
+              <Button type="button" onClick={replaceAttachment}>Заменить вложение</Button>
             </div>
           </DialogContent>
         </Dialog>

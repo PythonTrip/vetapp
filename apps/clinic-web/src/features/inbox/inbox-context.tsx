@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { ApiError } from "@/shared/api/client";
 import { retryUnlessClientError } from "@/shared/api/query";
+import { onStaffSessionReset } from "@/shared/lib/staff-session";
 import { inboxApi } from "@/features/inbox/api";
 
 export const INBOX_REFRESH_MS = 10_000;
@@ -26,6 +27,8 @@ export type PreparedGalleryFile = {
   contentType: string;
   source: "gallery";
   id: string;
+  /** Added while a reply was awaiting delivery, so it is not part of that reply. */
+  afterSend?: boolean;
 };
 
 type PreparedSummaryFile = Omit<PreparedGalleryFile, "source"> & { source: "visit-summary" };
@@ -59,6 +62,8 @@ export function clearInboxDrafts() {
 export function inboxDraftFor(contactId: string): InboxDraft | undefined {
   return draftStore.drafts[contactId];
 }
+
+onStaffSessionReset(clearInboxDrafts);
 
 function useInboxDraftStore() {
   const [drafts, setDrafts] = React.useState(draftStore.drafts);

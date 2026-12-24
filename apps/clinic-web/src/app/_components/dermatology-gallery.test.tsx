@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { DermatologyGallery } from "./dermatology-gallery";
-import { clearInboxDrafts, inboxDraftFor } from "@/features/inbox/inbox-context";
+import { clearInboxDrafts, inboxDraftFor, setInboxDraft } from "@/features/inbox/inbox-context";
+import { bindStaffSession } from "@/shared/lib/staff-session";
 
 const CLIENT = "33333333-3333-4333-8333-333333333333";
 const PATIENT = "44444444-4444-4444-8444-444444444444";
@@ -137,4 +138,73 @@ it("blocks a disconnected bot and a client with no eligible contact", async () =
   expect(await screen.findByRole("alert")).toHaveTextContent("Контакт ещё не писал текущему боту клиники");
   expect(push).not.toHaveBeenCalled();
   expect(sendMessage).not.toHaveBeenCalled();
+});
+
+const onlyAnna = { bot_connected: true, contacts: [{ contact_uuid: ANNA, local_name: "Анна" }] };
+const sendFirst = () => fireEvent.click(screen.getAllByRole("button", { name: "Отправить владельцу" })[0]!);
+const photo = { name: "Осмотр", contentType: "image/jpeg", source: "gallery", id: PHOTO };
+
+it("adds the file to a compatible draft without losing its contents", async () => {
+  const earlier = { name: "Заключение", contentType: "application/pdf", source: "gallery" as const, id: PDF };
+  const draft = {
+    text: "Здравствуйте", file: null, preparedFiles: [earlier], noteText: "заметка",
+    replyTo: { id: "m1", label: "Анна", preview: "вопрос" },
+  };
+  setInboxDraft(ANNA, draft);
+  messagingRecipients.mockResolvedValue(onlyAnna);
+  renderGallery();
+  sendFirst();
+  await waitFor(() => expect(push).toHaveBeenCalled());
+  expect(inboxDraftFor(ANNA)).toEqual({ ...draft, preparedFiles: [earlier, photo] });
+});
+
+it("keeps a pending reply and marks the added file as not part of it", async () => {
+  setInboxDraft(ANNA, { text: "Ответ", file: null, preparedFiles: [], pendingReplyIds: ["m2"] });
+  messagingRecipients.mockResolvedValue(onlyAnna);
+  renderGallery();
+  sendFirst();
+  await waitFor(() => expect(push).toHaveBeenCalled());
+  expect(inboxDraftFor(ANNA)).toEqual({
+    text: "Ответ", file: null, preparedFiles: [{ ...photo, afterSend: true }], pendingReplyIds: ["m2"],
+  });
+});
+
+it("asks before replacing a conflicting attachment", async () => {
+  const draft = { text: "Текст", file: new File(["x"], "old.pdf"), preparedFiles: [], noteText: "заметка" };
+  setInboxDraft(ANNA, draft);
+  messagingRecipients.mockResolvedValue(onlyAnna);
+  renderGallery();
+  sendFirst();
+  fireEvent.click(await screen.findByRole("button", { name: "Отмена" }));
+  expect(inboxDraftFor(ANNA)).toBe(draft);
+  expect(push).not.toHaveBeenCalled();
+
+  sendFirst();
+  fireEvent.click(await screen.findByRole("button", { name: "Заменить вложение" }));
+  expect(inboxDraftFor(ANNA)).toEqual({ ...draft, file: null, preparedFiles: [photo] });
+  expect(push).toHaveBeenCalledWith(`/messages?contact=${ANNA}`);
+});
+
+it("does not replace an attachment that a pending reply still needs", async () => {
+  const draft = { text: "Текст", file: new File(["x"], "old.pdf"), preparedFiles: [], pendingReplyIds: ["m3"] };
+  setInboxDraft(ANNA, draft);
+  messagingRecipients.mockResolvedValue(onlyAnna);
+  renderGallery();
+  sendFirst();
+  expect(await screen.findByRole("alert")).toHaveTextContent("ещё ожидает доставки");
+  expect(inboxDraftFor(ANNA)).toBe(draft);
+  expect(push).not.toHaveBeenCalled();
+});
+
+it("drops a recipient lookup that finishes after the staff member changed", async () => {
+  let answer: (value: typeof onlyAnna) => void = () => undefined;
+  messagingRecipients.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  bindStaffSession("doctor-a:clinic");
+  renderGallery();
+  sendFirst();
+  bindStaffSession("doctor-b:clinic");
+  answer(onlyAnna);
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Отправить владельцу" })[0]).toBeEnabled());
+  expect(inboxDraftFor(ANNA)).toBeUndefined();
+  expect(push).not.toHaveBeenCalled();
 });
