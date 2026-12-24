@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Protocol
 from uuid import UUID
 
+import httpx
 from fastapi import HTTPException, Request
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -23,6 +24,13 @@ EMPTY_CLINIC_REFUSAL = (
 )
 OWNER_REQUIRED = "Закрыть прежнюю клинику может только её владелец"
 TRANSFER_RETRY = "Перенос клиники не завершён. Повторите запрос после восстановления доступа к клинике приглашения"
+TRANSFER_UNCONFIRMED = (
+    "Принятие приглашения ещё не подтверждено. Прежняя клиника доступна только для просмотра. "
+    "Повторите запрос позже, чтобы проверить перенос"
+)
+# The invite was not consumed: the provider refused, or the connection was never opened.
+REFUSED_STATUSES = {400, 401, 403, 404, 409, 422, 429}
+UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 def check_empty_clinic(db, source: UUID | None, invitee: UUID) -> None:
@@ -136,8 +144,8 @@ def clinic_invite_transfer(
                     try:
                         authenticated_call(request, "POST", "/invites/accept", {"token": token})
                     except HTTPException as exc:
-                        if exc.status_code in {400, 403, 404, 409, 422, 429}:
-                            # These responses guarantee no membership was created.
+                        if exc.status_code in REFUSED_STATUSES or isinstance(exc.__cause__, UNSENT_ERRORS):
+                            # No membership was created, so the user may submit again.
                             db.delete(transfer)
                             db.commit()
                             raise
@@ -148,6 +156,14 @@ def clinic_invite_transfer(
 
                 if transfer.destination_id is None:
                     added = set(memberships) - {UUID(value) for value in transfer.membership_ids}
+                    if (not added and transfer.phase == "accepting" and transfer.source_id in memberships):
+                        # The outcome is unknown: never resend. Until the provider shows a new
+                        # membership, the confirmed source clinic stays readable.
+                        org = profile.get("organization") or {}
+                        if (body is None and request.method in {"GET", "HEAD", "OPTIONS"}
+                                and org.get("org_id") == str(transfer.source_id)):
+                            return None
+                        raise HTTPException(503, TRANSFER_UNCONFIRMED)
                     if len(added) != 1:
                         raise HTTPException(503, TRANSFER_RETRY)
                     transfer.destination_id = added.pop()

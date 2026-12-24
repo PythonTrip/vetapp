@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: M
 criticality: High
 context: S
@@ -40,3 +40,9 @@ context: S
 ## Verification
 
 Из `apps/api` запустить `uv run pytest tests/secure/test_multi_user_auth.py tests/unit/test_clinic_invite_session.py -ra`.
+
+## Evidence
+
+- attempt 0, профиль mega-implementer, без повтора: DONE_WITH_CONCERNS, проверка passed на 8ecf256 (dirty): 49 passed.
+- Ограничение: новые пути проверены на SQLite, advisory lock PostgreSQL для них не проверен.
+- Замечание для ревью: если исход неизвестен и провайдер не применил запрос, исходная клиника остаётся доступной только для чтения без способа отмены.

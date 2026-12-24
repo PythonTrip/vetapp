@@ -850,3 +850,105 @@ def test_clinic_transfer_migration_persists_without_original_engine(tmp_path):
         migration.op = Operations(MigrationContext.configure(connection))
         migration.downgrade()
     second.dispose()
+
+
+def fail_accept_transport(monkeypatch, state, error):
+    """Send the accept through the real module-auth transport and break it there."""
+    from vetdietderm_api import auth_client
+
+    stub = auth.upstream
+
+    def transport(*args, **kwargs):
+        raise error("offline")
+
+    def remote(method, path, body=None, token=None):
+        if path == "/invites/accept":
+            state["calls"].append((method, path))
+            return auth_client.upstream(method, path, body, token)
+        return stub(method, path, body, token)
+
+    monkeypatch.setattr(auth_client.httpx, "request", transport)
+    monkeypatch.setattr(auth, "upstream", remote)
+    return stub
+
+
+def staff_request(bff, method):
+    from starlette.requests import Request
+
+    cookie = f"{auth.COOKIE}={bff.cookies[auth.COOKIE]}".encode()
+    return Request({"type": "http", "path": "/patients", "method": method,
+                    "headers": [(b"cookie", cookie), (b"x-vetapp-csrf", b"1")]})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout])
+def test_clinic_transfer_unsent_accept_can_be_submitted_again(bff, engine, monkeypatch, clinic_transfer, error):
+    state = clinic_transfer
+    stub = fail_accept_transport(monkeypatch, state, error)
+    assert bff.post("/auth-service/invites/accept", json={"token": "invite-secret"}).status_code == 503
+    assert not state["accepted"]
+    with Session(engine) as db:
+        assert db.scalar(select(auth.ClinicInviteTransfer)) is None
+    assert bff.get("/auth-service/me").json()["organization"]["org_id"] == str(state["source"])
+    assert auth.require_user(staff_request(bff, "POST"))["organization"]["org_id"] == str(state["source"])
+    monkeypatch.setattr(auth, "upstream", stub)
+    assert bff.post("/auth-service/invites/accept", json={"token": "invite-secret"}).status_code == 200
+    assert_transfer_rows(engine, state, complete=True)
+
+
+def test_clinic_transfer_unauthorized_accept_leaves_no_progress(bff, engine, monkeypatch, clinic_transfer):
+    stub = auth.upstream
+
+    def remote(method, path, body=None, token=None):
+        if path == "/invites/accept":
+            return httpx.Response(401, json={"detail": "expired"})
+        return stub(method, path, body, token)
+
+    monkeypatch.setattr(auth, "upstream", remote)
+    assert bff.post("/auth-service/invites/accept", json={"token": "invite-secret"}).status_code == 401
+    with Session(engine) as db:
+        assert db.scalar(select(auth.ClinicInviteTransfer)) is None
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteError, httpx.RemoteProtocolError])
+def test_clinic_transfer_unknown_outcome_keeps_source_read_only(bff, engine, monkeypatch, clinic_transfer, error):
+    state = clinic_transfer
+    stub = fail_accept_transport(monkeypatch, state, error)
+    assert bff.post("/auth-service/invites/accept", json={"token": "invite-secret"}).status_code == 503
+    assert_transfer_rows(engine, state, complete=False)
+    monkeypatch.setattr(auth, "upstream", stub)
+
+    profile = bff.get("/auth-service/me")
+    assert profile.status_code == 200
+    assert profile.json()["organization"]["org_id"] == str(state["source"])
+    auth.require_clinical_access(staff_request(bff, "GET"), auth.require_user(staff_request(bff, "GET")))
+    with pytest.raises(HTTPException) as refused:
+        auth.require_user(staff_request(bff, "POST"))
+    assert refused.value.status_code == 503
+    repeated = bff.post("/auth-service/invites/accept", json={"token": "invite-secret"})
+    assert repeated.status_code == 503
+    assert "ещё не подтверждено" in repeated.json()["detail"]
+    assert state["calls"].count(("POST", "/invites/accept")) == 1
+    assert_transfer_rows(engine, state, complete=False)
+
+    # The provider applies the original request late: reconciliation finishes it.
+    state["accepted"] = True
+    recovered = bff.get("/auth-service/me")
+    assert recovered.status_code == 200
+    assert recovered.json()["organization"]["org_id"] == str(state["destination"])
+    assert state["calls"].count(("POST", "/invites/accept")) == 1
+    assert_transfer_rows(engine, state, complete=True)
+
+
+def test_clinic_transfer_unknown_outcome_needs_confirmed_source(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    stub = fail_accept_transport(monkeypatch, state, httpx.ReadTimeout)
+    assert bff.post("/auth-service/invites/accept", json={"token": "invite-secret"}).status_code == 503
+
+    def without_memberships(method, path, body=None, token=None):
+        if path == "/me/organizations":
+            return httpx.Response(200, json={"organizations": []})
+        return stub(method, path, body, token)
+
+    monkeypatch.setattr(auth, "upstream", without_memberships)
+    assert bff.get("/auth-service/me").status_code == 503
+    assert_transfer_rows(engine, state, complete=False)
