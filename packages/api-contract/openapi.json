@@ -4707,18 +4707,11 @@
             "title": "Chief Complaint"
           },
           "diagnoses": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Diagnoses"
+            "items": {
+              "type": "string"
+            },
+            "title": "Diagnoses",
+            "type": "array"
           },
           "exam": {
             "anyOf": [
@@ -4783,18 +4776,11 @@
             "title": "Plan"
           },
           "prescriptions": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/PrescriptionItem"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Prescriptions"
+            "items": {
+              "$ref": "#/components/schemas/PrescriptionItem"
+            },
+            "title": "Prescriptions",
+            "type": "array"
           },
           "recommendations": {
             "anyOf": [
@@ -7813,18 +7799,11 @@
             "title": "Activity"
           },
           "allergies": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Allergies"
+            "items": {
+              "type": "string"
+            },
+            "title": "Allergies",
+            "type": "array"
           },
           "bcs": {
             "anyOf": [
@@ -7875,18 +7854,11 @@
             "title": "Breed"
           },
           "chronic_conditions": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chronic Conditions"
+            "items": {
+              "type": "string"
+            },
+            "title": "Chronic Conditions",
+            "type": "array"
           },
           "client_uuid": {
             "anyOf": [

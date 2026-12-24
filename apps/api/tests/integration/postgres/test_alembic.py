@@ -203,3 +203,69 @@ def test_bot_flow_migration_rollback_preserves_callback_history(
         assert db.scalar(version) == revision
         assert db.scalar(text("SELECT update_kind FROM telegram_updates")) == "callback_query"
         assert inspect(db).has_table("clinic_bot_dialogs")
+
+
+def test_clinical_list_migration_repairs_only_json_nulls(
+    postgres_database, postgres_application, staff_client
+):
+    app, engine = postgres_application(postgres_database)
+    config = Config(str(API_ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(API_ROOT / "alembic"))
+    command.upgrade(config, "0073_oidc")
+    seed = {
+        "tenant": UUID(CLINIC_ID), "staff": UUID(STAFF_IDS["owner@example.test"]),
+        "client": UUID(int=301), "now": START,
+    }
+    broken, kept = UUID(int=302), UUID(int=303)
+    broken_visit, kept_visit = UUID(int=304), UUID(int=305)
+    with engine.begin() as db:
+        db.execute(text("""
+            INSERT INTO clients (uuid, name, created_at, updated_at, tenant_id, created_by)
+            VALUES (:client, 'Client', :now, :now, :tenant, :staff)
+        """), seed)
+        for patient_id, visit_id, lists in (
+            (broken, broken_visit, ("null", "null", "null", "null")),
+            (kept, kept_visit, ('["a"]', '["b"]', '["c"]', '[{"name": "d"}]')),
+        ):
+            values = seed | {
+                "patient": patient_id, "visit": visit_id,
+                **dict(zip(("allergies", "chronic", "diagnoses", "prescriptions"), lists)),
+            }
+            db.execute(text("""
+                INSERT INTO patients (
+                    uuid, client_uuid, name, species, allergies, chronic_conditions,
+                    created_at, updated_at, tenant_id, created_by
+                ) VALUES (:patient, :client, 'Dog', 'dog', :allergies, :chronic,
+                          :now, :now, :tenant, :staff)
+            """), values)
+            db.execute(text("""
+                INSERT INTO encounters (
+                    uuid, patient_uuid, specialty, type, status, diagnoses, prescriptions,
+                    occurred_at, created_at, updated_at, tenant_id, created_by
+                ) VALUES (:visit, :patient, 'general', 'note', 'draft', :diagnoses,
+                          :prescriptions, :now, :now, :now, :tenant, :staff)
+            """), values)
+
+    command.upgrade(config, "head")
+    command.upgrade(config, "head")
+
+    expected = {
+        broken: ([], [], broken_visit, [], []),
+        kept: (["a"], ["b"], kept_visit, ["c"], [{"name": "d"}]),
+    }
+    with staff_client(app) as staff:
+        listed = staff.get("/patients")
+        assert listed.status_code == 200, listed.text
+        assert {row["uuid"] for row in listed.json()} == {str(broken), str(kept)}
+        for patient_id, (allergies, chronic, visit_id, diagnoses, prescriptions) in expected.items():
+            patient = staff.get(f"/patients/{patient_id}")
+            assert patient.status_code == 200, patient.text
+            assert patient.json()["allergies"] == allergies
+            assert patient.json()["chronic_conditions"] == chronic
+            visits = staff.get(f"/patients/{patient_id}/encounters")
+            assert visits.status_code == 200, visits.text
+            visit = staff.get(f"/encounters/{visit_id}")
+            assert visit.status_code == 200, visit.text
+            assert visits.json() == [visit.json()]
+            assert visit.json()["diagnoses"] == diagnoses
+            assert visit.json()["prescriptions"] == prescriptions

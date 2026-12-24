@@ -275,3 +275,30 @@ def test_clinical_records_persist_across_requests_and_attachment_storage(
     invalid_uuid = api_client.get("/encounters/not-a-uuid")
     assert invalid_uuid.status_code == 422
     assert api_client.get(f"/patients/{uuid4()}").status_code == 404
+
+
+@pytest.mark.parametrize("prefix", ["", "/v1/staff"])
+def test_clinical_list_updates_distinguish_omission_empty_and_null(
+    api_client: TestClient, prefix: str
+) -> None:
+    client = _body(api_client.post(f"{prefix}/clients", json={"name": "QA"}), 201)
+    patient = _body(api_client.post(f"{prefix}/patients", json={
+        "name": "QA", "species": "dog", "client_uuid": client["uuid"],
+        "allergies": ["курица"], "chronic_conditions": ["дерматит"],
+    }), 201)
+    encounter = _body(api_client.post(f"{prefix}/patients/{patient['uuid']}/encounters", json={
+        "diagnoses": ["Отит"], "prescriptions": [{"name": "Мазь"}],
+    }), 201)
+
+    for url, fields in (
+        (f"{prefix}/patients/{patient['uuid']}", ("allergies", "chronic_conditions")),
+        (f"{prefix}/encounters/{encounter['uuid']}", ("diagnoses", "prescriptions")),
+    ):
+        stored = _body(api_client.get(url), 200)
+        omitted = _body(api_client.patch(url, json={}), 200)
+        for field in fields:
+            assert stored[field] and omitted[field] == stored[field]
+            _body(api_client.patch(url, json={field: None}), 422)
+            assert _body(api_client.get(url), 200)[field] == stored[field]
+            assert _body(api_client.patch(url, json={field: []}), 200)[field] == []
+            assert _body(api_client.get(url), 200)[field] == []

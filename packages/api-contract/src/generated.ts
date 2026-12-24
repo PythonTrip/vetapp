@@ -4767,7 +4767,7 @@ export interface components {
             /** Chief Complaint */
             chief_complaint?: string | null;
             /** Diagnoses */
-            diagnoses?: string[] | null;
+            diagnoses?: string[];
             /** Exam */
             exam?: string | null;
             /**
@@ -4784,7 +4784,7 @@ export interface components {
             /** Plan */
             plan?: string | null;
             /** Prescriptions */
-            prescriptions?: components["schemas"]["PrescriptionItem"][] | null;
+            prescriptions?: components["schemas"]["PrescriptionItem"][];
             /** Recommendations */
             recommendations?: string | null;
             specialty?: components["schemas"]["EncounterSpecialty"] | null;
@@ -5823,7 +5823,7 @@ export interface components {
             /** Activity */
             activity?: string | null;
             /** Allergies */
-            allergies?: string[] | null;
+            allergies?: string[];
             /** Bcs */
             bcs?: number | null;
             /** Birth Date */
@@ -5833,7 +5833,7 @@ export interface components {
             /** Breed */
             breed?: string | null;
             /** Chronic Conditions */
-            chronic_conditions?: string[] | null;
+            chronic_conditions?: string[];
             /** Client Uuid */
             client_uuid?: string | null;
             /** Expected Adult Weight Kg */

@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 context: M
@@ -43,3 +43,9 @@ context: M
 ## Verification
 
 Запустить проверки миграции и клинического API на PostgreSQL. Проверить `pnpm api:check`.
+
+## Evidence
+
+- attempt 0, профиль mega-implementer, без повтора: DONE_WITH_CONCERNS, проверка passed на 8ecf256 (dirty).
+- test_clinical_workflow и test_alembic: 9 passed; смежные API-тесты: 26 passed; api:check и typecheck web: passed.
+- Замечания для ревью: при создании null по-прежнему превращается в []; значение другого типа (например, число) при обновлении молча очищает список — поведение было и раньше.

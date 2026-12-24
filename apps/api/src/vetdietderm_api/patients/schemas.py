@@ -128,8 +128,8 @@ class PatientUpdate(BaseModel):
     lactation_week: int | None = Field(default=None, ge=0)
     litter_size: int | None = Field(default=None, ge=0)
     bcs: int | None = Field(default=None, ge=1, le=9)
-    allergies: list[str] | None = None
-    chronic_conditions: list[str] | None = None
+    allergies: list[str] | MISSING = MISSING
+    chronic_conditions: list[str] | MISSING = MISSING
     feeding_notes: str | None = None
 
     @field_validator("sex", mode="before")
@@ -146,9 +146,9 @@ class PatientUpdate(BaseModel):
 
     @field_validator("allergies", "chronic_conditions", mode="before")
     @classmethod
-    def clean_optional_string_list(cls, value: object) -> list[str] | None:
+    def clean_optional_string_list(cls, value: object) -> list[str]:
         if value is None:
-            return None
+            raise ValueError("Передайте список; для очистки — пустой список")
         return _string_list(value)
 
 

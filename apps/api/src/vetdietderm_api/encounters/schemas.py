@@ -4,6 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.experimental.missing_sentinel import MISSING
 
 from vetdietderm_api.messaging.attachment_kind import AttachmentKind
 
@@ -108,8 +109,8 @@ class EncounterUpdate(BaseModel):
     follow_up_task: str | None = None
     follow_up_done: bool = False
     plan: str | None = None
-    diagnoses: list[str] | None = None
-    prescriptions: list[PrescriptionItem] | None = None
+    diagnoses: list[str] | MISSING = MISSING
+    prescriptions: list[PrescriptionItem] | MISSING = MISSING
     vas_score: int | None = Field(default=None, ge=1, le=10)
     occurred_at: datetime | None = None
 
@@ -126,12 +127,19 @@ class EncounterUpdate(BaseModel):
 
     @field_validator("diagnoses", mode="before")
     @classmethod
-    def clean_optional_diagnoses(cls, value: object) -> list[str] | None:
+    def clean_optional_diagnoses(cls, value: object) -> list[str]:
         if value is None:
-            return None
+            raise ValueError("Передайте список; для очистки — пустой список")
         if isinstance(value, list):
             return [str(item).strip() for item in value if str(item).strip()]
         return []
+
+    @field_validator("prescriptions", mode="before")
+    @classmethod
+    def prescriptions_not_null(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("Передайте список; для очистки — пустой список")
+        return value
 
 
 class EncounterRead(BaseModel):
