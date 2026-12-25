@@ -136,6 +136,9 @@ class ConversationMessage(Base):
     opens_reply_request: Mapped[bool] = mapped_column(server_default=false())
     edit_target_id: Mapped[int | None] = mapped_column(BigInteger)
     reply_telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    staff_reply_notice_uuid: Mapped[UUID | None] = mapped_column(
+        ForeignKey("staff_telegram_notices.uuid", name="fk_message_staff_reply_notice", use_alter=True),
+    )
     reply_source: Mapped[dict | None] = query_expression()
     body: Mapped[str | None] = mapped_column(Text)
     body_parse_mode: Mapped[str | None] = mapped_column(Text)

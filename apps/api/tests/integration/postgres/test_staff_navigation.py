@@ -104,6 +104,87 @@ def test_staff_attachment_and_concurrent_claim(connected, monkeypatch):
     assert not staff_telegram.deliver_notice(factory)
 
 
+def test_only_current_assignee_can_reply_with_attachments(connected, monkeypatch):
+    factory, sent = connected
+    first, second = [UUID(STAFF_IDS[email]) for email in ("owner@example.test", "editor@example.test")]
+    monkeypatch.setattr("vetdietderm_api.auth.clinic_members", lambda *_: [
+        {"user_id": str(user), "org_role": "member", "display_name": f"Врач {number}"}
+        for number, user in enumerate((first, second), 1)
+    ])
+    with factory.begin() as db:
+        for chat, user in ((77, first), (78, second)):
+            db.add(StaffTelegram(
+                clinic_id=UUID(CLINIC_ID), user_id=user, bot_id=4321, chat_id=chat, linked_at=utc_now(),
+                preferences={"new": True, "reply": True},
+            ))
+    receive(1, "Вопрос клиента")
+    assert staff_telegram.deliver_notice(factory)
+    assert staff_telegram.deliver_notice(factory)
+    with factory.begin() as db:
+        thread = db.scalar(select(ClinicConversation))
+        thread.assignee_user_id = first
+        quoted = {notice.telegram_chat_id: notice.telegram_message_id for notice in db.scalars(select(StaffNotice))}
+
+    def reply(update_id, chat, body=None, **fields):
+        queue_update(update_id, update_id, body, sender_id=chat, chat_id=chat,
+                     reply_to_message={"message_id": quoted[chat]}, **fields)
+        assert intake.process_next_business_update()
+
+    reply(2, 78, "Чужой ответ")
+    assert sent[-1][:2] == (78, staff_telegram.REPLY_DENIED)
+    reply(3, 77, "Текстовый ответ")
+    assert delivery.process_next_delivery(factory)
+    assert sent[-1][:2] == (42, "Текстовый ответ")
+    assert sent[-1][2]["reply_to_message_id"] == 1
+
+    pdf = b"%PDF-1.4\nexample"
+    document = {"file_id": "pdf", "file_name": "report.pdf", "file_size": len(pdf)}
+    monkeypatch.setattr("vetdietderm_api.messaging.content.download_bot_file", lambda *_, **__: pdf)
+    reply(4, 77, caption="Файл", document=document)
+    assert delivery.process_next_delivery(factory)
+    assert sent[-1][:2] == (42, "Файл")
+    with factory.begin() as db:
+        answer = db.scalar(select(ConversationMessage).where(ConversationMessage.body == "Файл"))
+        assert (answer.author_user_id, answer.attachment_file_name, answer.delivery_status) == (first, "report.pdf", "sent")
+        assert answer.reply_telegram_message_id == 1
+        event = db.scalar(select(TelegramUpdate).where(TelegramUpdate.update_id == 4))
+        event.business_consumed_at = None
+    assert intake.process_next_business_update()
+    assert not delivery.process_next_delivery(factory)
+
+    reply(5, 77, caption="Слишком большой", document={**document, "file_size": 21 * 1024 * 1024})
+    assert sent[-1][:2] == (77, "Формат или размер вложения не поддерживается. Ответ не отправлен.")
+    reply(6, 77, "Ответ до смены врача")
+    with factory.begin() as db:
+        db.scalar(select(ClinicConversation)).assignee_user_id = second
+    assert delivery.process_next_delivery(factory)
+    assert sent[-1][:2] == (77, staff_telegram.REPLY_DENIED)
+    with factory.begin() as db:
+        queued = db.scalar(select(ConversationMessage).where(ConversationMessage.body == "Ответ до смены врача"))
+        assert queued.delivery_status == "failed"
+        db.delete(db.get(StaffTelegram, (UUID(CLINIC_ID), first)))
+    reply(7, 77, "Ответ после отключения")
+    assert sent[-1][:2] == (77, staff_telegram.REPLY_DENIED)
+
+    send = telegram.send_bot_message
+
+    def unconfirmed(token, secret, chat, body, *args, **options):
+        if chat == 42:
+            return telegram.BotSendResult("unconfirmed")
+        return send(token, secret, chat, body, *args, **options)
+
+    monkeypatch.setattr(telegram, "send_bot_message", unconfirmed)
+    reply(8, 78, document=document)
+    assert delivery.process_next_delivery(factory)
+    assert not delivery.process_next_delivery(factory)
+    with factory() as db:
+        uncertain = db.scalar(select(ConversationMessage).where(ConversationMessage.attachment_file_name == "report.pdf",
+                                                                ConversationMessage.author_user_id == second))
+        assert uncertain.delivery_status == "unconfirmed"
+        assert db.scalars(select(ClinicContact.telegram_chat_id)).all() == [42]
+    assert [body for chat, body, _ in sent if chat == 42] == ["Текстовый ответ", "Файл"]
+
+
 def test_staff_link_and_events(connected, api_app, staff_client, monkeypatch):
     factory, sent = connected
     user = STAFF_IDS["owner@example.test"]

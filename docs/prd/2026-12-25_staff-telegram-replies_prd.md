@@ -6,7 +6,7 @@ title: Обращения врачам в Telegram
 created: 2026-12-25
 filename: docs/prd/2026-12-25_staff-telegram-replies_prd.md
 project_doc: docs/PROJECT.md
-status: draft
+status: closeout
 scope_type: cycle
 source: product-discovery
 related_issue_batch: null
