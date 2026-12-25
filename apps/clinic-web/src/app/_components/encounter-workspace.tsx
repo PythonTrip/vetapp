@@ -33,9 +33,10 @@ import { appointmentsApi, type AppointmentRecord } from "@/features/appointments
 import { ApiError } from "@/shared/api/client";
 import { staffSession } from "@/shared/lib/staff-session";
 import {
-  encounterDraft, putEncounterDraft, removeEncounterDraft, useEncounterDrafts, type EncounterDraft,
+  encounterDraft, mergeForms, onEncounterSaveSettled, putEncounterDraft, removeEncounterDraft,
+  settleEncounterSave, useEncounterDrafts, type EncounterDraft, type ServerVersion,
 } from "@/features/encounters/drafts";
-import type { EncounterRecord, EncounterSpecialty, EncounterType, EncounterWrite } from "@/features/encounters/api";
+import { encountersApi, type EncounterRecord, type EncounterSpecialty, type EncounterType, type EncounterWrite } from "@/features/encounters/api";
 import { ENCOUNTER_TYPE_LABELS, SPECIALTY_LABELS } from "@/features/encounters/labels";
 import { VISIT_TYPE_LABELS } from "@/features/appointments/labels";
 import { formatDateTime, fromDateTimeLocal, toDateTimeLocal } from "@/shared/lib/date-time";
@@ -86,6 +87,41 @@ function emptyForm() {
 
 type EncounterForm = ReturnType<typeof emptyForm>;
 
+function formOf(encounter: EncounterRecord): EncounterForm {
+  const documents = objectRecord(encounter.anamnesis_data?.documents);
+  const freeText = encounter.anamnesis_data?.free_text;
+  return {
+    specialty: encounter.specialty,
+    type: encounter.type,
+    occurredAt: toDateTimeLocal(encounter.occurred_at),
+    chiefComplaint: encounter.chief_complaint ?? "",
+    anamnesisDoc: adaptClinicalDocument(
+      documents.anamnesis,
+      "anamnesis",
+      encounter.specialty,
+      encounter.anamnesis ?? (typeof freeText === "string" ? freeText : ""),
+    ),
+    examDoc: adaptClinicalDocument(
+      documents.exam,
+      "exam",
+      encounter.specialty,
+      encounter.exam ?? "",
+    ),
+    plan: encounter.plan ?? "",
+    recommendations: encounter.recommendations ?? "",
+    followUpOn: encounter.follow_up_on ?? "",
+    followUpTask: encounter.follow_up_task ?? "",
+    followUpDone: encounter.follow_up_done ?? false,
+    diagnoses: encounter.diagnoses.join(", "),
+    vasScore: encounter.vas_score,
+  };
+}
+
+const versionOf = (encounter: EncounterRecord): ServerVersion<EncounterForm> =>
+  ({ form: formOf(encounter), updatedAt: encounter.updated_at });
+
+const CHANGED_ELSEWHERE = "Приём изменён в другом месте.";
+
 type Props = {
   initialAppointmentId?: string;
   initialPatientId?: string;
@@ -112,17 +148,17 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   const [linkConflict, setLinkConflict] = React.useState(false);
   // A response belongs to the screen only while the context that sent it is still selected.
   const contextGeneration = React.useRef(0);
-  // The context whose data the form holds now; its unsaved text is mirrored into the draft store.
+  // The draft key of what the form holds now; its unsaved text is mirrored into the draft store.
   const screenScope = React.useRef("");
-  const mounted = React.useRef(false);
-  React.useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+  const serverVersion = React.useRef<ServerVersion<EncounterForm> | null>(null);
+  // A restored draft may be older than the server: verify before the first save.
+  const unverified = React.useRef(false);
+  // Whose text the form holds, for drafts that were never saved from this screen.
+  const screenOwner = React.useRef({ appointmentId: "", patientId: "", label: "" });
   const drafts = useEncounterDrafts();
-  const currentScope = byAppointment
-    ? appointmentId && `appointment:${appointmentId}`
-    : openedEncounterId ? `encounter:${openedEncounterId}` : patientId && `patient:${patientId}`;
+  const currentScope = editingEncounterId
+    ? `visit:${editingEncounterId}`
+    : byAppointment ? appointmentId && `appointment:${appointmentId}` : patientId && `new:${patientId}`;
   const queryClient = useQueryClient();
 
   const appointments = useAppointmentsQuery();
@@ -134,8 +170,8 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     ? appointmentQuery.data?.encounter_uuid ?? ""
     : openedEncounterId);
   const patientEncounters = useEncountersQuery(patientId);
-  const createEncounter = useCreateEncounter(patientId);
-  const updateEncounter = useUpdateEncounter(patientId);
+  const createEncounter = useCreateEncounter();
+  const updateEncounter = useUpdateEncounter();
   const updateAppointment = useUpdateAppointment();
   const createLinkedEncounter = useMutation({
     mutationFn: (target: { appointmentId: string; patientId: string; body: EncounterWrite }) =>
@@ -173,51 +209,39 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   });
   const filteredPatients = [...(selectedPatient ? [selectedPatient] : []),
     ...(patients.data ?? []).filter((item) => item.uuid !== selectedPatient?.uuid)];
+  const patientName = selectedPatient?.name ?? "Пациент";
+  const visitTime = byAppointment && selectedAppointment ? formatDateTime(selectedAppointment.starts_at) : "";
+  React.useEffect(() => {
+    screenOwner.current = {
+      appointmentId: byAppointment ? appointmentId : "",
+      patientId,
+      label: `${patientName} · ${visitTime ? `запись ${visitTime}` : "без записи"}`,
+    };
+  });
   const contextReady = Boolean(selectedPatient) && (!byAppointment || Boolean(selectedAppointment
     && selectedAppointment.patient_uuid === patientId
     && (!selectedAppointment.encounter_uuid || linkedEncounterQuery.data)))
     && (!openedEncounterId || byAppointment || Boolean(linkedEncounterQuery.data));
 
   const loadEncounter = React.useCallback((encounter: EncounterRecord) => {
-    const documents = objectRecord(encounter.anamnesis_data?.documents);
-    const freeText = encounter.anamnesis_data?.free_text;
-    const nextForm = {
-      specialty: encounter.specialty,
-      type: encounter.type,
-      occurredAt: toDateTimeLocal(encounter.occurred_at),
-      chiefComplaint: encounter.chief_complaint ?? "",
-      anamnesisDoc: adaptClinicalDocument(
-        documents.anamnesis,
-        "anamnesis",
-        encounter.specialty,
-        encounter.anamnesis ?? (typeof freeText === "string" ? freeText : ""),
-      ),
-      examDoc: adaptClinicalDocument(
-        documents.exam,
-        "exam",
-        encounter.specialty,
-        encounter.exam ?? "",
-      ),
-      plan: encounter.plan ?? "",
-      recommendations: encounter.recommendations ?? "",
-      followUpOn: encounter.follow_up_on ?? "",
-      followUpTask: encounter.follow_up_task ?? "",
-      followUpDone: encounter.follow_up_done ?? false,
-      diagnoses: encounter.diagnoses.join(", "),
-      vasScore: encounter.vas_score,
-    };
+    const version = versionOf(encounter);
+    serverVersion.current = version;
+    unverified.current = false;
     setEditingEncounterId(encounter.uuid);
-    setForm(nextForm);
-    lastPersistedForm.current = JSON.stringify(nextForm);
+    setForm(version.form);
+    lastPersistedForm.current = JSON.stringify(version.form);
     setSaveState("saved");
   }, []);
 
   const restoreDraft = React.useCallback((draft: EncounterDraft<EncounterForm>) => {
+    serverVersion.current = draft.server;
+    unverified.current = true;
     setEditingEncounterId(draft.encounterId);
     setForm(draft.form);
     lastPersistedForm.current = draft.persisted;
     setSaveState(draft.error ? "error" : "dirty");
     setFormError(draft.error);
+    setLinkConflict(draft.conflict);
   }, []);
 
   // Declared before the loading effects, so it never mirrors a form that is about to be replaced.
@@ -226,24 +250,44 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     if (!scope) return;
     const draft = encounterDraft(scope);
     const persisted = lastPersistedForm.current;
-    if (!draft?.saving && JSON.stringify(form) === persisted) {
+    if (!draft?.saving && !draft?.conflict && JSON.stringify(form) === persisted) {
       removeEncounterDraft(scope);
       return;
     }
     putEncounterDraft(scope, {
-      patientId: "", label: "", saving: false, conflict: false, error: null,
-      ...draft, form, persisted, encounterId: editingEncounterId,
+      saving: false, conflict: false, error: null,
+      ...draft, ...screenOwner.current, form, persisted, server: serverVersion.current, encounterId: editingEncounterId,
     });
   }, [form, editingEncounterId]);
 
+  React.useEffect(() => onEncounterSaveSettled<EncounterForm>((result) => {
+    if (screenScope.current !== result.from) return false;
+    if ("error" in result) {
+      if (result.conflict) setLinkConflict(true);
+      setFormError(result.error);
+      setSaveState("error");
+      return true;
+    }
+    // Also adopts a visit created by a screen that has since been closed.
+    screenScope.current = `visit:${result.encounterId}`;
+    serverVersion.current = result.server;
+    unverified.current = false;
+    loadedContext.current = `encounter:${result.encounterId}`;
+    lastPersistedForm.current = result.persisted;
+    setEditingEncounterId(result.encounterId);
+    setFormError(null);
+    setSaveState("saved");
+    return true;
+  }), []);
+
   React.useEffect(() => {
-    if (byAppointment || openedEncounterId || !patientId) return;
-    const scope = `patient:${patientId}`;
+    if (byAppointment || openedEncounterId || editingEncounterId || !patientId) return;
+    const scope = `new:${patientId}`;
     if (screenScope.current === scope) return;
     screenScope.current = scope;
     const draft = encounterDraft<EncounterForm>(scope);
     if (draft) restoreDraft(draft);
-  }, [byAppointment, openedEncounterId, patientId, restoreDraft]);
+  }, [byAppointment, openedEncounterId, editingEncounterId, patientId, restoreDraft]);
 
   React.useEffect(() => {
     // After a conflict the typed text stays until the doctor opens the saved visit.
@@ -254,19 +298,24 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     if (loadedContext.current === key) return;
     if (selectedAppointment.encounter_uuid && !linked) return;
     loadedContext.current = key;
-    const scope = `appointment:${selectedAppointment.uuid}`;
-    screenScope.current = scope;
-    const draft = encounterDraft<EncounterForm>(scope);
-    if (draft) {
-      restoreDraft(draft);
+    const slot = `appointment:${selectedAppointment.uuid}`;
+    const pending = encounterDraft<EncounterForm>(slot);
+    if (pending) {
+      screenScope.current = slot;
+      restoreDraft(pending);
       // The appointment got another visit while this text was unsaved.
-      setLinkConflict(draft.conflict || Boolean(!draft.saving && linked && linked.uuid !== draft.encounterId));
+      setLinkConflict(pending.conflict || Boolean(!pending.saving && linked));
       return;
     }
     if (linked) {
-      loadEncounter(linked);
+      screenScope.current = `visit:${linked.uuid}`;
+      const draft = encounterDraft<EncounterForm>(screenScope.current);
+      if (draft) restoreDraft(draft);
+      else loadEncounter(linked);
       return;
     }
+    screenScope.current = slot;
+    serverVersion.current = null;
     setEditingEncounterId("");
     const nextForm = {
       ...emptyForm(),
@@ -284,7 +333,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     const encounter = linkedEncounterQuery.data;
     if (!encounter || loadedContext.current === `encounter:${encounter.uuid}`) return;
     loadedContext.current = `encounter:${encounter.uuid}`;
-    screenScope.current = `encounter:${encounter.uuid}`;
+    screenScope.current = `visit:${encounter.uuid}`;
     const draft = encounterDraft<EncounterForm>(screenScope.current);
     if (draft) restoreDraft(draft);
     else loadEncounter(encounter);
@@ -293,6 +342,8 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   function resetContext(loadedKey: string) {
     contextGeneration.current += 1;
     screenScope.current = "";
+    serverVersion.current = null;
+    unverified.current = false;
     loadedContext.current = loadedKey;
     setOpenedEncounterId("");
     setEditingEncounterId("");
@@ -317,7 +368,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     resetContext(`patient:${nextPatientId}`);
     setByAppointment(false);
     setPatientId(nextPatientId);
-    screenScope.current = `patient:${nextPatientId}`;
+    screenScope.current = `new:${nextPatientId}`;
     const draft = encounterDraft<EncounterForm>(screenScope.current);
     if (draft) restoreDraft(draft);
   }
@@ -329,36 +380,48 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     setPatientId("");
   }
 
-  function returnToDraft(scope: string, draft: EncounterDraft) {
-    const id = scope.slice(scope.indexOf(":") + 1);
-    if (scope.startsWith("appointment:")) selectAppointment(id);
-    else if (scope.startsWith("patient:")) selectPatient(id);
+  function returnToDraft(draft: EncounterDraft) {
+    if (draft.appointmentId) selectAppointment(draft.appointmentId);
+    else if (!draft.encounterId) selectPatient(draft.patientId);
     else {
       resetContext("");
       setByAppointment(false);
       setPatientId(draft.patientId);
-      setOpenedEncounterId(id);
+      setOpenedEncounterId(draft.encounterId);
     }
   }
 
   async function openSavedEncounter() {
     const generation = contextGeneration.current;
-    // Keep the typed text until the server confirms which visit is linked.
-    const { data } = await appointmentQuery.refetch();
-    if (contextGeneration.current !== generation || !data?.encounter_uuid) return;
-    // The doctor was warned: the saved visit replaces the unsaved text.
-    removeEncounterDraft(screenScope.current);
-    screenScope.current = "";
-    loadedContext.current = "";
-    setFormError(null);
-    setLinkConflict(false);
+    const scope = screenScope.current;
+    try {
+      // Keep the typed text until the server returns what replaces it.
+      if (editingEncounterId) {
+        const saved = await encountersApi.get(editingEncounterId);
+        if (contextGeneration.current !== generation) return;
+        queryClient.setQueryData(["encounter", saved.uuid], saved);
+        removeEncounterDraft(scope);
+        loadEncounter(saved);
+      } else {
+        const { data } = await appointmentQuery.refetch();
+        if (contextGeneration.current !== generation || !data?.encounter_uuid) return;
+        removeEncounterDraft(scope);
+        screenScope.current = "";
+        loadedContext.current = "";
+      }
+      // The doctor was warned: the saved visit replaces the unsaved text.
+      setFormError(null);
+      setLinkConflict(false);
+    } catch (cause) {
+      if (contextGeneration.current === generation) setFormError(apiErrorMessage(cause));
+    }
   }
 
   async function saveEncounter(finalize: boolean, silent = false, startConsultation = false) {
     if (!contextReady || linkConflict) return;
     const generation = contextGeneration.current;
     const scope = currentScope;
-    // Saves of one visit go one at a time, also after leaving it and coming back.
+    // Saves of one visit go one at a time, however it was opened.
     if (encounterDraft(scope)?.saving) return;
     const isCurrent = () => contextGeneration.current === generation;
     if (!patientId) {
@@ -372,51 +435,76 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     setFormError(null);
     if (finalize) setPendingAction("complete");
     if (!finalize) setSaveState("saving");
-    const payload: EncounterWrite = {
-      specialty: form.specialty,
-      type: form.type,
-      status: finalize || editingRecord?.status === "completed" ? "completed" : startConsultation || editingRecord?.status === "in_progress" ? "in_progress" : "draft",
-      chief_complaint: form.chiefComplaint.trim() || null,
-      anamnesis: form.anamnesisDoc.finalText.trim() || null,
-      anamnesis_data: {
-        version: 1,
-        specialty: form.specialty,
-        answers: objectRecord(editingRecord?.anamnesis_data?.answers),
-        free_text: form.anamnesisDoc.finalText.trim() || null,
-        documents: {
-          anamnesis: form.anamnesisDoc,
-          exam: form.examDoc,
-        },
-      },
-      exam: form.examDoc.finalText.trim() || null,
-      plan: form.plan.trim() || null,
-      recommendations: form.recommendations.trim() || null,
-      follow_up_on: form.followUpOn || null,
-      follow_up_task: form.followUpTask.trim() || null,
-      follow_up_done: Boolean(form.followUpOn && form.followUpDone),
-      diagnoses: form.diagnoses.split(",").map((item) => item.trim()).filter(Boolean),
-      vas_score: form.vasScore,
-      occurred_at: form.occurredAt ? fromDateTimeLocal(form.occurredAt) : new Date().toISOString(),
-    };
-
     const target = {
       patientId,
       appointmentId: byAppointment ? appointmentId : "",
       appointment: byAppointment ? selectedAppointment : null,
       encounterId: editingEncounterId,
       form,
+      known: serverVersion.current,
     };
-    const sent = JSON.stringify(target.form);
     const owner = staffSession();
     const label = `${selectedPatient?.name ?? "Пациент"} · ${target.appointment
       ? `запись ${formatDateTime(target.appointment.starts_at)}` : "без записи"}`;
     screenScope.current = scope;
     putEncounterDraft(scope, {
-      form: target.form, persisted: lastPersistedForm.current, encounterId: target.encounterId,
+      form: target.form, persisted: lastPersistedForm.current, server: target.known,
+      encounterId: target.encounterId, appointmentId: target.appointmentId,
       patientId: target.patientId, label, saving: true, conflict: false, error: null,
     });
-    const onScreen = () => mounted.current && screenScope.current === scope;
+    let key = scope;
     try {
+      let outgoing = target.form;
+      let record = editingRecord;
+      // Status and answers come from the saved visit, so never save an existing one blind.
+      if (target.encounterId && (unverified.current || !record)) {
+        record = await encountersApi.get(target.encounterId);
+        if (staffSession() !== owner) return;
+        queryClient.setQueryData(["encounter", record.uuid], record);
+        const { known } = target;
+        if (known && Date.parse(record.updated_at) > Date.parse(known.updatedAt)) {
+          const theirs = versionOf(record);
+          const merged = mergeForms(known.form, target.form, theirs.form);
+          if (!merged) throw new ApiError(CHANGED_ELSEWHERE, 409);
+          outgoing = merged;
+          const draft = encounterDraft<EncounterForm>(scope);
+          if (draft) putEncounterDraft(scope, {
+            ...draft, server: theirs, form: mergeForms(known.form, draft.form, theirs.form) ?? draft.form,
+          });
+          if (screenScope.current === scope && isCurrent()) {
+            serverVersion.current = theirs;
+            setForm((current) => mergeForms(known.form, current, theirs.form) ?? current);
+          }
+        }
+        if (isCurrent()) unverified.current = false;
+      }
+      const sent = JSON.stringify(outgoing);
+      const payload: EncounterWrite = {
+        specialty: outgoing.specialty,
+        type: outgoing.type,
+        status: finalize || record?.status === "completed" ? "completed" : startConsultation || record?.status === "in_progress" ? "in_progress" : "draft",
+        chief_complaint: outgoing.chiefComplaint.trim() || null,
+        anamnesis: outgoing.anamnesisDoc.finalText.trim() || null,
+        anamnesis_data: {
+          version: 1,
+          specialty: outgoing.specialty,
+          answers: objectRecord(record?.anamnesis_data?.answers),
+          free_text: outgoing.anamnesisDoc.finalText.trim() || null,
+          documents: {
+            anamnesis: outgoing.anamnesisDoc,
+            exam: outgoing.examDoc,
+          },
+        },
+        exam: outgoing.examDoc.finalText.trim() || null,
+        plan: outgoing.plan.trim() || null,
+        recommendations: outgoing.recommendations.trim() || null,
+        follow_up_on: outgoing.followUpOn || null,
+        follow_up_task: outgoing.followUpTask.trim() || null,
+        follow_up_done: Boolean(outgoing.followUpOn && outgoing.followUpDone),
+        diagnoses: outgoing.diagnoses.split(",").map((item) => item.trim()).filter(Boolean),
+        vas_score: outgoing.vasScore,
+        occurred_at: outgoing.occurredAt ? fromDateTimeLocal(outgoing.occurredAt) : new Date().toISOString(),
+      };
       let saved: EncounterRecord;
       if (target.encounterId) {
         saved = await updateEncounter.mutateAsync({ id: target.encounterId, body: payload });
@@ -425,7 +513,7 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
           appointmentId: target.appointmentId, patientId: target.patientId, body: payload,
         });
       } else {
-        saved = await createEncounter.mutateAsync(payload);
+        saved = await createEncounter.mutateAsync({ patientId: target.patientId, body: payload });
       }
       if (staffSession() !== owner) return;
       // Caches are keyed by id, so they are safe to refresh even for a stale response.
@@ -439,15 +527,18 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
           && { ...current, encounter_uuid: saved.uuid, status: finalize ? "completed" : current.status });
         void queryClient.invalidateQueries({ queryKey: ["appointments"] });
       }
+      // The draft and its lock now belong to the visit, not to the slot it was created from.
+      const version = versionOf(saved);
+      const visit = `visit:${saved.uuid}`;
       const draft = encounterDraft(scope);
-      if (draft) putEncounterDraft(scope, { ...draft, persisted: sent, encounterId: saved.uuid });
-      if (onScreen()) {
-        setEditingEncounterId(saved.uuid);
-        loadedContext.current = `encounter:${saved.uuid}`;
-        lastPersistedForm.current = sent;
-        setFormError(null);
-        setSaveState("saved");
+      if (draft) {
+        if (visit !== scope) removeEncounterDraft(scope);
+        if (visit === scope || !encounterDraft(visit)) {
+          putEncounterDraft(visit, { ...draft, persisted: sent, server: version, encounterId: saved.uuid });
+          key = visit;
+        }
       }
+      settleEncounterSave({ from: scope, encounterId: saved.uuid, persisted: sent, server: version });
       // An existing visit is completed explicitly; a new one is completed by the create itself.
       if (finalize && target.encounterId && target.appointmentId && target.appointment?.status !== "completed") {
         await updateAppointment.mutateAsync({
@@ -456,11 +547,11 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
         });
         if (staffSession() !== owner) return;
       }
-      const rest = encounterDraft(scope);
+      const rest = key === visit ? encounterDraft(visit) : undefined;
       if (rest) {
         // Text typed while the request was running stays and is saved next.
-        if (JSON.stringify(rest.form) === sent) removeEncounterDraft(scope);
-        else putEncounterDraft(scope, { ...rest, saving: false });
+        if (JSON.stringify(rest.form) === sent) removeEncounterDraft(visit);
+        else putEncounterDraft(visit, { ...rest, saving: false });
       }
       if (!silent && isCurrent()) {
         toast.success(
@@ -474,23 +565,18 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     } catch (cause) {
       if (staffSession() !== owner) return;
       const message = apiErrorMessage(cause);
-      const conflict = cause instanceof ApiError && cause.status === 409 && Boolean(target.appointmentId);
-      const draft = encounterDraft(scope);
-      if (draft) putEncounterDraft(scope, { ...draft, saving: false, conflict, error: message });
-      if (onScreen()) {
-        if (conflict) setLinkConflict(true);
-        setFormError(message);
-        setSaveState("error");
-      } else {
-        toast.error(`Не сохранено: ${label}. ${message}`);
-      }
+      const conflict = cause instanceof ApiError && cause.status === 409
+        && Boolean(target.appointmentId || cause.message === CHANGED_ELSEWHERE);
+      const draft = encounterDraft(key);
+      if (draft) putEncounterDraft(key, { ...draft, saving: false, conflict, error: message });
+      if (!settleEncounterSave({ from: key, error: message, conflict })) toast.error(`Не сохранено: ${label}. ${message}`);
     } finally {
       if (finalize && isCurrent()) setPendingAction(null);
     }
   }
 
   const unsaved = Object.entries(drafts).filter(([scope, draft]) =>
-    draft.error && !(scope === currentScope && contextReady));
+    (draft.error || !draft.saving) && !(scope === currentScope && contextReady));
   const saveInFlight = !contextReady || linkConflict || Boolean(drafts[currentScope]?.saving) || createEncounter.isPending || createLinkedEncounter.isPending
     || updateEncounter.isPending || updateAppointment.isPending;
   const saveContext = byAppointment && selectedAppointment
@@ -582,14 +668,14 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
 
       {formError ? <p className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive" role="alert">{formError}</p> : null}
       {unsaved.map(([scope, draft]) => (
-        <div key={scope} role="alert" className="flex flex-wrap items-center gap-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
-          <p>Не сохранён приём: {draft.label}. {draft.error} Введённый текст остаётся в этой вкладке до сохранения.</p>
-          <Button type="button" variant="secondary" onClick={() => returnToDraft(scope, draft)}>Вернуться к приёму</Button>
+        <div key={scope} role={draft.error ? "alert" : "status"} className={cn("flex flex-wrap items-center gap-3 rounded-xl p-3 text-sm", draft.error ? "bg-destructive/10 text-destructive" : "border")}>
+          <p>Не сохранён приём: {draft.label || "открытый ранее"}. {draft.error} Введённый текст остаётся в этой вкладке до сохранения.</p>
+          <Button type="button" variant="secondary" onClick={() => returnToDraft(draft)}>Вернуться к приёму</Button>
         </div>
       ))}
       {linkConflict ? (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border p-3 text-sm">
-          <p>По этой записи уже есть приём. Скопируйте несохранённый текст: сохранённый приём заменит его на экране.</p>
+          <p>{editingEncounterId ? CHANGED_ELSEWHERE : "По этой записи уже есть приём."} Скопируйте несохранённый текст: сохранённый приём заменит его на экране.</p>
           <Button type="button" variant="secondary" onClick={() => void openSavedEncounter()}>Открыть сохранённый приём</Button>
         </div>
       ) : null}

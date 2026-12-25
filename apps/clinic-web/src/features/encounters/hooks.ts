@@ -22,24 +22,27 @@ export function useEncounterQuery(id: string) {
   });
 }
 
-export function useCreateEncounter(patientId: string) {
+// The patient travels in the variables: a mutation paused offline runs with the
+// options of the latest render, which may belong to another patient.
+export function useCreateEncounter() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: EncounterWrite) => encountersApi.create(patientId, body),
-    onSuccess: () => {
+    mutationFn: ({ patientId, body }: { patientId: string; body: EncounterWrite }) =>
+      encountersApi.create(patientId, body),
+    onSuccess: (_saved, { patientId }) => {
       void queryClient.invalidateQueries({ queryKey: ["encounters", patientId] });
       void queryClient.invalidateQueries({ queryKey: ["encounters", "work"] });
     },
   });
 }
 
-export function useUpdateEncounter(patientId: string) {
+export function useUpdateEncounter() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: Partial<EncounterWrite> }) =>
       encountersApi.update(id, body),
     onSuccess: (saved) => {
-      void queryClient.invalidateQueries({ queryKey: ["encounters", patientId] });
+      void queryClient.invalidateQueries({ queryKey: ["encounters", saved.patient_uuid] });
       void queryClient.invalidateQueries({ queryKey: ["encounters", "work"] });
       void queryClient.invalidateQueries({ queryKey: ["encounter", saved.uuid] });
       void queryClient.invalidateQueries({ queryKey: ["appointments"] });

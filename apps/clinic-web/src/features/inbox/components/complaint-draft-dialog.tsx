@@ -21,7 +21,7 @@ export function ComplaintDraftDialog({ draft, taggedPatient, patients, onClose }
   const [specialty, setSpecialty] = React.useState<EncounterSpecialty>("general");
   const [patientId, setPatientId] = React.useState(taggedPatient ?? (patients.length === 1 ? patients[0].uuid : ""));
   const [complaint, setComplaint] = React.useState(draft ?? "");
-  const create = useCreateEncounter(patientId);
+  const create = useCreateEncounter();
   const patientName = patients.find((patient) => patient.uuid === taggedPatient)?.name;
 
   return (
@@ -34,12 +34,12 @@ export function ComplaintDraftDialog({ draft, taggedPatient, patients, onClose }
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();
           if (!patientId || (preparingComplaint && !complaint.trim()) || create.isPending || create.isSuccess) return;
-          create.mutate({
+          create.mutate({ patientId, body: {
             specialty,
             type: "appointment",
             status: "draft",
             ...(complaint.trim() ? { chief_complaint: complaint } : {}),
-          }, {
+          } }, {
             onSuccess: () => {
               toast.success("Черновик приёма создан");
               onClose();
