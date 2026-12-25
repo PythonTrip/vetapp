@@ -58,8 +58,9 @@ function Settings({ account }: { account: string }) {
     <DialogContent>
       <DialogTitle>Уведомления Telegram</DialogTitle>
       <DialogDescription>
-        В личный чат придут только тип события и ссылка на переписку. Пока аккаунт подключён, бот не принимает
-        от него обращения клиентов.
+        В личный чат придут сообщения клиентов с вложениями. Свободное обращение можно взять кнопкой, а ответить
+        клиенту — через «Ответить» на его сообщении. Пока аккаунт подключён, бот не принимает от него обращения
+        клиентов.
       </DialogDescription>
       {error != null && (
         <p role="alert" className="text-sm text-destructive">

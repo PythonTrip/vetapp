@@ -66,7 +66,6 @@ historical reason kept).
   ADR: none.
   Evidence: на `104d721` прошли 381 тест API, 218 тестов web, 11 тестов api-client, `pnpm check` и `pnpm api:check`. Telegram в тестах заменён подменой транспорта. Compose E2E не запускался: Docker был выключен.
   Deferred: после выкладки проверить через настоящего бота клиники форматы, подписи и предельные размеры вложений в обе стороны; при следующем запуске CI проверить Compose E2E.
-  Открытое замечание: окно «Уведомления Telegram» всё ещё сообщает, что в личный чат приходят только тип события и ссылка.
   Trail: `01701b4`..`9ec8840`, merge `104d721`; PRD at `4986e81`.
 - **2026-12-25 — review-vetapp closed.**
   Source: review of VetApp project and deployment @ `d05ecfe`.
