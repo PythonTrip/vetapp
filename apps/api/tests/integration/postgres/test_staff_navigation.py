@@ -1,4 +1,5 @@
-from uuid import UUID
+from concurrent.futures import ThreadPoolExecutor
+from uuid import UUID, uuid4
 
 import pytest
 from cryptography.fernet import Fernet
@@ -6,9 +7,10 @@ from sqlalchemy import select
 
 from tests.integration.postgres.test_conversation_intake import queue_update
 from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
+from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging import delivery, intake, staff_telegram
-from vetdietderm_api.messaging.models import ClinicContact, ConversationMessage
+from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage, StaffNotice, StaffTelegram
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
 from vetdietderm_api.owners.models import ClinicBot
@@ -42,6 +44,66 @@ def receive(number, text, user=42):
     assert intake.process_next_business_update()
 
 
+def test_staff_attachment_and_concurrent_claim(connected, monkeypatch):
+    factory, sent = connected
+    users = [STAFF_IDS[email] for email in ("owner@example.test", "editor@example.test")]
+    monkeypatch.setattr("vetdietderm_api.auth.clinic_members", lambda *_: [
+        {"user_id": user, "org_role": "member"} for user in users
+    ])
+    with factory.begin() as db:
+        for chat, user in zip((77, 78), users, strict=True):
+            db.add(StaffTelegram(
+                clinic_id=UUID(CLINIC_ID), user_id=UUID(user), bot_id=4321, chat_id=chat,
+                linked_at=utc_now(), preferences={"new": True, "reply": True},
+            ))
+    pdf = b"%PDF-1.4\nexample"
+    monkeypatch.setattr("vetdietderm_api.messaging.content.download_bot_file", lambda *_, **__: pdf)
+    sent_files = []
+    send = telegram.send_bot_message
+
+    def capture(token, secret, chat, body, attachment, *args, **options):
+        if attachment:
+            sent_files.append((chat, attachment))
+        return send(token, secret, chat, body, attachment, *args, **options)
+
+    monkeypatch.setattr(telegram, "send_bot_message", capture)
+    queue_update(1, 1, None, caption="Документ",
+                 document={"file_id": "pdf", "file_name": "report.pdf", "file_size": len(pdf)})
+    assert intake.process_next_business_update()
+    assert staff_telegram.deliver_notice(factory)
+    assert staff_telegram.deliver_notice(factory)
+    assert sorted(sent_files) == [(77, ("application/pdf", pdf)), (78, ("application/pdf", pdf))]
+    assert [body for _, body, _ in sent] == ["Документ", "Документ"]
+
+    with factory.begin() as db:
+        notices = db.scalars(select(StaffNotice)).all()
+        assert len(notices) == 2 and all(notice.source_message_uuid for notice in notices)
+        for update_id, notice in enumerate(notices, 2):
+            chat_id = notice.telegram_chat_id
+            db.add(TelegramUpdate(
+                clinic_id=UUID(CLINIC_ID), integration_id=uuid4(), bot_id=4321, update_id=update_id,
+                update_kind="callback_query", transport_status="complete",
+                payload={"callback_query": {
+                    "id": str(update_id), "from": {"id": chat_id},
+                    "data": f"staff-claim:{notice.uuid.hex}",
+                    "message": {"chat": {"id": chat_id, "type": "private"}, "message_id": notice.telegram_message_id},
+                }},
+            ))
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        claims = [executor.submit(intake.process_next_business_update) for _ in notices]
+        assert all(claim.result(timeout=10) for claim in claims)
+    assert sorted(body for _, body, _ in sent[2:]) == ["Обращение назначено вам.", "Обращение уже взяли."]
+    winner_chat = next(chat for chat, body, _ in sent if body == "Обращение назначено вам.")
+    with factory.begin() as db:
+        thread = db.scalar(select(ClinicConversation))
+        assert thread.assignee_user_id == UUID(users[winner_chat - 77])
+        assert thread.status == "in_progress"
+    receive(4, "Следующее сообщение")
+    assert staff_telegram.deliver_notice(factory)
+    assert sent[-1][:2] == (winner_chat, "Следующее сообщение")
+    assert not staff_telegram.deliver_notice(factory)
+
+
 def test_staff_link_and_events(connected, api_app, staff_client, monkeypatch):
     factory, sent = connected
     user = STAFF_IDS["owner@example.test"]
@@ -63,9 +125,11 @@ def test_staff_link_and_events(connected, api_app, staff_client, monkeypatch):
         receive(4, "Private client question")
         contact = client.get("/inbox/conversations").json()[0]["contact_uuid"]
         assert staff_telegram.deliver_notice(factory)
-        assert sent == [(77, "Новое обращение", {"reply_markup": {"inline_keyboard": [[{
-            "text": "Открыть в Vet Space", "url": f"https://vet.example/messages?contact={contact}",
-        }]]}})]
+        assert len(sent) == 1
+        assert sent[0][:2] == (77, "Private client question")
+        keyboard = sent[0][2]["reply_markup"]["inline_keyboard"]
+        assert keyboard[0][0]["text"] == "Взять обращение"
+        assert keyboard[1][0]["url"] == f"https://vet.example/messages?contact={contact}"
         thread = f"/contacts/{contact}"
         for _ in range(2):
             assert client.put(thread + "/assignee", json={"user_id": user}).status_code == 200
@@ -76,7 +140,7 @@ def test_staff_link_and_events(connected, api_app, staff_client, monkeypatch):
         receive(5, "More information")
         assert client.get("/inbox/conversations").json()[0]["status"] == "in_progress"
         assert staff_telegram.deliver_notice(factory)
-        assert sent[-1][1] == "Сообщение требует ответа"
+        assert sent[-1][1] == "More information"
         assert client.put(path, json={"reply": False}).status_code == 200
         receive(6, "Another")
         assert not staff_telegram.deliver_notice(factory)
