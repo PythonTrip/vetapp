@@ -56,8 +56,8 @@ export const patientsApi = {
   createWithClient: (body: PatientWithClientCreate, idempotencyKey: string, fallbackMessage = "Не удалось создать пациента") =>
     apiRequest<PatientRecord>("/patients/with-client", {
       method: "POST",
-      headers: { "Idempotency-Key": idempotencyKey, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      headers: { "Idempotency-Key": idempotencyKey },
+      body,
     }, fallbackMessage),
   updateWithClient: (id: string, body: PatientWithClientUpdate, fallbackMessage = "Не удалось сохранить карточку") =>
     api.patch<PatientRecord>(`/patients/${id}/with-client`, body, fallbackMessage),

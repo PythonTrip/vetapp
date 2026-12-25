@@ -82,6 +82,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 async function openMessages() {
@@ -208,13 +209,44 @@ it.each(["Неделя лактации", "Размер помёта"])("rejects
   expect(update).not.toHaveBeenCalled();
 });
 
-it("repeats a lost combined creation with the same key and never creates the owner separately", async () => {
+function sentRequests(fetchMock: ReturnType<typeof vi.fn>, method: string) {
+  return (fetchMock.mock.calls as [string, RequestInit][])
+    .filter(([, init]) => init.method === method)
+    .map(([url, init]) => ({ url, key: new Headers(init.headers).get("Idempotency-Key"), body: JSON.parse(init.body as string) }));
+}
+
+const formPatient = {
+  name: "Бонни", breed: "", sex: "unspecified", body_weight_kg: null, expected_adult_weight_kg: null,
+  birth_date: null, life_stage: null, activity: null, neutered: false, pregnant: false, lactating: false,
+  lactation_week: null, litter_size: null, bcs: null, allergies: [], chronic_conditions: [], feeding_notes: null,
+};
+
+it("sends the combined update as one JSON object", async () => {
+  const fetchMock = vi.fn(async () => Response.json(patient));
+  vi.stubGlobal("fetch", fetchMock);
+  renderCard();
+  await startEditing();
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Редактировать" })).toBeInTheDocument());
+
+  expect(sentRequests(fetchMock, "PATCH")).toEqual([{
+    url: `/api/patients/${PATIENT}/with-client`,
+    key: null,
+    body: {
+      client_uuid: patient.client.uuid,
+      client: { name: "Владелец", email: null, phone: null },
+      patient: { ...formPatient, species: "cat" },
+    },
+  }]);
+});
+
+it("repeats a lost combined creation with the same key and body and never creates the owner separately", async () => {
   vi.spyOn(patientsApi, "list").mockResolvedValue([]);
   vi.spyOn(clientsApi, "list").mockResolvedValue([]);
-  const createClient = vi.spyOn(clientsApi, "create");
-  const create = vi.spyOn(patientsApi, "createWithClient")
-    .mockRejectedValueOnce(new ApiError("Ответ потерян", 502))
-    .mockResolvedValueOnce(patient);
+  const fetchMock = vi.fn()
+    .mockRejectedValueOnce(new TypeError("network"))
+    .mockImplementation(async () => Response.json(patient));
+  vi.stubGlobal("fetch", fetchMock);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
@@ -226,12 +258,15 @@ it("repeats a lost combined creation with the same key and never creates the own
   fireEvent.change(screen.getByLabelText("Имя клиента"), { target: { value: "Анна" } });
   fireEvent.change(screen.getByLabelText("Кличка"), { target: { value: "Бонни" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Ответ потерян");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось связаться с API");
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-
   await waitFor(() => expect(push).toHaveBeenCalledWith(`/patients/${PATIENT}?tab=card`, { scroll: false }));
-  expect(create).toHaveBeenCalledTimes(2);
-  expect(create.mock.calls[0][1]).toBeTruthy();
-  expect(create.mock.calls[1][1]).toBe(create.mock.calls[0][1]);
-  expect(createClient).not.toHaveBeenCalled();
+
+  const sent = sentRequests(fetchMock, "POST");
+  expect(sent[0]).toEqual({
+    url: "/api/patients/with-client",
+    key: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    body: { client: { name: "Анна", email: null, phone: null }, patient: { ...formPatient, species: "dog" } },
+  });
+  expect(sent).toEqual([sent[0], sent[0]]);
 });
