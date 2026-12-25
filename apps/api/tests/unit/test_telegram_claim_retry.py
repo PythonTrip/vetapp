@@ -4,6 +4,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import InterfaceError
 
 from vetdietderm_api.telegram import worker
 
@@ -101,15 +102,19 @@ def test_recovery_and_result_writes_retry_with_bounded_backoff(monkeypatch):
     assert "secret text" not in output
 
 
-@pytest.mark.parametrize("failing", ["release_abandoned_claims", "record_transport_failure"])
-def test_cancellation_interrupts_a_retry_delay(monkeypatch, failing):
+@pytest.mark.parametrize("failing,error", [
+    ("release_abandoned_claims", ConnectionError()),
+    ("record_transport_failure", ConnectionError()),
+    ("mark_transport_complete", InterfaceError("", {}, Exception())),
+])
+def test_cancellation_interrupts_a_retry_delay(monkeypatch, failing, error):
     operations = {
         "release_abandoned_claims": Mock(),
         "claim_next": Mock(return_value=uuid4()),
         "mark_transport_complete": Mock(side_effect=ConnectionError()),
         "record_transport_failure": Mock(),
     }
-    operations[failing] = Mock(side_effect=ConnectionError())
+    operations[failing] = Mock(side_effect=error)
     fake_database(monkeypatch, **operations)
     monkeypatch.setattr(worker, "RETRY_DELAY_SECONDS", 3600)
 
@@ -130,3 +135,6 @@ def test_cancellation_interrupts_a_retry_delay(monkeypatch, failing):
 
     asyncio.run(exercise())
     operations[failing].assert_called_once()
+    if failing == "mark_transport_complete":
+        # The row stays claimed for startup recovery; no attempt is counted here.
+        operations["record_transport_failure"].assert_not_called()

@@ -318,3 +318,52 @@ def test_builder_is_not_ready_while_queue_writes_fail(api_app, monkeypatch, brok
         wait_until(lambda: status() == "complete", "The pending update was not processed")
         assert app.state.workers is workers
         assert len(leases) == 1
+
+
+@pytest.mark.parametrize("errcode,temporary", [("disk_full", True), ("raise_exception", False)])
+def test_builder_spends_attempts_only_on_lasting_completion_errors(api_app, monkeypatch, errcode, temporary):
+    from vetdietderm_bot_builder import main
+
+    track_leases(monkeypatch, main)
+    monkeypatch.setattr(worker, "RETRY_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "MAX_RETRY_DELAY_SECONDS", 0.05)
+    pending = TelegramUpdate(
+        uuid=uuid4(), clinic_id=uuid4(), integration_id=uuid4(),
+        bot_id=1, update_id=1, update_kind="message", payload={},
+    )
+    with get_session_factory().begin() as db:
+        db.add(pending)
+        db.flush()
+        # A sequence keeps counting when the refused transaction rolls back.
+        db.execute(text("CREATE SEQUENCE completion_tries"))
+        db.execute(text(
+            "CREATE FUNCTION refuse_completion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+            "PERFORM nextval('completion_tries'); "
+            f"RAISE EXCEPTION USING ERRCODE = '{errcode}'; END $$"
+        ))
+        db.execute(text(
+            "CREATE TRIGGER refuse_completion BEFORE UPDATE ON telegram_updates "
+            "FOR EACH ROW WHEN (NEW.transport_status = 'complete') EXECUTE FUNCTION refuse_completion()"
+        ))
+
+    def stored():
+        with get_session_factory()() as db:
+            row = db.get(TelegramUpdate, pending.uuid)
+            return row.transport_status, row.attempt_count
+
+    def tries():
+        with get_session_factory()() as db:
+            return db.scalar(text("SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM completion_tries"))
+
+    with TestClient(main.create_app()) as client:
+        if temporary:
+            wait_until(lambda: tries() > 3, "The completion was not repeated")
+            assert client.get("/ready").status_code == 503
+            assert stored() == ("claimed", 0)
+            with get_engine().begin() as db:
+                db.execute(text("DROP TRIGGER refuse_completion ON telegram_updates"))
+            wait_until(lambda: stored() == ("complete", 0), "The update was not completed")
+        else:
+            wait_until(lambda: stored() == ("error", 3), "A lasting error did not reach the limit")
+            assert tries() == 3
+        wait_until(lambda: client.get("/ready").status_code == 200, "The queue did not become ready")

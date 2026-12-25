@@ -6,6 +6,7 @@ from uuid import UUID
 
 from loguru import logger
 from sqlalchemy import case, func, select, update
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.orm import Session
 
 from vetdietderm_api.db import get_session_factory
@@ -14,6 +15,8 @@ from vetdietderm_api.telegram.models import TelegramUpdate
 RETRY_LIMIT = 3
 RETRY_DELAY_SECONDS = 1
 MAX_RETRY_DELAY_SECONDS = 30
+# Lost connection, server shutdown, full disk, deadlock: the row is not at fault.
+TEMPORARY_ERRORS = (OperationalError, InterfaceError)
 updates = TelegramUpdate.__table__
 
 
@@ -93,16 +96,20 @@ async def _transaction[T](operation: Callable[..., T], *args: object) -> T:
         raise
 
 
-async def _retrying[T](failing: asyncio.Event, stage: str, operation: Callable[..., T], *args: object) -> T:
+async def _retrying[T](
+    failing: asyncio.Event, stage: str, operation: Callable[..., T], *args: object,
+    retry_on: tuple[type[Exception], ...] = (Exception,),
+) -> T:
     """Run a queue transaction until it succeeds; cancellation ends the wait at once.
 
-    `failing` is set from the first error until the operation goes through.
+    `failing` is set from the first error until an operation goes through.
+    Errors outside `retry_on` are raised to the caller.
     """
     delay = RETRY_DELAY_SECONDS
     while True:
         try:
             result = await _transaction(operation, *args)
-        except Exception as exc:
+        except retry_on as exc:
             failing.set()
             logger.warning("Telegram queue {} failed ({}), retrying in {} seconds", stage, type(exc).__name__, delay)
             await asyncio.sleep(delay)
@@ -125,7 +132,8 @@ async def run_worker(failing: asyncio.Event | None = None) -> None:
             continue
 
         try:
-            await _transaction(mark_transport_complete, uuid)
+            # Safe to repeat: a committed completion no longer matches the update.
+            await _retrying(failing, "completion", mark_transport_complete, uuid, retry_on=TEMPORARY_ERRORS)
         except Exception as exc:
             error = type(exc).__name__
             # Only a still claimed row counts: a commit whose reply was lost

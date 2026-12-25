@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
@@ -213,3 +214,34 @@ def test_worker_survives_database_failures_and_resumes_pending_updates(api_app, 
 
     with factory() as db:
         assert [row.uuid for row in worker.unconsumed_updates(db)].count(pending.uuid) == 1
+
+
+def test_lost_completion_reply_repeats_without_a_second_effect(api_app, monkeypatch):
+    factory = get_session_factory()
+    with factory.begin() as db:
+        row = update_row(1)
+        db.add(row)
+
+    transaction = worker._transaction
+    completions = []
+
+    async def lose_first_reply(operation, *args):
+        result = await transaction(operation, *args)
+        if operation is worker.mark_transport_complete:
+            with factory() as db:
+                completions.append(db.get(TelegramUpdate, row.uuid).transport_completed_at)
+            if len(completions) == 1:
+                raise OperationalError("", {}, Exception())
+        return result
+
+    monkeypatch.setattr(worker, "_transaction", lose_first_reply)
+    monkeypatch.setattr(worker, "RETRY_DELAY_SECONDS", 0.01)
+    with TestClient(api_app):
+        deadline = monotonic() + 5
+        while len(completions) < 2:
+            assert monotonic() < deadline, "The completion was not repeated"
+            sleep(0.02)
+
+    assert completions[0] is not None and completions[0] == completions[1]
+    with factory() as db:
+        assert transport_state(db.get(TelegramUpdate, row.uuid)) == ("complete", 0, None)
