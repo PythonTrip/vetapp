@@ -31,6 +31,10 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { appointmentsApi, type AppointmentRecord } from "@/features/appointments/api";
 import { ApiError } from "@/shared/api/client";
+import { staffSession } from "@/shared/lib/staff-session";
+import {
+  encounterDraft, putEncounterDraft, removeEncounterDraft, useEncounterDrafts, type EncounterDraft,
+} from "@/features/encounters/drafts";
 import type { EncounterRecord, EncounterSpecialty, EncounterType, EncounterWrite } from "@/features/encounters/api";
 import { ENCOUNTER_TYPE_LABELS, SPECIALTY_LABELS } from "@/features/encounters/labels";
 import { VISIT_TYPE_LABELS } from "@/features/appointments/labels";
@@ -80,6 +84,8 @@ function emptyForm() {
   };
 }
 
+type EncounterForm = ReturnType<typeof emptyForm>;
+
 type Props = {
   initialAppointmentId?: string;
   initialPatientId?: string;
@@ -106,9 +112,17 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   const [linkConflict, setLinkConflict] = React.useState(false);
   // A response belongs to the screen only while the context that sent it is still selected.
   const contextGeneration = React.useRef(0);
-  const savingGeneration = React.useRef<number | null>(null);
-  const latest = React.useRef({ form, appointmentId });
-  React.useEffect(() => { latest.current = { form, appointmentId }; });
+  // The context whose data the form holds now; its unsaved text is mirrored into the draft store.
+  const screenScope = React.useRef("");
+  const mounted = React.useRef(false);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const drafts = useEncounterDrafts();
+  const currentScope = byAppointment
+    ? appointmentId && `appointment:${appointmentId}`
+    : openedEncounterId ? `encounter:${openedEncounterId}` : patientId && `patient:${patientId}`;
   const queryClient = useQueryClient();
 
   const appointments = useAppointmentsQuery();
@@ -198,6 +212,39 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     setSaveState("saved");
   }, []);
 
+  const restoreDraft = React.useCallback((draft: EncounterDraft<EncounterForm>) => {
+    setEditingEncounterId(draft.encounterId);
+    setForm(draft.form);
+    lastPersistedForm.current = draft.persisted;
+    setSaveState(draft.error ? "error" : "dirty");
+    setFormError(draft.error);
+  }, []);
+
+  // Declared before the loading effects, so it never mirrors a form that is about to be replaced.
+  React.useEffect(() => {
+    const scope = screenScope.current;
+    if (!scope) return;
+    const draft = encounterDraft(scope);
+    const persisted = lastPersistedForm.current;
+    if (!draft?.saving && JSON.stringify(form) === persisted) {
+      removeEncounterDraft(scope);
+      return;
+    }
+    putEncounterDraft(scope, {
+      patientId: "", label: "", saving: false, conflict: false, error: null,
+      ...draft, form, persisted, encounterId: editingEncounterId,
+    });
+  }, [form, editingEncounterId]);
+
+  React.useEffect(() => {
+    if (byAppointment || openedEncounterId || !patientId) return;
+    const scope = `patient:${patientId}`;
+    if (screenScope.current === scope) return;
+    screenScope.current = scope;
+    const draft = encounterDraft<EncounterForm>(scope);
+    if (draft) restoreDraft(draft);
+  }, [byAppointment, openedEncounterId, patientId, restoreDraft]);
+
   React.useEffect(() => {
     // After a conflict the typed text stays until the doctor opens the saved visit.
     if (!selectedAppointment || linkConflict) return;
@@ -207,6 +254,15 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     if (loadedContext.current === key) return;
     if (selectedAppointment.encounter_uuid && !linked) return;
     loadedContext.current = key;
+    const scope = `appointment:${selectedAppointment.uuid}`;
+    screenScope.current = scope;
+    const draft = encounterDraft<EncounterForm>(scope);
+    if (draft) {
+      restoreDraft(draft);
+      // The appointment got another visit while this text was unsaved.
+      setLinkConflict(draft.conflict || Boolean(!draft.saving && linked && linked.uuid !== draft.encounterId));
+      return;
+    }
     if (linked) {
       loadEncounter(linked);
       return;
@@ -221,18 +277,22 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     setForm(nextForm);
     lastPersistedForm.current = JSON.stringify(nextForm);
     setSaveState("idle");
-  }, [loadEncounter, selectedAppointment, linkedEncounterQuery.data, linkConflict]);
+  }, [loadEncounter, restoreDraft, selectedAppointment, linkedEncounterQuery.data, linkConflict]);
 
   React.useEffect(() => {
     if (byAppointment || !openedEncounterId) return;
     const encounter = linkedEncounterQuery.data;
     if (!encounter || loadedContext.current === `encounter:${encounter.uuid}`) return;
     loadedContext.current = `encounter:${encounter.uuid}`;
-    loadEncounter(encounter);
-  }, [byAppointment, openedEncounterId, loadEncounter, linkedEncounterQuery.data]);
+    screenScope.current = `encounter:${encounter.uuid}`;
+    const draft = encounterDraft<EncounterForm>(screenScope.current);
+    if (draft) restoreDraft(draft);
+    else loadEncounter(encounter);
+  }, [byAppointment, openedEncounterId, loadEncounter, restoreDraft, linkedEncounterQuery.data]);
 
   function resetContext(loadedKey: string) {
     contextGeneration.current += 1;
+    screenScope.current = "";
     loadedContext.current = loadedKey;
     setOpenedEncounterId("");
     setEditingEncounterId("");
@@ -255,13 +315,30 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
 
   function selectPatient(nextPatientId: string) {
     resetContext(`patient:${nextPatientId}`);
+    setByAppointment(false);
     setPatientId(nextPatientId);
+    screenScope.current = `patient:${nextPatientId}`;
+    const draft = encounterDraft<EncounterForm>(screenScope.current);
+    if (draft) restoreDraft(draft);
   }
 
   function selectAppointment(nextAppointmentId: string) {
     resetContext("");
+    setByAppointment(true);
     setAppointmentId(nextAppointmentId);
     setPatientId("");
+  }
+
+  function returnToDraft(scope: string, draft: EncounterDraft) {
+    const id = scope.slice(scope.indexOf(":") + 1);
+    if (scope.startsWith("appointment:")) selectAppointment(id);
+    else if (scope.startsWith("patient:")) selectPatient(id);
+    else {
+      resetContext("");
+      setByAppointment(false);
+      setPatientId(draft.patientId);
+      setOpenedEncounterId(id);
+    }
   }
 
   async function openSavedEncounter() {
@@ -269,6 +346,9 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
     // Keep the typed text until the server confirms which visit is linked.
     const { data } = await appointmentQuery.refetch();
     if (contextGeneration.current !== generation || !data?.encounter_uuid) return;
+    // The doctor was warned: the saved visit replaces the unsaved text.
+    removeEncounterDraft(screenScope.current);
+    screenScope.current = "";
     loadedContext.current = "";
     setFormError(null);
     setLinkConflict(false);
@@ -277,7 +357,9 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
   async function saveEncounter(finalize: boolean, silent = false, startConsultation = false) {
     if (!contextReady || linkConflict) return;
     const generation = contextGeneration.current;
-    if (savingGeneration.current === generation) return;
+    const scope = currentScope;
+    // Saves of one visit go one at a time, also after leaving it and coming back.
+    if (encounterDraft(scope)?.saving) return;
     const isCurrent = () => contextGeneration.current === generation;
     if (!patientId) {
       setFormError(byAppointment ? "Выберите запись" : "Выберите пациента");
@@ -324,7 +406,16 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       encounterId: editingEncounterId,
       form,
     };
-    savingGeneration.current = generation;
+    const sent = JSON.stringify(target.form);
+    const owner = staffSession();
+    const label = `${selectedPatient?.name ?? "Пациент"} · ${target.appointment
+      ? `запись ${formatDateTime(target.appointment.starts_at)}` : "без записи"}`;
+    screenScope.current = scope;
+    putEncounterDraft(scope, {
+      form: target.form, persisted: lastPersistedForm.current, encounterId: target.encounterId,
+      patientId: target.patientId, label, saving: true, conflict: false, error: null,
+    });
+    const onScreen = () => mounted.current && screenScope.current === scope;
     try {
       let saved: EncounterRecord;
       if (target.encounterId) {
@@ -336,8 +427,11 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       } else {
         saved = await createEncounter.mutateAsync(payload);
       }
+      if (staffSession() !== owner) return;
       // Caches are keyed by id, so they are safe to refresh even for a stale response.
       queryClient.setQueryData(["encounter", saved.uuid], saved);
+      queryClient.setQueryData<EncounterRecord[]>(["encounters", target.patientId], (list) => list
+        && [saved, ...list.filter((item) => item.uuid !== saved.uuid)]);
       void queryClient.invalidateQueries({ queryKey: ["encounters", target.patientId] });
       void queryClient.invalidateQueries({ queryKey: ["encounters", "work"] });
       if (target.appointmentId && !target.encounterId) {
@@ -345,10 +439,13 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
           && { ...current, encounter_uuid: saved.uuid, status: finalize ? "completed" : current.status });
         void queryClient.invalidateQueries({ queryKey: ["appointments"] });
       }
-      if (isCurrent()) {
+      const draft = encounterDraft(scope);
+      if (draft) putEncounterDraft(scope, { ...draft, persisted: sent, encounterId: saved.uuid });
+      if (onScreen()) {
         setEditingEncounterId(saved.uuid);
         loadedContext.current = `encounter:${saved.uuid}`;
-        lastPersistedForm.current = JSON.stringify(target.form);
+        lastPersistedForm.current = sent;
+        setFormError(null);
         setSaveState("saved");
       }
       // An existing visit is completed explicitly; a new one is completed by the create itself.
@@ -357,16 +454,15 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
           id: target.appointmentId,
           body: { encounter_uuid: saved.uuid, status: "completed" },
         });
+        if (staffSession() !== owner) return;
       }
-      if (!isCurrent()) {
-        // The same visit may be open again with the values from before this save.
-        const untouched = JSON.stringify(latest.current.form) === lastPersistedForm.current;
-        if (untouched && loadedContext.current === `encounter:${saved.uuid}`) loadEncounter(saved);
-        else if (!untouched && !target.encounterId && target.appointmentId
-          && latest.current.appointmentId === target.appointmentId) setLinkConflict(true);
-        return;
+      const rest = encounterDraft(scope);
+      if (rest) {
+        // Text typed while the request was running stays and is saved next.
+        if (JSON.stringify(rest.form) === sent) removeEncounterDraft(scope);
+        else putEncounterDraft(scope, { ...rest, saving: false });
       }
-      if (!silent) {
+      if (!silent && isCurrent()) {
         toast.success(
           finalize
             ? target.appointmentId
@@ -376,17 +472,26 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
         );
       }
     } catch (cause) {
-      if (!isCurrent()) return;
-      if (cause instanceof ApiError && cause.status === 409 && target.appointmentId) setLinkConflict(true);
-      setFormError(apiErrorMessage(cause));
-      setSaveState("error");
+      if (staffSession() !== owner) return;
+      const message = apiErrorMessage(cause);
+      const conflict = cause instanceof ApiError && cause.status === 409 && Boolean(target.appointmentId);
+      const draft = encounterDraft(scope);
+      if (draft) putEncounterDraft(scope, { ...draft, saving: false, conflict, error: message });
+      if (onScreen()) {
+        if (conflict) setLinkConflict(true);
+        setFormError(message);
+        setSaveState("error");
+      } else {
+        toast.error(`Не сохранено: ${label}. ${message}`);
+      }
     } finally {
-      if (savingGeneration.current === generation) savingGeneration.current = null;
       if (finalize && isCurrent()) setPendingAction(null);
     }
   }
 
-  const saveInFlight = !contextReady || linkConflict || createEncounter.isPending || createLinkedEncounter.isPending
+  const unsaved = Object.entries(drafts).filter(([scope, draft]) =>
+    draft.error && !(scope === currentScope && contextReady));
+  const saveInFlight = !contextReady || linkConflict || Boolean(drafts[currentScope]?.saving) || createEncounter.isPending || createLinkedEncounter.isPending
     || updateEncounter.isPending || updateAppointment.isPending;
   const saveContext = byAppointment && selectedAppointment
     ? `${selectedPatient?.name ?? "Пациент"} · ${formatDateTime(selectedAppointment.starts_at)}`
@@ -476,6 +581,12 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       </header>
 
       {formError ? <p className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive" role="alert">{formError}</p> : null}
+      {unsaved.map(([scope, draft]) => (
+        <div key={scope} role="alert" className="flex flex-wrap items-center gap-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">
+          <p>Не сохранён приём: {draft.label}. {draft.error} Введённый текст остаётся в этой вкладке до сохранения.</p>
+          <Button type="button" variant="secondary" onClick={() => returnToDraft(scope, draft)}>Вернуться к приёму</Button>
+        </div>
+      ))}
       {linkConflict ? (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border p-3 text-sm">
           <p>По этой записи уже есть приём. Скопируйте несохранённый текст: сохранённый приём заменит его на экране.</p>

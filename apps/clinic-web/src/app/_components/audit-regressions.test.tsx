@@ -4,6 +4,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appointmentsApi, type AppointmentRecord } from "@/features/appointments/api";
 import { ApiError } from "@/shared/api/client";
+import { clearEncounterDrafts } from "@/features/encounters/drafts";
+import { bindStaffSession } from "@/shared/lib/staff-session";
 import { patientsApi, type PatientRecord } from "@/features/patients/api";
 import { attachmentsApi, encountersApi, type EncounterRecord } from "@/features/encounters/api";
 import { clinicalCatalogApi, encounterTemplatesApi } from "@/features/clinical-builder/api";
@@ -28,6 +30,7 @@ beforeEach(() => {
   staff.role = "member";
   staff.push.mockReset();
   clearInboxDrafts();
+  clearEncounterDrafts();
 });
 const patient = { uuid: "older-patient", client_uuid: "owner-client", name: "Older patient", species: "dog", client: { name: "Owner" } } as PatientRecord;
 const appointment = { uuid: "recent-slot", patient_uuid: patient.uuid, patient, encounter_uuid: "linked-visit", starts_at: "2026-09-05T10:00:00Z", visit_type: "consultation", status: "scheduled", duration_min: 30 } as AppointmentRecord;
@@ -209,6 +212,120 @@ describe("audit clinical regressions", () => {
     vi.mocked(appointmentsApi.get).mockResolvedValue({ ...slotA, encounter_uuid: "other-visit" });
     fireEvent.click(screen.getByRole("button", { name: "Открыть сохранённый приём" }));
     expect(await screen.findByDisplayValue("Saved elsewhere")).toBeInTheDocument();
+  });
+
+  const typeComplaint = (value: string) => fireEvent.change(screen.getByLabelText("Жалоба"), { target: { value } });
+
+  it.each([
+    ["autosave", null], ["manual save", "Начать консультацию"], ["completion", "Завершить"],
+  ])("reports and restores patient A's text when a create fails after switching (%s)", async (_, button) => {
+    const { slotA, slotB } = twoSlots();
+    let fail!: (cause: Error) => void;
+    const create = vi.spyOn(appointmentsApi, "createEncounter")
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockImplementation(() => new Promise(() => {}));
+    setup(<EncounterWorkspace initialAppointmentId={slotA.uuid} />, [slotA, slotB]);
+    expect(await screen.findByDisplayValue("Problem A")).toBeInTheDocument();
+    typeComplaint("Text of A");
+    if (button) fireEvent.click(screen.getByRole("button", { name: button }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await chooseSlot(/Patient B/);
+    expect(await screen.findByDisplayValue("Problem B")).toBeInTheDocument();
+    fail(new ApiError("Сервер недоступен", 500));
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Older patient · запись");
+    expect(notice).toHaveTextContent("Сервер недоступен");
+    expect(screen.getByLabelText("Жалоба")).toHaveValue("Problem B");
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к приёму" }));
+    expect(await screen.findByDisplayValue("Text of A")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Сервер недоступен");
+  });
+
+  it("restores the text after a 409 that arrived on another patient and keeps the conflict", async () => {
+    const { slotA, slotB } = twoSlots();
+    let fail!: (cause: Error) => void;
+    vi.spyOn(appointmentsApi, "createEncounter")
+      .mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    setup(<EncounterWorkspace initialAppointmentId={slotA.uuid} />, [slotA, slotB]);
+    expect(await screen.findByDisplayValue("Problem A")).toBeInTheDocument();
+    typeComplaint("Text of A");
+    fireEvent.click(screen.getByRole("button", { name: "Начать консультацию" }));
+    await chooseSlot(/Patient B/);
+    expect(await screen.findByDisplayValue("Problem B")).toBeInTheDocument();
+    fail(new ApiError("По этой записи уже создан приём", 409));
+    fireEvent.click(await screen.findByRole("button", { name: "Вернуться к приёму" }));
+    expect(await screen.findByDisplayValue("Text of A")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Открыть сохранённый приём" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Завершить" })).toBeDisabled();
+  });
+
+  function existingVisit() {
+    const { slotA, slotB } = twoSlots();
+    const linked = { ...slotA, encounter_uuid: "visit-a" } as AppointmentRecord;
+    vi.mocked(appointmentsApi.get).mockImplementation(async (id) => id === linked.uuid ? linked : slotB);
+    vi.spyOn(encountersApi, "get").mockResolvedValue(visit("visit-a", patient.uuid, "Saved A"));
+    let respond!: (record: EncounterRecord) => void;
+    let fail!: (cause: Error) => void;
+    const update = vi.spyOn(encountersApi, "update")
+      .mockImplementationOnce(() => new Promise((resolve, reject) => { respond = resolve; fail = reject; }))
+      .mockImplementation(async (_, body) => ({ ...visit("visit-a", patient.uuid, ""), ...body }) as EncounterRecord);
+    setup(<EncounterWorkspace initialAppointmentId={linked.uuid} />, [linked, slotB]);
+    return { update, respond: (record: EncounterRecord) => respond(record), fail: (cause: Error) => fail(cause) };
+  }
+  const typeRecommendations = (value: string) => fireEvent.change(screen.getByLabelText("Рекомендации владельцу"), { target: { value } });
+  async function leaveAndReturn() {
+    await chooseSlot(/Patient B/);
+    expect(await screen.findByDisplayValue("Problem B")).toBeInTheDocument();
+    await chooseSlot(/Older patient/);
+  }
+
+  it("reports and restores the text when an update fails after switching", async () => {
+    const { update, fail } = existingVisit();
+    expect(await screen.findByDisplayValue("Saved A")).toBeInTheDocument();
+    typeRecommendations("Unsaved advice");
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await chooseSlot(/Patient B/);
+    expect(await screen.findByDisplayValue("Problem B")).toBeInTheDocument();
+    fail(new ApiError("Сервер недоступен", 500));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Older patient · запись");
+    expect(screen.getByLabelText("Рекомендации владельцу")).toHaveValue("");
+    await chooseSlot(/Older patient/);
+    expect(await screen.findByDisplayValue("Unsaved advice")).toBeInTheDocument();
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("keeps both edits when the visit is reopened while its update is running", async () => {
+    const { update, respond } = existingVisit();
+    expect(await screen.findByDisplayValue("Saved A")).toBeInTheDocument();
+    typeRecommendations("Sent advice");
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await leaveAndReturn();
+    expect(await screen.findByDisplayValue("Sent advice")).toBeInTheDocument();
+    typeComplaint("Later complaint");
+    // One save of a visit at a time: nothing is sent before the earlier response.
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    expect(update).toHaveBeenCalledTimes(1);
+    respond({ ...visit("visit-a", patient.uuid, "Saved A"), recommendations: "Sent advice" });
+    await waitFor(() => expect(update).toHaveBeenLastCalledWith("visit-a", expect.objectContaining({
+      chief_complaint: "Later complaint", recommendations: "Sent advice",
+    })), { timeout: 3000 });
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops unsaved clinical text when the staff session changes", async () => {
+    const { update, fail } = existingVisit();
+    bindStaffSession("doctor-1:clinic");
+    expect(await screen.findByDisplayValue("Saved A")).toBeInTheDocument();
+    typeRecommendations("Private text");
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await chooseSlot(/Patient B/);
+    bindStaffSession(null);
+    fail(new ApiError("Нет доступа", 401));
+    await chooseSlot(/Older patient/);
+    expect(await screen.findByDisplayValue("Saved A")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Private text")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("searches the server for no-appointment patients", async () => {
