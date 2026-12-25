@@ -19,7 +19,7 @@ Clients can migrate one feature at a time, using the same session in both versio
 | `/encounter-templates`, `/clinical-catalog` | `/v1/staff` + existing path | Staff |
 | `/attachments`, `/foods`, `/nutrients`, `/guidelines`, `/assessments`, `/diet-plans` | `/v1/staff` + existing path | Staff |
 | `/join-codes/current`, `/clinic-bot`, `/owner-registrations`, `/visit-questionnaires`, `/visit-requests` | `/v1/staff` + existing path | Staff |
-| Patient/registration chat and nested clinical resources | `/v1/staff` + existing path | Staff |
+| `/contacts`, `/messages`, `/inbox`, `/reply-templates`, `/encounter-message-links` | `/v1/staff` + existing path | Staff |
 | `/auth-service/auth/login`, `/logout`, `/refresh` | `/v1/auth/staff/login`, `/logout`, `/refresh` | Staff session for refresh |
 | `/auth-service/auth/register`, `/email/*`, `/password/*` | `/v1/auth/staff/register`, `/email/*`, `/password/*` | Public onboarding/recovery |
 | `/auth-service/me` (GET) | `/v1/auth/staff/me` | Staff |
@@ -29,7 +29,7 @@ Methods, path/query parameters, request schemas and success status codes match
 the original business endpoints. Staff login/register now explicitly declare
 `{email, password}`. Staff refresh returns the profile, while tokens stay in the
 BFF. Owner Cabinet routes, owner sessions and Telegram Mini App / Login Widget
-auth were removed from the active runtime (archived on `archive/owner-cabinet`).
+auth were removed from the active runtime.
 Public staff onboarding/recovery responses remain provider-owned JSON; the schema
 does not promise fields the BFF does not validate. Downloads declare binary
 responses and uploads declare multipart bodies.
@@ -44,7 +44,7 @@ is introduced.
 `StaffSession` is the OpenAPI `apiKey` cookie scheme `vetapp_session`. Staff
 authentication validates the active, verified account through module-auth,
 including serialized refresh. There is no owner cookie scheme in the active API.
-Staff workspace, organization roles, and super-admin catalog writes apply equally
+Clinic isolation, organization roles, and super-admin catalog writes apply equally
 to both URL versions.
 
 Every `/v1` application error uses this shape (HTTP status remains meaningful):
@@ -135,14 +135,13 @@ import { createApiClient, dataOf } from "@vetdietderm/api-client";
 const staff = createApiClient({
   platform: "web",
   audience: "staff",
-  workspace: () => "personal",
   auth: { audience: "staff" },
 });
 const slots = dataOf(await staff.GET("/visit-questionnaires"));
 ```
 
 Web requests always use `/api` and `credentials: same-origin`. Cookies stay
-HttpOnly; the client adds `X-Vetapp-CSRF: 1` and the staff workspace header.
+HttpOnly; the client adds `X-Vetapp-CSRF: 1`. The clinic comes from the session, not from a header.
 The Next.js proxy retains its Origin and CSRF checks and forwards cookies and
 Set-Cookie as before. Instantiate web clients in browser code; SSR must use a
 request-scoped server adapter rather than a shared user's cookie state.

@@ -12,17 +12,17 @@ src/
     ...                # существующие маршруты Next.js
   features/
     patients/          # пациенты, клиенты, формы, карточка и список
-    encounters/        # приёмы, назначения, вложения, журнал контактов
+    encounters/        # приёмы, назначения, вложения, черновики
     clinical-builder/  # клинические документы, шаблоны и каталог полей
     nutrition/         # продукты, нутриенты, оценка и планы питания
     appointments/      # расписание, записи и API анкет визитов
-    authentication/    # account API, auth context, workspace и организация
-    owner-cabinet/     # staff-очереди регистраций/визитов, clinic bot, чат
+    authentication/    # account API, auth context и клиника
+    owner-cabinet/     # staff-очереди регистраций и визитов, конструктор бота клиники
     inbox/             # рабочее место переписок клиники
   shared/
     api/               # транспорт, ошибки, retry и тип доступа к API-схеме
     domain/            # подписи визитов/животных для staff UI
-    hooks/             # debounce и toast
+    hooks/             # debounce
     lib/               # классы CSS и форматирование времени
     providers/         # React Query и theme
     ui/                # универсальные UI-примитивы
@@ -43,8 +43,8 @@ hooks. Ключи кеша и invalidation остаются прежними. С
 `shared/api/client.ts` сохраняет единственный транспорт и его состояние:
 регистрацию восстановления сессии, cookies и CSRF. Он не знает features.
 `authentication/api.ts` владеет account-запросами.
-`owner-cabinet/api.ts` обслуживает staff-очереди регистраций, визитов и чата.
-Owner Cabinet host и owner auth удалены из runtime (архив `archive/owner-cabinet`).
+`owner-cabinet/api.ts` обслуживает staff-очереди регистраций и визитов.
+Owner Cabinet host и owner auth удалены из runtime.
 Генерируемые контракты по-прежнему находятся в `packages/api-contract`.
 
 ## Межфункциональные зависимости
@@ -66,7 +66,7 @@ Owner Cabinet host и owner auth удалены из runtime (архив `archiv
 | encounters | patients: `api` (типы); authentication: `auth-provider` |
 | nutrition | patients: `api`, `form`, `hooks` |
 | owner-cabinet | patients: `form`, `hooks`; appointments: `api`, `labels`; authentication: `auth-provider` |
-| inbox | authentication: `auth-provider`; patients: `api`, `hooks` |
+| inbox | authentication: `auth-provider`; encounters: `api`, `body-regions`, `hooks`, `labels`; patients: `api`, `hooks` |
 
 Импорты UI другой feature делаются в композиции приложения. Features не
 импортируют `app/`; `shared/` не импортирует ни features, ни `app/`.

@@ -100,7 +100,7 @@ Composites live on the published guideline edition and are never rows in `nutrie
 | --- | --- |
 | Adult Nutrient Standards | Dog low activity → MER95, other adult dog → MER110; cat indoor/low-activity or neutered → MER75, active adult cat → MER100 |
 | Growth / reproduction standards | Existing life-stage profiles, converted to daily requirements with server-computed working energy |
-| Table VII-11 adult profiles | Retained in PostgreSQL as reference profiles but no longer auto-selected for adults |
+| Table VII-11 adult profiles | Kept in the provider's `normative_data.json` as reference profiles; not auto-selected for adults |
 | Energy formulas | Point → reference point; range → midpoint reference; `working = reference × adjustment% / 100` |
 | Size / growth / lactation rules | Size-class mapping, growth curves, lactation litter multipliers |
 | Scope metadata | Healthy animals only; complete & complementary pet food |
