@@ -1,7 +1,7 @@
 ---
 source: review of Telegram voice replies and staff delivery @ b3cae796ab45f0351b16c9cba9d464c5ff213f3e
 cycle_id: 2026-12-25-review-telegram-delivery
-status: Not Started
+status: Done
 complexity: L
 criticality: Blocker
 context: M
@@ -42,3 +42,7 @@ context: M
 ## Verification
 
 В тестовой клинике смоделировать время до и после access_expires, отсутствие доступных сессий, 503, повреждённый список, восстановление через 15 минут и отказ дольше суток. Проверить linked_at, due_at, адресатов и отказ для viewer. Повторить без подмены staff_access_tokens, используя тестовые сессии.
+
+## Результат
+
+mega-implementer, попытка 0, без повторного запуска и переформатирования. Проверка ограничена имитаторами module-auth и Telegram. На PostgreSQL прошли 46 тестов с истечением токена, восстановлением, переназначением и отзывом прав. Воспроизведено снятие привязки при повреждённом составе. Причина инцидента на сервере не установлена. Следующий шаг — ревью цикла.

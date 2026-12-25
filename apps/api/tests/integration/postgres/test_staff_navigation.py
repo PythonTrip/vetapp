@@ -1,6 +1,8 @@
 import json
+import time
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from email import policy
 from email.parser import BytesParser
 from uuid import UUID, uuid4
@@ -12,6 +14,8 @@ from sqlalchemy import select
 
 from tests.integration.postgres.test_conversation_intake import queue_update
 from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
+from vetdietderm_api import auth
+from vetdietderm_api.auth_models import BrowserSession
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging import delivery, intake, staff_telegram
@@ -438,11 +442,6 @@ def test_inline_edit_and_fallback(connected, api_app, staff_client, monkeypatch,
         assert len(sent) == 1
 
 def test_link_expiry_and_revocation(connected, api_app, staff_client, monkeypatch):
-    from datetime import timedelta
-
-    from vetdietderm_api.clock import utc_now
-    from vetdietderm_api.messaging.models import StaffTelegram
-
     factory, sent = connected
     path = "/inbox/telegram"
     with staff_client(api_app) as owner:
@@ -457,10 +456,173 @@ def test_link_expiry_and_revocation(connected, api_app, staff_client, monkeypatc
             assert not editor.get(path).json()["pending_chat"]
             assert editor.post(path + "/confirm", json={"chat_id": "77"}).status_code == 409
         assert owner.post(path + "/confirm", json={"chat_id": "77"}).json()["connected"]
-        receive(3, "Private question")
-        monkeypatch.setattr("vetdietderm_api.auth.clinic_members", lambda *_: [
-            {"user_id": STAFF_IDS["owner@example.test"], "org_role": "viewer"},
-        ])
+        receive(3, "Первый вопрос")
         assert staff_telegram.deliver_notice(factory)
-        assert not sent
+        with factory.begin() as db:
+            db.scalar(select(ClinicConversation)).assignee_user_id = UUID(STAFF_IDS["owner@example.test"])
+            quoted_id = db.scalar(select(StaffNotice.telegram_message_id))
+        old_upstream = auth.upstream
+
+        def viewer_upstream(method, path, body=None, token=None):
+            if path == f"/organizations/{CLINIC_ID}/members":
+                return httpx.Response(200, json={"members": [
+                    {"user_id": STAFF_IDS["owner@example.test"], "org_role": "viewer"},
+                ]})
+            return old_upstream(method, path, body, token)
+
+        monkeypatch.setattr(auth, "upstream", viewer_upstream)
+        queue_update(4, 4, "Ответ без прав", sender_id=77, chat_id=77,
+                     reply_to_message={"message_id": quoted_id})
+        assert intake.process_next_business_update()
+        assert sent[-1][:2] == (77, staff_telegram.REPLY_DENIED)
+        assert not delivery.process_next_delivery(factory)
+        receive(5, "Закрытый для врача вопрос")
+        assert staff_telegram.deliver_notice(factory)
+        assert len(sent) == 2
         assert not owner.get(path).json()["connected"]
+
+
+def test_staff_telegram_session_expiry_and_recovery(connected, api_app, staff_client, monkeypatch):
+    factory, sent = connected
+    monkeypatch.setenv("BOT_BUILDER_URL", "http://bot-builder.test")
+    get_settings.cache_clear()
+    clock = utc_now()
+    monkeypatch.setattr(staff_telegram, "utc_now", lambda: clock)
+    clinic = UUID(CLINIC_ID)
+    user = UUID(STAFF_IDS["owner@example.test"])
+    with staff_client(api_app) as owner:
+        link = owner.post("/inbox/telegram/link").json()["url"]
+        receive(1, "/start " + link.split("?start=")[1], 77)
+        assert owner.post("/inbox/telegram/confirm", json={"chat_id": "77"}).json()["connected"]
+        receive(2, "Первый вопрос")
+        assert staff_telegram.deliver_notice(factory)
+        chat, body, options = sent[-1]
+        assert (chat, body) == (77, "Первый вопрос")
+        callback = options["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        with factory.begin() as db:
+            notice = db.scalar(select(StaffNotice))
+            quoted_id = notice.telegram_message_id
+            browser_session = db.scalar(select(BrowserSession))
+            browser_session.access_expires = time.time() - 1
+            assert browser_session.expires > time.time()
+        with factory() as db:
+            assert not auth.staff_access_tokens(db)
+
+    def claim(update_id):
+        with factory.begin() as db:
+            db.add(TelegramUpdate(
+                clinic_id=clinic, integration_id=uuid4(), bot_id=4321, update_id=update_id,
+                update_kind="callback_query", transport_status="complete",
+                payload={"callback_query": {
+                    "id": str(update_id), "from": {"id": 77}, "data": callback,
+                    "message": {"chat": {"id": 77, "type": "private"}, "message_id": quoted_id},
+                }},
+            ))
+        assert intake.process_next_business_update()
+
+    def reply(update_id):
+        queue_update(update_id, update_id, "Ответ врача", sender_id=77, chat_id=77,
+                     reply_to_message={"message_id": quoted_id})
+        assert intake.process_next_business_update()
+
+    claim(3)
+    assert sent[-1][:2] == (77, "Проверка прав временно недоступна. Попробуйте взять обращение позже.")
+    with factory.begin() as db:
+        thread = db.scalar(select(ClinicConversation))
+        assert thread.assignee_user_id is None
+        thread.assignee_user_id = user
+    reply(4)
+    assert sent[-1][:2] == (77, "Не удалось проверить право на ответ. Попробуйте ещё раз.")
+    assert not delivery.process_next_delivery(factory)
+
+    clock = utc_now()
+    receive(5, "Актуальный вопрос")
+    assert staff_telegram.deliver_notice(factory)
+    with factory() as db:
+        assert db.get(StaffTelegram, (clinic, user)).linked_at is not None
+        assert db.scalar(select(StaffNotice.due_at).where(StaffNotice.telegram_message_id.is_(None))) == (
+            clock + timedelta(minutes=1)
+        )
+    assert all(body != "Актуальный вопрос" for _, body, _ in sent)
+
+    clock += timedelta(minutes=15)
+    with staff_client(api_app) as owner:
+        assert owner.get("/inbox/telegram").json()["connected"]
+        assert staff_telegram.deliver_notice(factory)
+        assert not staff_telegram.deliver_notice(factory)
+        assert [item[:2] for item in sent].count((77, "Актуальный вопрос")) == 1
+        reply(6)
+        assert delivery.process_next_delivery(factory)
+        assert sent[-1][:2] == (42, "Ответ врача")
+        reply(7)
+        with factory.begin() as db:
+            for browser_session in db.scalars(select(BrowserSession)):
+                browser_session.access_expires = time.time() - 1
+        assert delivery.process_next_delivery(factory)
+        assert sent[-1][:2] == (77, "Не удалось проверить право на ответ. Попробуйте ещё раз.")
+        assert [item[:2] for item in sent].count((42, "Ответ врача")) == 1
+
+    receive(8, "Вопрос перед переназначением")
+    assert staff_telegram.deliver_notice(factory)
+    with factory.begin() as db:
+        assert db.scalar(select(StaffNotice.due_at).where(StaffNotice.telegram_message_id.is_(None))) == (
+            clock + timedelta(minutes=1)
+        )
+        db.scalar(select(ClinicConversation)).assignee_user_id = UUID(STAFF_IDS["editor@example.test"])
+    clock += timedelta(minutes=15)
+    with staff_client(api_app, "editor@example.test"):
+        assert staff_telegram.deliver_notice(factory)
+        assert not staff_telegram.deliver_notice(factory)
+    assert all(body != "Вопрос перед переназначением" for _, body, _ in sent)
+    with factory() as db:
+        assert db.get(StaffTelegram, (clinic, user)).linked_at is not None
+
+
+@pytest.mark.parametrize(("upstream_code", "roster"), [
+    (503, None),
+    (200, {"members": [{"user_id": STAFF_IDS["owner@example.test"]}]}),
+    (200, {"members": [{"user_id": STAFF_IDS["editor@example.test"], "org_role": "member"}, None]}),
+    (200, {"members": [{"user_id": STAFF_IDS["owner@example.test"], "org_role": "member", "status": "???"}]}),
+    (200, {"members": [
+        {"user_id": STAFF_IDS["owner@example.test"], "org_role": "member", "account_status": "???"},
+    ]}),
+    (200, {"members": [
+        {"user_id": STAFF_IDS["owner@example.test"], "org_role": "member"},
+        {"user_id": STAFF_IDS["owner@example.test"], "org_role": "viewer"},
+    ]}),
+])
+def test_staff_notice_retains_link_when_roster_unavailable(
+    connected, api_app, staff_client, monkeypatch, upstream_code, roster,
+):
+    factory, sent = connected
+    clinic = UUID(CLINIC_ID)
+    user = UUID(STAFF_IDS["owner@example.test"])
+    old_upstream = auth.upstream
+
+    def upstream(method, path, body=None, token=None):
+        if path == f"/organizations/{clinic}/members":
+            return httpx.Response(upstream_code, json=roster)
+        return old_upstream(method, path, body, token)
+
+    with staff_client(api_app):
+        with factory.begin() as db:
+            db.add(StaffTelegram(
+                clinic_id=clinic, user_id=user, bot_id=4321, chat_id=77,
+                linked_at=utc_now(), preferences={"new": True, "reply": True},
+            ))
+        monkeypatch.setattr(auth, "upstream", upstream)
+        receive(1, "Вопрос клиента")
+        clock = utc_now()
+        monkeypatch.setattr(staff_telegram, "utc_now", lambda: clock)
+        assert staff_telegram.deliver_notice(factory)
+        with factory() as db:
+            assert db.get(StaffTelegram, (clinic, user)).linked_at is not None
+            assert db.scalar(select(StaffNotice)).due_at == clock + timedelta(minutes=1)
+        clock += timedelta(days=1, minutes=1)
+        assert staff_telegram.deliver_notice(factory)
+        with factory() as db:
+            assert db.get(StaffTelegram, (clinic, user)).linked_at is not None
+            assert db.scalar(select(StaffNotice)).due_at is None
+        assert not sent
+        monkeypatch.setattr(auth, "upstream", old_upstream)
+        assert not staff_telegram.deliver_notice(factory)

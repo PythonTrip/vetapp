@@ -3,11 +3,11 @@ from datetime import timedelta
 from hashlib import sha256
 from pathlib import PurePath
 from secrets import token_urlsafe
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -180,11 +180,30 @@ def eligible(member: object) -> bool:
             and member.get("account_status", "active") == member.get("status", "active") == "active")
 
 
+class StaffRosterMember(BaseModel):
+    user_id: UUID
+    org_role: Literal["owner", "admin", "member", "viewer"]
+    status: Literal["active", "deactivated", "suspended"] = "active"
+    account_status: Literal["active", "blocked", "pending_verification"] = "active"
+
+
 def active_member(db: Session, clinic_id: UUID, user_id: UUID) -> dict | None:
     from vetdietderm_api.auth import clinic_members, staff_access_tokens
 
     members = clinic_members(clinic_id, staff_access_tokens(db))
-    return next((member for member in members if eligible(member) and str(member.get("user_id")) == str(user_id)), None)
+    by_id: dict[UUID, dict] = {}
+    try:
+        for member in members:
+            identity = StaffRosterMember.model_validate(member).user_id
+            if identity in by_id:
+                raise HTTPException(503, "Некорректный состав клиники")
+            by_id[identity] = member
+    except ValidationError:
+        raise HTTPException(503, "Некорректный состав клиники") from None
+    if not by_id:
+        raise HTTPException(503, "Состав клиники недоступен")
+    member = by_id.get(user_id)
+    return member if eligible(member) else None
 
 
 def delivered_notice(db: Session, event: TelegramUpdate, chat_id: int, message_id: object) -> StaffNotice | None:
@@ -315,7 +334,8 @@ def claim_conversation(
         try:
             member = active_member(db, notice.clinic_id, row.user_id)
         except HTTPException:
-            member = None
+            staff_reply_feedback(bot, chat_id, "Проверка прав временно недоступна. Попробуйте взять обращение позже.")
+            return
         if member is None:
             label = "Не удалось подтвердить право взять обращение."
         elif thread.status == "closed":
@@ -377,7 +397,7 @@ def deliver_notice(factory: sessionmaker[Session]) -> bool:
     # locks from the final checks through transport and recording its identity.
     with factory.begin() as db:
         notice = db.get(StaffNotice, notice_id, with_for_update=True)
-        if not notice:
+        if not notice or now >= notice.created_at + timedelta(hours=24):
             return True
         clinic, user = notice.clinic_id, notice.user_id
         bot = db.get(ClinicBot, clinic, with_for_update={"read": True})
@@ -400,8 +420,9 @@ def deliver_notice(factory: sessionmaker[Session]) -> bool:
         try:
             member = active_member(db, clinic, user)
         except HTTPException:
-            if now - notice.created_at < timedelta(hours=24):
-                notice.due_at = now + timedelta(minutes=1)
+            retry_at = now + timedelta(minutes=1)
+            if retry_at < notice.created_at + timedelta(hours=24):
+                notice.due_at = retry_at
             return True
         if member is None:
             db.delete(row)
