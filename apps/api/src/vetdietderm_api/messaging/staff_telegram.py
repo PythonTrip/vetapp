@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
-from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_KINDS
+from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
 from vetdietderm_api.messaging.content import (
-    CONVERSATION_MAX_BYTES, compose_staff_message, has_telegram_file, load_telegram_file, store_message_file,
+    CONVERSATION_MAX_BYTES, TelegramAttachmentError, compose_staff_message, has_telegram_file, read_telegram_file,
+    store_message_file,
 )
 from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage, StaffNotice, StaffTelegram
 from vetdietderm_api.messaging.read_state import advance_read_cursor
@@ -255,9 +256,13 @@ def consume_staff_reply(
     )):
         return True
     has_file = has_telegram_file(message)
-    attachment = load_telegram_file(db, event, message) if has_file else None
-    if has_file and (attachment is None or attachment.kind in INBOUND_ONLY_KINDS):
-        staff_reply_feedback(bot, chat_id, "Формат или размер вложения не поддерживается. Ответ не отправлен.")
+    try:
+        attachment = read_telegram_file(db, event, message) if has_file else None
+    except TelegramAttachmentError as exc:
+        staff_reply_feedback(bot, chat_id, str(exc))
+        return True
+    if attachment is not None and attachment.kind in INBOUND_ONLY_KINDS:
+        staff_reply_feedback(bot, chat_id, INBOUND_ONLY_ERROR)
         return True
     text = message.get("caption" if has_file else "text")
     try:

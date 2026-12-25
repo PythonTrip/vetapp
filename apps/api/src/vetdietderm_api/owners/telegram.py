@@ -183,6 +183,10 @@ def update_bot_message(token: str, method: str, body: dict) -> Literal["confirme
     return "unconfirmed"
 
 
+class BotFileTooLargeError(Exception):
+    """The file is larger than the allowed download size."""
+
+
 def download_bot_file(token: str, file_id: str, max_bytes: int) -> bytes | None:
     metadata_url = _bot_api_url(token, "getFile")
     if metadata_url is None:
@@ -190,6 +194,10 @@ def download_bot_file(token: str, file_id: str, max_bytes: int) -> bytes | None:
     try:
         with httpx.Client(timeout=10.0, follow_redirects=False) as client:
             response = client.get(metadata_url, params={"file_id": file_id})
+            if response.status_code == httpx.codes.BAD_REQUEST:
+                rejection = response.json()
+                if isinstance(rejection, dict) and rejection.get("description") == "Bad Request: file is too big":
+                    raise BotFileTooLargeError
             response.raise_for_status()
             payload = response.json()
             result = payload.get("result") if isinstance(payload, dict) and payload.get("ok") is True else None
@@ -197,7 +205,7 @@ def download_bot_file(token: str, file_id: str, max_bytes: int) -> bytes | None:
                 return None
             file_size = result.get("file_size")
             if type(file_size) is int and file_size > max_bytes:
-                return None
+                raise BotFileTooLargeError
             file_url = _bot_file_url(token, result.get("file_path"))
             if file_url is None:
                 return None
@@ -206,7 +214,7 @@ def download_bot_file(token: str, file_id: str, max_bytes: int) -> bytes | None:
                 data = bytearray()
                 for chunk in response.iter_bytes(chunk_size=64 * 1024):
                     if len(data) + len(chunk) > max_bytes:
-                        return None
+                        raise BotFileTooLargeError
                     data.extend(chunk)
                 return bytes(data)
     except (httpx.HTTPError, ValueError):

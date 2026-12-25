@@ -1,6 +1,11 @@
+import json
+from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
+from email import policy
+from email.parser import BytesParser
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
@@ -10,12 +15,15 @@ from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging import delivery, intake, staff_telegram
+from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES
 from vetdietderm_api.messaging.models import ClinicContact, ClinicConversation, ConversationMessage, StaffNotice, StaffTelegram
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import encrypt_secret
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.settings import get_settings
 from vetdietderm_api.telegram.models import TelegramUpdate
+
+REAL_SEND_BOT_MESSAGE = telegram.send_bot_message
 
 
 @pytest.fixture
@@ -42,6 +50,145 @@ def connected(api_app, monkeypatch):
 def receive(number, text, user=42):
     queue_update(number, number, text, sender_id=user, chat_id=user)
     assert intake.process_next_business_update()
+
+
+# A 40 ms mono Opus recording of silence, encoded in an Ogg container.
+VOICE = b64decode(
+    "T2dnUwACAAAAAAAAAABt0QsqAAAAAJlDYB0BE09wdXNIZWFkAQE4AYC7AAAAAABPZ2dTAAAAAAAAAAAAAG3RCyoBAAAAHzalRQE8T3B1c1Rh"
+    "Z3MMAAAATGF2ZjYzLjEuMTAwAQAAABwAAABlbmNvZGVyPUxhdmM2My4xLjEwMCBsaWJvcHVzT2dnUwAEuAgAAAAAAABt0QsqAgAAAFlkK0sD"
+    "AwMD+P/++P/++P/+"
+)
+
+
+@pytest.fixture
+def telegram_voice_chat(connected, monkeypatch):
+    factory, _ = connected
+    clinician, colleague = [UUID(STAFF_IDS[email]) for email in ("owner@example.test", "editor@example.test")]
+    monkeypatch.setattr("vetdietderm_api.auth.clinic_members", lambda *_: [
+        {"user_id": str(user), "org_role": "member", "display_name": f"Врач {number}"}
+        for number, user in enumerate((clinician, colleague), 1)
+    ])
+    with factory.begin() as db:
+        for chat_id, user in ((77, clinician), (78, colleague)):
+            db.add(StaffTelegram(clinic_id=UUID(CLINIC_ID), user_id=user, bot_id=4321, chat_id=chat_id,
+                                 linked_at=utc_now(), preferences={"new": True, "reply": True}))
+
+    monkeypatch.setattr(telegram, "send_bot_message", REAL_SEND_BOT_MESSAGE)
+    calls = []
+
+    def telegram_request(_transport, request):
+        assert request.url.host == "api.telegram.org"
+        method = request.url.path.rsplit("/", 1)[-1]
+        if method == "getFile":
+            file_id = request.url.params["file_id"]
+            if file_id == "timeout":
+                raise httpx.ReadTimeout("test timeout", request=request)
+            if file_id == "oversized-rejection":
+                return httpx.Response(400, json={"ok": False, "description": "Bad Request: file is too big"})
+            result = {"file_path": f"voice/{file_id}"}
+            if file_id == "oversized-metadata":
+                result["file_size"] = CONVERSATION_MAX_BYTES + 1
+            return httpx.Response(200, json={"ok": True, "result": result})
+        if request.method == "GET":
+            assert method != "oversized-metadata"
+            if method == "oversized-stream":
+                return httpx.Response(200, content=VOICE.ljust(CONVERSATION_MAX_BYTES + 1))
+            return httpx.Response(200, content=b"not Ogg" if method == "invalid" else VOICE)
+        if method == "sendVoice":
+            content_type = request.headers["Content-Type"].encode("ascii")
+            multipart = BytesParser(policy=policy.default).parsebytes(
+                b"Content-Type: " + content_type + b"\r\n\r\n" + request.read()
+            )
+            data = {part.get_param("name", header="content-disposition"): part for part in multipart.iter_parts()}
+            voice = data.pop("voice")
+            assert voice.get_payload(decode=True) == VOICE
+            assert voice.get_content_type() == "audio/ogg"
+            assert voice.get_filename().endswith(".ogg")
+            fields = {name: part.get_payload(decode=True).decode("utf-8") for name, part in data.items()}
+        else:
+            assert method == "sendMessage"
+            fields = json.loads(request.read())
+        calls.append((method, fields))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 800 + len(calls)}})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", telegram_request)
+    queue_update(1, 1, None, voice={"file_id": "client-voice", "duration": 1})
+    assert intake.process_next_business_update()
+    assert staff_telegram.deliver_notice(factory)
+    assert staff_telegram.deliver_notice(factory)
+    assert {data["chat_id"] for method, data in calls if method == "sendVoice"} == {"77", "78"}
+    with factory.begin() as db:
+        thread = db.scalar(select(ClinicConversation))
+        thread.assignee_user_id = clinician
+        contact_id = thread.contact_uuid
+        quotes = {notice.telegram_chat_id: notice.telegram_message_id for notice in db.scalars(select(StaffNotice))}
+
+    def reply(update_id, file_id, *, chat_id=77, caption=None, **voice_fields):
+        queue_update(update_id, update_id, None, sender_id=chat_id, chat_id=chat_id,
+                     reply_to_message={"message_id": quotes[chat_id]}, caption=caption,
+                     voice={"file_id": file_id, "duration": 1, **voice_fields})
+        assert intake.process_next_business_update()
+
+    return factory, calls, reply, clinician, colleague, contact_id
+
+
+def test_staff_voice_replies_use_send_voice_without_file_name(telegram_voice_chat, api_app, staff_client):
+    factory, calls, reply, clinician, colleague, contact_id = telegram_voice_chat
+    reply(2, "doctor-voice")
+    assert delivery.process_next_delivery(factory)
+    method, fields = calls[-1]
+    assert method == "sendVoice"
+    assert json.loads(fields["reply_parameters"]) == {"message_id": 1, "allow_sending_without_reply": False}
+    assert {name: value for name, value in fields.items() if name != "reply_parameters"} == {"chat_id": "42"}
+    with factory.begin() as db:
+        event = db.scalar(select(TelegramUpdate).where(TelegramUpdate.update_id == 2))
+        event.business_consumed_at = None
+    assert intake.process_next_business_update()
+    assert not delivery.process_next_delivery(factory)
+
+    reply(3, "doctor-voice", caption="Рекомендации")
+    assert delivery.process_next_delivery(factory)
+    assert calls[-1][1]["caption"] == "Рекомендации"
+    reply(4, "doctor-voice", chat_id=78)
+    assert calls[-1] == ("sendMessage", {"chat_id": 78, "text": staff_telegram.REPLY_DENIED})
+    reply(5, "doctor-voice")
+    with factory.begin() as db:
+        db.scalar(select(ClinicConversation)).assignee_user_id = colleague
+    assert delivery.process_next_delivery(factory)
+    assert calls[-1] == ("sendMessage", {"chat_id": 77, "text": staff_telegram.REPLY_DENIED})
+
+    with factory() as db:
+        answers = db.scalars(select(ConversationMessage).where(ConversationMessage.direction == "outbound")
+                            .order_by(ConversationMessage.source_update_id)).all()
+        assert [(row.source_update_id, row.body, row.delivery_status) for row in answers] == [
+            (2, None, "sent"), (3, "Рекомендации", "sent"), (5, None, "failed"),
+        ]
+        assert all((row.attachment_kind, row.attachment_file_name, row.author_user_id, row.reply_telegram_message_id)
+                   == ("voice", None, clinician, 1) for row in answers)
+
+    with staff_client(api_app) as staff:
+        uploaded = staff.post(f"/contacts/{contact_id}/messages", headers={"Idempotency-Key": "voice-upload"},
+                              files={"file": ("memo.ogg", VOICE, "audio/ogg")})
+        assert uploaded.status_code == 201, uploaded.text
+        assert uploaded.json()["attachment_kind"] == "voice"
+    assert delivery.process_next_delivery(factory)
+    assert calls[-1] == ("sendVoice", {"chat_id": "42"})
+
+
+@pytest.mark.parametrize(("file_id", "size", "feedback"), [
+    ("timeout", None, "Не удалось загрузить вложение из Telegram. Попробуйте отправить его ещё раз."),
+    ("invalid", None, "Формат или содержимое вложения не поддерживается. Ответ не отправлен."),
+    ("oversized-update", CONVERSATION_MAX_BYTES + 1, "Файл больше 20 МБ. Ответ не отправлен."),
+    ("oversized-metadata", None, "Файл больше 20 МБ. Ответ не отправлен."),
+    ("oversized-rejection", None, "Файл больше 20 МБ. Ответ не отправлен."),
+    ("oversized-stream", None, "Файл больше 20 МБ. Ответ не отправлен."),
+])
+def test_staff_voice_attachment_error_explains_failure(telegram_voice_chat, file_id, size, feedback):
+    factory, calls, reply, *_ = telegram_voice_chat
+    reply(2, file_id, caption="Не отправлять отдельно", file_size=size)
+    assert calls[-1] == ("sendMessage", {"chat_id": 77, "text": feedback})
+    assert not delivery.process_next_delivery(factory)
+    assert len(calls) == 3
 
 
 def test_staff_attachment_and_concurrent_claim(connected, monkeypatch):
@@ -153,7 +300,7 @@ def test_only_current_assignee_can_reply_with_attachments(connected, monkeypatch
     assert not delivery.process_next_delivery(factory)
 
     reply(5, 77, caption="Слишком большой", document={**document, "file_size": 21 * 1024 * 1024})
-    assert sent[-1][:2] == (77, "Формат или размер вложения не поддерживается. Ответ не отправлен.")
+    assert sent[-1][:2] == (77, "Файл больше 20 МБ. Ответ не отправлен.")
     reply(6, 77, "Ответ до смены врача")
     with factory.begin() as db:
         db.scalar(select(ClinicConversation)).assignee_user_id = second
