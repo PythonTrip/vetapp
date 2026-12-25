@@ -13,7 +13,10 @@ from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
-from vetdietderm_api.messaging.staff_telegram import REPLY_DENIED, authorize_reply, deliver_notice, staff_reply_feedback
+from vetdietderm_api.messaging.staff_telegram import (
+    REPLY_DENIED, REPLY_PERMISSION_UNAVAILABLE, authorize_reply, current_notice_chat, deliver_notice,
+    staff_reply_feedback,
+)
 from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage, StaffNotice, StaffTelegram
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
@@ -25,6 +28,11 @@ from vetdietderm_bot_builder.models import IntakeRun
 
 DELIVERY_ATTEMPT_LIMIT = 3
 BOT_CHANGED = "Бот клиники изменился"
+REPLY_DELIVERY_FAILED = "Ответ не доставлен. Проверьте статус сообщения в переписке Vet Space."
+REPLY_DELIVERY_UNCONFIRMED = (
+    "Telegram не подтвердил доставку ответа. Сверьте историю в Vet Space перед повторной отправкой, "
+    "чтобы не отправить дубликат."
+)
 
 
 def _fail(message: ConversationMessage, error: str | None) -> None:
@@ -91,6 +99,7 @@ def process_next_delivery(factory: sessionmaker[Session]) -> bool:
         if claimed is None:
             return False
         message, bot_exists = claimed
+        message_id = message.uuid
         try:
             # Bot replacement locks the bot first, then queued messages.
             # Skip its bot lock instead of waiting while holding the message lock.
@@ -109,7 +118,36 @@ def process_next_delivery(factory: sessionmaker[Session]) -> bool:
             logger.warning("Telegram delivery {} {}", message.uuid, message.delivery_status)
             return False
         logger.info("Telegram delivery {} {}", message.uuid, message.delivery_status)
+        if message.staff_reply_notice_uuid is not None and message.delivery_status in {"failed", "unconfirmed"}:
+            # Delivery is already recorded. Feedback is attempted once for this outcome.
+            try:
+                with db.begin():
+                    _notify_reply_outcome(db, message)
+            except Exception:
+                logger.warning("Telegram reply feedback failed for {}", message_id)
         return True
+
+
+def _notify_reply_outcome(db: Session, message: ConversationMessage) -> None:
+    notice = db.get(StaffNotice, message.staff_reply_notice_uuid)
+    if (not notice or notice.clinic_id != message.clinic_id or notice.conversation_uuid != message.conversation_uuid
+            or notice.user_id != message.author_user_id or notice.bot_id != message.target_bot_id):
+        return
+    bot = db.get(ClinicBot, message.clinic_id, with_for_update={"read": True}, populate_existing=True)
+    if not bot or bot.bot_id != notice.bot_id or bot.status != ClinicBotStatus.connected:
+        return
+    chat_id = current_notice_chat(db, notice)
+    if chat_id is None:
+        return
+    if message.delivery_status == "unconfirmed":
+        label = REPLY_DELIVERY_UNCONFIRMED
+    elif message.delivery_error == REPLY_DENIED:
+        label = REPLY_DENIED
+    elif message.delivery_error == REPLY_PERMISSION_UNAVAILABLE:
+        label = REPLY_PERMISSION_UNAVAILABLE
+    else:
+        label = REPLY_DELIVERY_FAILED
+    staff_reply_feedback(bot, chat_id, label)
 
 
 def _prompt_is_current(db: Session, message: ConversationMessage) -> bool:
@@ -149,13 +187,11 @@ def _staff_reply_allowed(db: Session, message: ConversationMessage) -> bool:
     try:
         authorized = authorize_reply(db, notice, bot)
     except HTTPException:
-        _fail(message, "Не удалось проверить право на ответ. Попробуйте ещё раз.")
+        _fail(message, REPLY_PERMISSION_UNAVAILABLE)
     else:
         if authorized:
             return True
         _fail(message, REPLY_DENIED)
-    if notice.telegram_chat_id is not None and message.delivery_error:
-        staff_reply_feedback(bot, notice.telegram_chat_id, message.delivery_error)
     return False
 
 

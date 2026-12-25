@@ -493,6 +493,122 @@ def test_only_current_assignee_can_reply_with_attachments(connected, monkeypatch
     assert [body for chat, body, _ in sent if chat == 42] == ["Текстовый ответ", "Файл"]
 
 
+@pytest.fixture
+def assigned_notice_chat(pending_staff_notice, api_app, staff_client, monkeypatch):
+    factory, sent = pending_staff_notice
+    user = STAFF_IDS["owner@example.test"]
+    monkeypatch.setattr("vetdietderm_api.messaging.router.organization_members", lambda _: [
+        {"user_id": user, "org_role": "owner", "display_name": "Doctor"},
+    ])
+    with factory.begin() as db:
+        db.get(StaffTelegram, (UUID(CLINIC_ID), UUID(user))).preferences = {"new": True, "assigned": True}
+    assert staff_telegram.deliver_notice(factory)
+    with staff_client(api_app) as client:
+        contact = client.get("/inbox/conversations").json()[0]["contact_uuid"]
+        assert client.put(f"/contacts/{contact}/assignee", json={"user_id": user}).status_code == 200
+    assert staff_telegram.deliver_notice(factory)
+    with factory() as db:
+        quoted = {notice.kind: notice.telegram_message_id for notice in db.scalars(select(StaffNotice))}
+    return factory, sent, contact, quoted
+
+
+def test_reply_to_assignment_explains_where_to_reply(assigned_notice_chat):
+    factory, sent, contact, quoted = assigned_notice_chat
+    assert sent[-1][2]["reply_markup"]["inline_keyboard"][0][0]["url"].endswith(f"/messages?contact={contact}")
+    queue_update(2, 2, "Ответ на назначение", sender_id=77, chat_id=77,
+                 reply_to_message={"message_id": quoted["assigned"]})
+    assert intake.process_next_business_update()
+    assert sent[-1][:2] == (77, staff_telegram.ASSIGNED_REPLY_GUIDANCE)
+    assert "Открыть в Vet Space" in sent[-1][1] and "сообщении клиента" in sent[-1][1]
+    assert not delivery.process_next_delivery(factory)
+    with factory() as db:
+        assert db.scalar(select(ConversationMessage).where(ConversationMessage.direction == "outbound")) is None
+
+
+@pytest.mark.parametrize(("outcome", "expected_status", "expected_label"), [
+    ("failed", "failed", delivery.REPLY_DELIVERY_FAILED),
+    ("timeout", "unconfirmed", delivery.REPLY_DELIVERY_UNCONFIRMED),
+    ("feedback-error", "failed", delivery.REPLY_DELIVERY_FAILED),
+    ("retry", "sent", None),
+    ("retry-exhausted", "failed", delivery.REPLY_DELIVERY_FAILED),
+    ("unlinked", "failed", None),
+    ("relinked", "failed", None),
+    ("same-chat-relinked", "failed", None),
+])
+def test_staff_reply_delivery_outcome_feedback(
+    assigned_notice_chat, api_app, staff_client, monkeypatch, outcome, expected_status, expected_label,
+):
+    factory, _, contact, quoted = assigned_notice_chat
+    queue_update(2, 2, "Закрытые данные клиента", sender_id=77, chat_id=77,
+                 reply_to_message={"message_id": quoted["new"]})
+    assert intake.process_next_business_update()
+    with factory() as db:
+        answer_id = db.scalar(select(ConversationMessage.uuid).where(ConversationMessage.direction == "outbound"))
+        assert answer_id is not None
+
+    recipient_calls, feedback_calls = [], []
+
+    def post(_url, *, json, **_kwargs):
+        if json["chat_id"] == 42:
+            recipient_calls.append(json)
+            if outcome == "timeout":
+                raise httpx.ReadTimeout("Данные провайдера")
+            if outcome == "retry-exhausted" or (outcome == "retry" and len(recipient_calls) == 1):
+                return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 1}})
+            if outcome == "retry":
+                return httpx.Response(200, json={"ok": True, "result": {"message_id": 850}})
+            return httpx.Response(400, json={"ok": False, "description": "Закрытые данные провайдера"})
+        with factory() as db:
+            assert db.get(ConversationMessage, answer_id).delivery_status == expected_status
+        feedback_calls.append(json)
+        if outcome == "feedback-error":
+            raise RuntimeError("Данные сбоя транспорта обратной связи")
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 851}})
+
+    monkeypatch.setattr(telegram, "send_bot_message", REAL_SEND_BOT_MESSAGE)
+    monkeypatch.setattr(telegram.httpx, "post", post)
+    if outcome in {"unlinked", "relinked", "same-chat-relinked"}:
+        send_feedback = delivery._notify_reply_outcome
+
+        def change_link_before_feedback(db, answer):
+            with factory.begin() as other:
+                link = other.get(StaffTelegram, (UUID(CLINIC_ID), UUID(STAFF_IDS["owner@example.test"])))
+                if outcome == "unlinked":
+                    other.delete(link)
+                else:
+                    link.chat_id = 79 if outcome == "relinked" else 77
+                    link.linked_at = utc_now()
+            send_feedback(db, answer)
+
+        monkeypatch.setattr(delivery, "_notify_reply_outcome", change_link_before_feedback)
+
+    attempts = {"retry": 2, "retry-exhausted": delivery.DELIVERY_ATTEMPT_LIMIT}.get(outcome, 1)
+    for _ in range(attempts - 1):
+        assert delivery.process_next_delivery(factory)
+        assert not feedback_calls
+        with factory.begin() as db:
+            answer = db.get(ConversationMessage, answer_id)
+            assert answer.delivery_status == "queued"
+            answer.next_attempt_at = utc_now()
+    assert delivery.process_next_delivery(factory)
+    assert len(recipient_calls) == attempts
+    assert all(call["reply_parameters"]["message_id"] == 1 for call in recipient_calls)
+    assert feedback_calls == ([{"chat_id": 77, "text": expected_label}] if expected_label else [])
+
+    with factory.begin() as db:
+        db.scalar(select(TelegramUpdate).where(TelegramUpdate.update_id == 2)).business_consumed_at = None
+    assert intake.process_next_business_update()
+    assert not delivery.process_next_delivery(factory)
+    assert len(recipient_calls) == attempts
+    assert len(feedback_calls) == int(expected_label is not None)
+    with staff_client(api_app) as client:
+        history = client.get(f"/contacts/{contact}/messages")
+        history.raise_for_status()
+        assert [item["delivery_status"] for item in history.json() if item["direction"] == "outbound"] == [
+            expected_status,
+        ]
+
+
 def test_staff_link_and_events(connected, api_app, staff_client, monkeypatch):
     factory, sent = connected
     user = STAFF_IDS["owner@example.test"]

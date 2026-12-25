@@ -35,6 +35,11 @@ LABELS = {"new": "Новое обращение", "assigned": "Вам назна
 CLAIM_PREFIX = "staff-claim:"
 REPLY_DENIED = "Ответ не отправлен. Отвечать может только текущий ответственный с подключённым Telegram."
 REPLY_GUIDANCE = "Нажмите «Ответить» на сообщении клиента, которое прислал бот."
+ASSIGNED_REPLY_GUIDANCE = (
+    "Откройте переписку кнопкой «Открыть в Vet Space» в уведомлении о назначении "
+    "или нажмите «Ответить» на сообщении клиента, которое прислал бот."
+)
+REPLY_PERMISSION_UNAVAILABLE = "Не удалось проверить право на ответ. Попробуйте ещё раз."
 
 
 class TelegramPreferences(BaseModel):
@@ -224,12 +229,20 @@ def authorize_reply(
     thread = db.get(ClinicConversation, notice.conversation_uuid, with_for_update=True, populate_existing=True)
     if not thread or thread.clinic_id != notice.clinic_id or thread.assignee_user_id != notice.user_id:
         return None
-    row = db.get(StaffTelegram, (notice.clinic_id, notice.user_id), with_for_update={"read": True})
-    if (not row or row.chat_id != notice.telegram_chat_id or row.bot_id != bot.bot_id
-            or not row.linked_at or row.linked_at > notice.created_at):
+    if current_notice_chat(db, notice) is None:
         return None
     member = active_member(db, notice.clinic_id, notice.user_id)
     return (thread, member) if member else None
+
+
+def current_notice_chat(db: Session, notice: StaffNotice) -> int | None:
+    row = db.get(
+        StaffTelegram, (notice.clinic_id, notice.user_id), with_for_update={"read": True}, populate_existing=True,
+    )
+    if (row and row.chat_id == notice.telegram_chat_id and row.bot_id == notice.bot_id
+            and row.linked_at and row.linked_at <= notice.created_at):
+        return row.chat_id
+    return None
 
 
 def staff_reply_feedback(bot: ClinicBot, chat_id: int, label: str) -> None:
@@ -251,13 +264,21 @@ def consume_staff_reply(
     bot = db.get(ClinicBot, event.clinic_id, with_for_update={"read": True})
     if not bot or bot.bot_id != event.bot_id or bot.status != "connected":
         return True
+    if notice and db.scalar(select(ConversationMessage.uuid).where(
+        ConversationMessage.conversation_uuid == notice.conversation_uuid,
+        ConversationMessage.source_update_id == event.update_id,
+        ConversationMessage.target_bot_id == event.bot_id,
+        ConversationMessage.staff_reply_notice_uuid == notice.uuid,
+    )):
+        return True
     if not notice or not notice.source_message_uuid:
-        staff_reply_feedback(bot, chat_id, REPLY_GUIDANCE)
+        guidance = ASSIGNED_REPLY_GUIDANCE if notice and notice.kind == "assigned" else REPLY_GUIDANCE
+        staff_reply_feedback(bot, chat_id, guidance)
         return True
     try:
         authorized = authorize_reply(db, notice, bot)
     except HTTPException:
-        staff_reply_feedback(bot, chat_id, "Не удалось проверить право на ответ. Попробуйте ещё раз.")
+        staff_reply_feedback(bot, chat_id, REPLY_PERMISSION_UNAVAILABLE)
         return True
     if not authorized:
         staff_reply_feedback(bot, chat_id, REPLY_DENIED)
@@ -268,12 +289,6 @@ def consume_staff_reply(
             or source.bot_id != bot.bot_id or source.direction != "inbound" or source.is_internal_note
             or source.deleted_at is not None or source.telegram_chat_id is None or source.telegram_message_id is None):
         staff_reply_feedback(bot, chat_id, "Исходное сообщение недоступно для ответа.")
-        return True
-    if db.scalar(select(ConversationMessage.uuid).where(
-        ConversationMessage.conversation_uuid == thread.uuid, ConversationMessage.source_update_id == event.update_id,
-        ConversationMessage.target_bot_id == event.bot_id,
-        ConversationMessage.staff_reply_notice_uuid.is_not(None),
-    )):
         return True
     has_file = has_telegram_file(message)
     try:
