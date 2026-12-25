@@ -72,6 +72,16 @@ const questionnaires = dataOf(await staff.GET("/v1/staff/visit-questionnaires"))
 These headers, cookie identities, error models and operation IDs appear in
 `/openapi.json` and `/docs`, and in the generated TypeScript contract.
 
+### Составные операции
+
+| Операция | Назначение |
+| --- | --- |
+| `POST /patients/with-client` | Создаёт пациента вместе с владельцем в одной транзакции. Обязателен заголовок `Idempotency-Key` (UUID): первый запрос возвращает `201`, повтор с тем же телом — `200` и сохранённую запись, другое тело с тем же ключом — `409`. |
+| `PATCH /patients/{patient_id}/with-client` | Изменяет пациента и владельца в одной транзакции. Если владелец пациента сменился, возвращает `409`. |
+| `POST /appointments/{appointment_id}/encounter?patientId=` | Создаёт приём и связывает его с записью в одной транзакции. Если по записи уже создан приём, возвращает `409`, если запись относится к другому пациенту — `400`. |
+
+Те же операции доступны под `/v1/staff`.
+
 ## Several client applications
 
 `FRONTEND_URL` keeps its existing meaning for the primary app and invitation
