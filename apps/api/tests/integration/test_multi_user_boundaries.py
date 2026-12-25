@@ -43,6 +43,8 @@ def test_tenant_boundaries_and_parallel_refresh(api_app, monkeypatch):
             return httpx.Response(200, json={'members': [
                 {'user_id': profile['user_id'], 'org_role': organization['org_role']},
             ]})
+        if path == '/me/organizations':
+            return httpx.Response(200, json={'organizations': []})
         assert path == '/me'
         return httpx.Response(200, json=profile)
     monkeypatch.setattr(auth, 'upstream', remote)

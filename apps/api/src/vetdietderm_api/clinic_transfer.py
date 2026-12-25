@@ -15,7 +15,8 @@ from vetdietderm_api.auth_models import ClinicInviteTransfer
 
 
 class AuthenticatedCall(Protocol):
-    def __call__(self, request: Request, method: str, path: str, body=None, force_refresh: bool = False): ...
+    def __call__(self, request: Request, method: str, path: str, body=None, force_refresh: bool = False,
+                 organization_id: str | None = None): ...
 
 
 EMPTY_CLINIC_REFUSAL = (
@@ -35,6 +36,11 @@ TRANSFER_SOURCE_LOST = (
 )
 TRANSFER_ABANDONED = (
     "Найдено несколько новых клиник, поэтому перенос отменён. Прежняя клиника и её данные не изменены"
+)
+CLINIC_UNREADABLE = "Не удалось проверить список ваших клиник. Повторите вход позже"
+CLINIC_UNCONFIRMED = "Не удалось подтвердить выбор клиники. Повторите вход позже"
+CLINIC_UNDECIDED = (
+    "У вас несколько клиник, и выбрать рабочую автоматически нельзя. Обратитесь к администратору клиники"
 )
 TRANSFER_IN_PROGRESS = "Приглашение уже обрабатывается. Подождите немного и отправьте его ещё раз"
 # The provider rejected this invite itself. After an earlier unknown outcome this can
@@ -72,7 +78,7 @@ def check_empty_clinic(db, source: UUID | None, invitee: UUID) -> None:
         raise HTTPException(409, EMPTY_CLINIC_REFUSAL)
 
 
-def transfer_memberships(request: Request, authenticated_call: AuthenticatedCall) -> dict[UUID, dict]:
+def listed_memberships(request: Request, authenticated_call: AuthenticatedCall, refusal: str) -> list:
     # Unlike /organizations or /me, this is the complete, current membership
     # list, independent of the access token's selected clinic (module-auth).
     try:
@@ -80,12 +86,53 @@ def transfer_memberships(request: Request, authenticated_call: AuthenticatedCall
     except HTTPException as exc:
         if exc.status_code == 401:
             raise
-        raise HTTPException(503, TRANSFER_RETRY) from exc
+        raise HTTPException(503, refusal) from exc
+    rows = payload.get("organizations") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise HTTPException(503, refusal)
+    return rows
+
+
+def active_memberships(rows: list, refusal: str) -> dict[UUID, dict]:
+    """Keep the provider's order: oldest membership first."""
     try:
-        return {UUID(item["organization_id"]): item for item in payload["organizations"]
-                if item["status"] == "active"}
+        return {UUID(item["organization_id"]): item for item in rows if item["status"] == "active"}
     except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(503, TRANSFER_RETRY) from exc
+        raise HTTPException(503, refusal) from exc
+
+
+def transfer_memberships(request: Request, authenticated_call: AuthenticatedCall) -> dict[UUID, dict]:
+    return active_memberships(listed_memberships(request, authenticated_call, TRANSFER_RETRY), TRANSFER_RETRY)
+
+
+def choose_clinic(db, memberships: dict[UUID, dict], user: UUID, profile: dict) -> UUID:
+    """The working clinic of a user whose token names none, or a refusal.
+
+    In order: the clinic a completed transfer moved this user to; the oldest clinic
+    the user owns; for a super_admin, the oldest membership. A clinic where the user
+    is only staff is never picked among several.
+    """
+    if not memberships:
+        raise HTTPException(503, CLINIC_UNCONFIRMED)
+    moved_to = set(db.scalars(select(ClinicInviteTransfer.destination_id).where(
+        ClinicInviteTransfer.user_id == user, ClinicInviteTransfer.phase == "done"))) & set(memberships)
+    if len(moved_to) == 1:
+        return moved_to.pop()
+    owned = [clinic for clinic, item in memberships.items() if item.get("org_role") == "owner"]
+    if owned:
+        return owned[0]
+    if len(memberships) == 1 or profile.get("role") == "super_admin":
+        return next(iter(memberships))
+    raise HTTPException(503, CLINIC_UNDECIDED)
+
+
+def select_clinic(request: Request, authenticated_call: AuthenticatedCall, clinic: UUID) -> dict:
+    """Ask module-auth for this clinic and prove through /me that it was selected."""
+    profile = authenticated_call(request, "GET", "/me", organization_id=str(clinic))
+    org = profile.get("organization") or {}
+    if org.get("org_id") != str(clinic) or org.get("status") != "active":
+        raise HTTPException(503, CLINIC_UNCONFIRMED)
+    return profile
 
 
 def check_may_close(db, memberships: dict[UUID, dict], source: UUID, user: UUID, profile: dict) -> None:
@@ -155,9 +202,7 @@ def clinic_invite_transfer(
                     org = profile.get("organization") or {}
                     source = UUID(org["org_id"]) if org.get("org_id") else None
                     if source is None and memberships:
-                        if len(memberships) != 1:
-                            raise HTTPException(503, TRANSFER_RETRY)
-                        source = next(iter(memberships))
+                        source = choose_clinic(db, memberships, user, profile)
                     if source is None:
                         # No source clinic yet, but legacy personal patients and owners still refuse.
                         check_empty_clinic(db, None, user)
@@ -221,10 +266,11 @@ def clinic_invite_transfer(
                     if (not added and transfer.phase == "accepting" and transfer.source_id in memberships):
                         # The outcome is unknown: never resend on other requests. Until the
                         # provider shows a new membership, the source clinic stays readable.
-                        org = profile.get("organization") or {}
-                        if (body is None and request.method in {"GET", "HEAD", "OPTIONS"}
-                                and org.get("org_id") == str(transfer.source_id)):
-                            return None
+                        if body is None and request.method in {"GET", "HEAD", "OPTIONS"}:
+                            org = profile.get("organization") or {}
+                            if org.get("org_id") == str(transfer.source_id):
+                                return None
+                            return select_clinic(request, authenticated_call, transfer.source_id)
                         raise HTTPException(503, TRANSFER_UNCONFIRMED)
                     if len(added) > 1:
                         # An old and a new invite can both land. The destination is never
@@ -233,10 +279,13 @@ def clinic_invite_transfer(
                         # out, because the web app needs /me before it can show the form.
                         if transfer.source_id not in memberships:
                             raise HTTPException(503, TRANSFER_SOURCE_LOST)
+                        selected = None
+                        if (profile.get("organization") or {}).get("org_id") != str(transfer.source_id):
+                            selected = select_clinic(request, authenticated_call, transfer.source_id)
                         db.delete(transfer)
                         db.commit()
                         if body is None:
-                            return None
+                            return selected
                         raise HTTPException(409, TRANSFER_ABANDONED)
                     if not added:
                         raise HTTPException(503, TRANSFER_RETRY)
@@ -253,6 +302,10 @@ def clinic_invite_transfer(
                         if (memberships[transfer.source_id]["org_role"] != "owner"
                                 and profile.get("role") != "super_admin"):
                             raise HTTPException(409, OWNER_REQUIRED)
+                        # module-auth hides a clinic from a token selected on another one.
+                        selected = (profile.get("organization") or {}).get("org_id")
+                        if selected and selected != str(transfer.source_id):
+                            select_clinic(request, authenticated_call, transfer.source_id)
                         transfer.phase = "closing"
                         db.commit()  # A lost DELETE response can be reconciled on retry.
                         authenticated_call(request, "DELETE", f"/organizations/{transfer.source_id}")
@@ -265,7 +318,8 @@ def clinic_invite_transfer(
                     transfer.phase = "closed"
                     db.commit()
 
-                refreshed = authenticated_call(request, "GET", "/me", force_refresh=True)
+                # With other memberships the token stays tenant-neutral unless asked.
+                refreshed = authenticated_call(request, "GET", "/me", organization_id=str(destination))
                 # Recheck both current membership and selected context after rotation.
                 memberships = transfer_memberships(request, authenticated_call)
                 org = refreshed.get("organization") or {}

@@ -1,5 +1,7 @@
 """Boundary tests use an isolated SQLite store and a deterministic auth authority."""
+import base64
 import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from uuid import uuid4
@@ -108,6 +110,23 @@ def bff(engine, monkeypatch):
 
 def pair(access="access-1", refresh="refresh-1"):
     return dict(access_token=access, refresh_token=refresh, expires_in=900, refresh_token_expires_in=3600)
+
+
+def membership(clinic, role, status="active"):
+    return dict(organization_id=str(clinic), name="Clinic", slug=None, status=status, org_role=role)
+
+
+def tenant_token(organization_id=None):
+    claims = {"sub": "user"} if organization_id is None else {"sub": "user", "tenant_id": str(organization_id)}
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"header.{body}.signature"
+
+
+def token_tenant(token):
+    if not token or token.count(".") != 2:
+        return None
+    body = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))).get("tenant_id")
 
 
 def test_cookie_no_tokens_rotation_and_terminal_401(bff, engine, monkeypatch):
@@ -412,6 +431,8 @@ def test_verified_doctor_receives_one_clinic_named_from_the_profile(bff, monkeyp
             profile["organization"] = {"org_id": "33333333-3333-4333-8333-333333333333", "name": "Доктор",
                                        "status": "active", "org_role": "owner"}
             return httpx.Response(201, json=profile["organization"])
+        if path == "/me/organizations":
+            return httpx.Response(200, json={"organizations": []})
         if path == "/me":
             return httpx.Response(200, json=profile)
         pytest.fail(path)
@@ -435,6 +456,8 @@ def test_empty_display_name_uses_email_and_creation_errors_stay_upstream(bff, mo
         if path == "/organizations" and method == "POST":
             assert body == {"name": "solo@example.com"}
             return httpx.Response(429, json={"detail": "Too many organization creation attempts"})
+        if path == "/me/organizations":
+            return httpx.Response(200, json={"organizations": []})
         if path == "/me":
             return httpx.Response(200, json={
                 "user_id": "11111111-1111-4111-8111-111111111111", "email": "solo@example.com",
@@ -457,38 +480,57 @@ def clinic_transfer(bff, engine, monkeypatch):
 
     user, source, destination, other = uuid4(), uuid4(), uuid4(), uuid4()
     state = dict(user=user, source=source, destination=destination, other=other,
-                 accepted=False, closed=False, fault=None, missing=False, changed=False, calls=[])
+                 accepted=False, closed=False, fault=None, missing=False, changed=False, calls=[],
+                 extra=[], hide_source=False, refresh_token=None, issued=0, refreshes=[])
+
+    def rows():
+        """Active memberships in module-auth order: oldest first."""
+        found = list(state.get("rows_prefix", []))
+        if not state.get("no_source") and not state["closed"] and not state["hide_source"]:
+            found.append(membership(source, "owner"))
+        if state["accepted"] and not state["missing"]:
+            found.append(membership(other if state["changed"] else destination, "member"))
+        return found + list(state["extra"])
+
+    state["rows"] = rows
+
+    def issue(organization_id=None):
+        """Module-auth selects a tenant only when asked or when there is exactly one."""
+        current = [row for row in rows() if row["status"] == "active"]
+        if organization_id is None and len(current) == 1:
+            organization_id = current[0]["organization_id"]
+        state["issued"] += 1
+        state["refresh_token"] = f"refresh-{state['issued']}"
+        return httpx.Response(200, json=pair(tenant_token(organization_id), state["refresh_token"]))
 
     def remote(method, path, body=None, token=None):
         state["calls"].append((method, path))
         if path == "/auth/login":
-            return httpx.Response(200, json=pair())
+            return issue()
         if path == "/auth/refresh":
+            state["refreshes"].append(body.get("organization_id"))
             if state["fault"] == "refresh":
                 state["fault"] = None
                 return httpx.Response(503, json={"detail": "offline"})
-            return httpx.Response(200, json=pair("new-access", "new-refresh"))
+            if body["refresh_token"] != state["refresh_token"]:
+                return httpx.Response(401, json={"detail": "Invalid or expired session"})
+            wanted = body.get("organization_id")
+            if wanted and wanted not in {row["organization_id"] for row in rows()}:
+                return httpx.Response(404, json={"detail": "Organization not found"})
+            return issue(wanted)
+        tenant = token_tenant(token)
         if path == "/me":
             profile = {
                 "user_id": str(state["user"]), "email": f"{state['user']}@example.com",
                 "email_verified": True, "account_status": "active",
             }
-            if not state.get("no_source"):
-                org = destination if state["closed"] else source
-                profile["organization"] = {
-                    "org_id": str(org), "name": "Clinic", "status": "active",
-                    "org_role": "member" if state["closed"] else "owner"}
+            for row in rows():
+                if row["organization_id"] == tenant and row["status"] == "active":
+                    profile["organization"] = {
+                        "org_id": tenant, "name": "Clinic", "status": "active", "org_role": row["org_role"]}
             return httpx.Response(200, json=profile)
         if path == "/me/organizations":
-            if state.get("no_source"):
-                return httpx.Response(200, json={"organizations": []})
-            rows = []
-            if not state["closed"]:
-                rows.append(dict(organization_id=str(source), status="active", org_role="owner"))
-            if state["accepted"] and not state["missing"]:
-                rows.append(dict(organization_id=str(other if state["changed"] else destination),
-                                 status="active", org_role="member"))
-            return httpx.Response(200, json={"organizations": rows})
+            return httpx.Response(200, json={"organizations": rows()})
         if path == "/invites/accept":
             assert not state["accepted"], "A consumed invitation must never be accepted again"
             state["accepted"] = True
@@ -497,6 +539,8 @@ def clinic_transfer(bff, engine, monkeypatch):
                 raise HTTPException(503, "lost acceptance response")
             return httpx.Response(200, json={"user_id": str(user), "org_role": "member"})
         if method == "DELETE" and path == f"/organizations/{source}":
+            if tenant is not None and tenant != str(source):
+                return httpx.Response(404, json={"detail": "Organization not found"})
             if state["fault"] == "close":
                 state["fault"] = None
                 return httpx.Response(503, json={"detail": "offline"})
@@ -628,21 +672,11 @@ def test_clinic_transfer_never_guesses_between_new_memberships(bff, engine, monk
     state = clinic_transfer
     state["fault"] = "accept"
     assert bff.post("/auth-service/invites/accept", json={"token": "invite-secret"}).status_code == 503
-    original = auth.upstream
-
-    def ambiguous(*args, **kwargs):
-        result = original(*args, **kwargs)
-        if args[1] == "/me/organizations":
-            data = result.json()
-            data["organizations"].append(dict(organization_id=str(state["other"]), status="active", org_role="member"))
-            return httpx.Response(200, json=data)
-        return result
-
-    monkeypatch.setattr(auth, "upstream", ambiguous)
+    state["extra"].append(membership(state["other"], "member"))
     assert bff.get("/auth-service/me").status_code == 200
     assert not state["closed"]
     assert pending(engine) is None
-    monkeypatch.setattr(auth, "upstream", original)
+    state["extra"].clear()
     # Dropped for good: a later single membership does not revive the transfer.
     assert bff.get("/auth-service/me").status_code == 200
     assert not state["closed"] and accept_count(state) == 1
@@ -1134,15 +1168,8 @@ def land_two_invites(bff, monkeypatch, state, *, source_confirmed=True):
     leave_unknown(bff, monkeypatch, state)
     leave_unknown(bff, monkeypatch, state, "another-secret")
     state["accepted"] = True
-
-    def both(stub, method, path, body, token):
-        rows = stub(method, path, body, token).json()["organizations"]
-        rows.append(dict(organization_id=str(state["other"]), status="active", org_role="member"))
-        if not source_confirmed:
-            rows = [row for row in rows if row["organization_id"] != str(state["source"])]
-        return httpx.Response(200, json={"organizations": rows})
-
-    override_upstream(monkeypatch, "/me/organizations", both)
+    state["extra"].append(membership(state["other"], "member"))
+    state["hide_source"] = not source_confirmed
 
 
 def fresh_login(bff):
@@ -1242,3 +1269,174 @@ def test_clinic_transfer_resend_of_a_previously_finished_invite(bff, engine, mon
     override_upstream(monkeypatch, "/invites/accept", answer(state, 409))
     assert submit(bff, "old-secret").status_code == 409
     assert pending(engine) is None
+
+
+def add_clinics(state, *roles):
+    ids = [uuid4() for _ in roles]
+    state["extra"] += [membership(clinic, role) for clinic, role in zip(ids, roles, strict=True)]
+    return ids
+
+
+def working_clinic(bff):
+    response = bff.get("/auth-service/me")
+    assert response.status_code == 200, response.text
+    return response.json()["organization"]["org_id"]
+
+
+def created_clinics(state):
+    return state["calls"].count(("POST", "/organizations"))
+
+
+def expire_access(engine):
+    with Session(engine) as db:
+        for row in db.scalars(select(auth.BrowserSession)):
+            row.access_expires = 0
+        db.commit()
+
+
+def test_several_memberships_keep_one_clinic_across_login_expiry_and_refresh(bff, engine, clinic_transfer):
+    state = clinic_transfer
+    add_clinics(state, "member", "owner")  # The source is the oldest owned clinic.
+    source = str(state["source"])
+    assert fresh_login(bff).json()["organization"]["org_id"] == source
+    refreshes = len(state["refreshes"])
+    assert working_clinic(bff) == source and working_clinic(bff) == source
+    assert len(state["refreshes"]) == refreshes  # No selection on every request.
+    expire_access(engine)
+    assert working_clinic(bff) == source
+    assert state["refreshes"][refreshes:] == [source]
+    assert bff.post("/auth-service/auth/refresh").json()["organization"]["org_id"] == source
+    assert fresh_login(bff).json()["organization"]["org_id"] == source
+    writer = staff_request(bff, "POST")
+    auth.require_clinical_access(writer, auth.require_user(writer))
+    assert writer.state.tenant_id == source
+    assert created_clinics(state) == 0
+
+
+@pytest.mark.parametrize("roles", [("member", "viewer"), ()])
+def test_undecidable_or_inactive_memberships_never_create_a_clinic(bff, clinic_transfer, roles):
+    state = clinic_transfer
+    state["closed"] = True
+    add_clinics(state, *roles)
+    if not roles:
+        state["extra"].append(membership(uuid4(), "member", status="deactivated"))
+    refused = fresh_login(bff)
+    assert refused.status_code == 503
+    assert refused.json()["detail"] == (
+        auth.clinic_transfer.CLINIC_UNDECIDED if roles else auth.clinic_transfer.CLINIC_UNCONFIRMED)
+    assert created_clinics(state) == 0
+
+
+@pytest.mark.parametrize("answer_with", [
+    httpx.Response(404, json={"detail": "Not Found"}), httpx.Response(503, json={"detail": "offline"}),
+    httpx.Response(200, json={}), httpx.Response(200, json={"organizations": None}),
+])
+def test_unreadable_membership_list_never_creates_a_clinic(bff, monkeypatch, clinic_transfer, answer_with):
+    state = clinic_transfer
+    add_clinics(state, "member")  # Two memberships: the token is tenant-neutral.
+    override_upstream(monkeypatch, "/me/organizations", lambda *_: answer_with)
+    refused = fresh_login(bff)
+    assert refused.status_code == 503
+    assert refused.json()["detail"] == auth.clinic_transfer.CLINIC_UNREADABLE
+    assert created_clinics(state) == 0
+
+
+def test_unconfirmed_selection_is_refused(bff, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    add_clinics(state, "member")
+
+    def neutral(stub, method, path, body, token):
+        return stub(method, path, {"refresh_token": body["refresh_token"]}, token)
+
+    override_upstream(monkeypatch, "/auth/refresh", neutral)
+    refused = fresh_login(bff)
+    assert refused.status_code == 503
+    assert refused.json()["detail"] == auth.clinic_transfer.CLINIC_UNCONFIRMED
+    assert created_clinics(state) == 0
+
+
+def test_super_admin_without_an_owned_clinic_works_in_the_oldest(bff, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    state["closed"] = True
+    oldest, _newer = add_clinics(state, "member", "viewer")
+
+    def admin(stub, method, path, body, token):
+        data = stub(method, path, body, token).json()
+        return httpx.Response(200, json={**data, "role": "super_admin"})
+
+    override_upstream(monkeypatch, "/me", admin)
+    assert fresh_login(bff).json()["organization"]["org_id"] == str(oldest)
+
+
+def test_completed_transfer_with_other_memberships_stays_in_the_destination(bff, engine, clinic_transfer):
+    state = clinic_transfer
+    add_clinics(state, "member")
+    assert working_clinic(bff) == str(state["source"])
+    assert submit(bff).status_code == 200
+    assert_transfer_rows(engine, state, complete=True)
+    destination = str(state["destination"])
+    assert working_clinic(bff) == destination
+    expire_access(engine)
+    assert working_clinic(bff) == destination
+    assert fresh_login(bff).json()["organization"]["org_id"] == destination
+    assert created_clinics(state) == 0
+
+
+@pytest.mark.parametrize("fault", ["accept", "close", "close_response", "refresh"])
+def test_transfer_recovers_from_a_new_login_with_other_memberships(bff, engine, clinic_transfer, fault):
+    state = clinic_transfer
+    add_clinics(state, "member")
+    state["fault"] = fault
+    assert submit(bff).status_code == 503  # A first submission with a tenant-neutral token.
+    profile = fresh_login(bff)
+    assert profile.status_code == 200, profile.text
+    assert profile.json()["organization"]["org_id"] == str(state["destination"])
+    assert_transfer_rows(engine, state, complete=True)
+    assert accept_count(state) == 1 and created_clinics(state) == 0
+
+
+def test_unknown_outcome_with_other_memberships_stays_in_the_source(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    add_clinics(state, "owner", "member")
+    leave_unknown(bff, monkeypatch, state)
+    source = str(state["source"])
+    assert fresh_login(bff).json()["organization"]["org_id"] == source
+    expire_access(engine)
+    assert working_clinic(bff) == source
+    assert submit(bff).status_code == 200
+    assert_transfer_rows(engine, state, complete=True)
+    assert accept_count(state) == 2 and created_clinics(state) == 0
+
+
+def test_dropped_transfer_selects_the_source_even_when_the_rule_would_not(
+        bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+
+    # An older owned clinic appears: it must not take over from the transfer's source.
+    state["rows_prefix"] = [membership(uuid4(), "owner")]
+    state["accepted"] = True
+    state["extra"].append(membership(state["other"], "member"))
+    assert fresh_login(bff).json()["organization"]["org_id"] == str(state["source"])
+    assert pending(engine) is None and created_clinics(state) == 0
+
+
+def test_older_provider_without_clinic_selection_keeps_its_own(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    stub = auth.upstream
+    refused = []
+
+    def older(method, path, body=None, token=None):
+        if path == "/auth/refresh" and "organization_id" in body:
+            refused.append(body["organization_id"])
+            return httpx.Response(422, json={"detail": "extra_forbidden"})
+        if path == "/me/organizations":
+            return httpx.Response(404, json={"detail": "Not Found"})
+        return stub(method, path, body, token)
+
+    monkeypatch.setattr(auth, "upstream", older)
+    source = str(state["source"])
+    expire_access(engine)
+    assert working_clinic(bff) == source
+    assert refused == [source]
+    assert created_clinics(state) == 0

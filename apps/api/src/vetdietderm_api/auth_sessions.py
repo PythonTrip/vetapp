@@ -1,6 +1,8 @@
 """Opaque staff session storage and serialized token rotation."""
 
+import base64
 import hashlib
+import json
 import secrets
 import time
 from collections.abc import Callable
@@ -44,9 +46,32 @@ def _session_row(db: Session, request: Request) -> BrowserSession:
     return row
 
 
-def _refresh(db: Session, row: BrowserSession, upstream: AuthTransport) -> None:
+def _tenant_claim(token: str) -> str | None:
+    """The clinic named by the current access token.
+
+    Unverified on purpose: it is only sent back as a request, and module-auth
+    checks the membership before it selects that clinic.
+    """
     try:
-        result = upstream("POST", "/auth/refresh", {"refresh_token": row.refresh_token})
+        payload = token.split(".")[1]
+        tenant = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("tenant_id")
+    except (AttributeError, IndexError, ValueError):
+        return None
+    return tenant if isinstance(tenant, str) and tenant else None
+
+
+def _refresh(db: Session, row: BrowserSession, upstream: AuthTransport,
+             organization_id: str | None = None) -> None:
+    # module-auth does not remember the selected clinic: with several memberships a
+    # plain refresh is tenant-neutral, so every rotation names the clinic again.
+    clinic = organization_id or _tenant_claim(row.access_token)
+    body = {"refresh_token": row.refresh_token}
+    try:
+        result = upstream("POST", "/auth/refresh", {**body, "organization_id": clinic} if clinic else body)
+        if clinic and result.status_code in {404, 422}:
+            # Membership gone (404), or an older provider without the field (422).
+            # Both are refused before the refresh token is consumed.
+            result = upstream("POST", "/auth/refresh", body)
     except HTTPException:
         # Timeout may have consumed the one-time token: never reuse it.
         db.delete(row)
@@ -87,15 +112,16 @@ def authenticated_call(
     *,
     open_session: Callable[[], Session],
     upstream: AuthTransport,
+    organization_id: str | None = None,
 ):
     # The row lock only covers token rotation. A fresh access token is copied
     # out and the connection is returned before the protected call, so parallel
     # product reads do not hold pool connections for the duration of /me.
     with _not_yet_applied(), open_session() as db:
         row = _session_row(db, request)
-        refreshed = force_refresh or row.access_expires <= time.time() + 30
+        refreshed = bool(organization_id) or force_refresh or row.access_expires <= time.time() + 30
         if refreshed:
-            _refresh(db, row, upstream)
+            _refresh(db, row, upstream, organization_id)
         token = row.access_token
         db.commit()
     result = upstream(method, path, body, token)

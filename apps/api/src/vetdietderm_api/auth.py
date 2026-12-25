@@ -41,18 +41,23 @@ def csrf(request: Request) -> None:
 
 
 def authenticated_call(request: Request, method: str, path: str, body=None,
-                       force_refresh: bool = False):
+                       force_refresh: bool = False, organization_id: str | None = None):
     if oidc.enabled():
         if method == "GET" and path == "/me":
             return oidc.profile(request, force=force_refresh)
         raise HTTPException(403, "Операция недоступна через Syndex ID")
     return auth_sessions.authenticated_call(
         request, method, path, body, force_refresh, open_session=get_session_factory(), upstream=upstream,
+        organization_id=organization_id,
     )
 
 
 def ensure_clinic(request: Request, profile: dict) -> dict:
-    """Create the doctor's single clinic when a verified profile has no organization."""
+    """Select the doctor's clinic, or create one for a profile with no membership at all.
+
+    module-auth omits the organization both without memberships and with several of
+    them, so only a confirmed empty membership list allows creating a clinic.
+    """
     if profile.get("organization"):
         return profile
     # Serialize provisioning across browser sessions and API processes.
@@ -63,6 +68,11 @@ def ensure_clinic(request: Request, profile: dict) -> dict:
         profile = authenticated_call(request, "GET", "/me")
         if profile.get("organization"):
             return profile
+        listed = clinic_transfer.listed_memberships(request, authenticated_call, clinic_transfer.CLINIC_UNREADABLE)
+        if listed:
+            memberships = clinic_transfer.active_memberships(listed, clinic_transfer.CLINIC_UNREADABLE)
+            clinic = clinic_transfer.choose_clinic(db, memberships, UUID(profile["user_id"]), profile)
+            return clinic_transfer.select_clinic(request, authenticated_call, clinic)
         display_name = profile.get("display_name")
         name = display_name if isinstance(display_name, str) and display_name else profile["email"]
         authenticated_call(request, "POST", "/organizations", {"name": name})
