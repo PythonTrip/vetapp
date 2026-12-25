@@ -66,9 +66,11 @@ export function mergeForms<Form extends object>(base: Form, ours: Form, theirs: 
 export type SaveResult<Form = unknown> = { from: string } & (
   | { encounterId: string; persisted: string; server: ServerVersion<Form> }
   | { error: string; conflict: boolean }
+  /** The draft was checked against the server before saving; `merged` when the server had moved on. */
+  | { merged: { form: Form; server: ServerVersion<Form> } | null }
 );
 
-// A save can finish after its screen is gone, so every mounted screen hears the result.
+// A save can outlive its screen, so every mounted screen hears what it found and did.
 const saveListeners = new Set<(result: SaveResult) => boolean>();
 
 export function onEncounterSaveSettled<Form>(listener: (result: SaveResult<Form>) => boolean) {

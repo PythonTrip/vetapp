@@ -413,6 +413,90 @@ describe("audit clinical regressions", () => {
     expect(await screen.findByDisplayValue(theirs)).toBeInTheDocument();
   });
 
+  // A restored draft whose verification GET is held, after another device changed the complaint.
+  async function verifying() {
+    const visitServer = serverVisit();
+    const { server, write, openFromSchedule } = visitServer;
+    const { slotB } = twoSlots();
+    const linked = { ...slotB, uuid: "slot-a", patient_uuid: patient.uuid, patient, encounter_uuid: "visit-a", starts_at: appointment.starts_at } as AppointmentRecord;
+    vi.mocked(appointmentsApi.get).mockImplementation(async (id) => id === linked.uuid ? linked : slotB);
+    openFromSchedule();
+    expect(await screen.findByDisplayValue("Saved A")).toBeInTheDocument();
+    typeRecommendations("My advice");
+    cleanup();
+    write({ chief_complaint: "Other device" });
+    const open = () => setup(<EncounterWorkspace initialAppointmentId={linked.uuid} />, [linked, slotB]);
+    open();
+    expect(await screen.findByDisplayValue("My advice")).toBeInTheDocument();
+    let respond!: () => void;
+    const reads = vi.mocked(encountersApi.get).mock.calls.length;
+    vi.mocked(encountersApi.get).mockImplementationOnce(() => new Promise((resolve) => { respond = () => resolve(server.record); }));
+    await waitFor(() => expect(encountersApi.get).toHaveBeenCalledTimes(reads + 1), { timeout: 3000 });
+    return { ...visitServer, open, respond: () => respond() };
+  }
+
+  it.each(["leaving and returning", "a remount"])("keeps the other device's change across %s during the check", async (kind) => {
+    const { server, update, respond, open } = await verifying();
+    if (kind === "a remount") {
+      cleanup();
+      open();
+    } else {
+      await leaveAndReturn();
+    }
+    expect(await screen.findByDisplayValue("My advice")).toBeInTheDocument();
+    respond();
+    expect(await screen.findByDisplayValue("Other device")).toBeInTheDocument();
+    await pause();
+    expect(server.record).toMatchObject({ chief_complaint: "Other device", recommendations: "My advice" });
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps text typed during the check together with the other device's change", async () => {
+    const { update, respond } = await verifying();
+    fireEvent.change(screen.getByLabelText("Что проверить"), { target: { value: "Typed meanwhile" } });
+    respond();
+    await waitFor(() => expect(update).toHaveBeenCalled());
+    expect(update).toHaveBeenNthCalledWith(1, "visit-a", expect.objectContaining({
+      chief_complaint: "Other device", recommendations: "My advice", follow_up_task: "Typed meanwhile",
+    }));
+    expect(await screen.findByDisplayValue("Other device")).toBeInTheDocument();
+    await pause();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("raises the conflict when text typed during the check clashes", async () => {
+    const { update, respond } = await verifying();
+    typeComplaint("Mine");
+    respond();
+    expect(await screen.findByRole("alert")).toHaveTextContent("изменён в другом месте");
+    await pause();
+    expect(update).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Жалоба")).toHaveValue("Mine");
+    expect(screen.getByRole("button", { name: "Завершить" })).toBeDisabled();
+  });
+
+  it.each([false, true])("sends text typed during a PATCH once more, without a false conflict (remount: %s)", async (remount) => {
+    const { server, write, update, openFromSchedule } = serverVisit();
+    let respond!: () => void;
+    update.mockImplementationOnce((_, body) => new Promise((resolve) => { respond = () => resolve(write(body)); }));
+    openFromSchedule();
+    expect(await screen.findByDisplayValue("Saved A")).toBeInTheDocument();
+    typeRecommendations("First");
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    if (remount) {
+      cleanup();
+      openFromSchedule();
+      expect(await screen.findByDisplayValue("First")).toBeInTheDocument();
+    }
+    typeComplaint("Second");
+    respond();
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await pause();
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(server.record).toMatchObject({ chief_complaint: "Second", recommendations: "First" });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   const openWalkIn = (visits?: () => Promise<EncounterRecord[]>) =>
     setup(<EncounterWorkspace initialPatientId={patient.uuid} />, [], visits);
 

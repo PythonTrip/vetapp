@@ -268,6 +268,15 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
       setSaveState("error");
       return true;
     }
+    if ("merged" in result) {
+      // The base moves only together with the form that already holds the merge.
+      if (result.merged) {
+        serverVersion.current = result.merged.server;
+        setForm(result.merged.form);
+      }
+      unverified.current = false;
+      return true;
+    }
     // Also adopts a visit created by a screen that has since been closed.
     screenScope.current = `visit:${result.encounterId}`;
     serverVersion.current = result.server;
@@ -462,21 +471,19 @@ export function EncounterWorkspace({ initialAppointmentId, initialPatientId, ini
         if (staffSession() !== owner) return;
         queryClient.setQueryData(["encounter", record.uuid], record);
         const { known } = target;
+        // The stored draft holds the latest text, whichever screen typed it.
+        const draft = encounterDraft<EncounterForm>(scope);
+        if (!draft) return;
+        let merged: { form: EncounterForm; server: ServerVersion<EncounterForm> } | null = null;
         if (known && Date.parse(record.updated_at) > Date.parse(known.updatedAt)) {
-          const theirs = versionOf(record);
-          const merged = mergeForms(known.form, target.form, theirs.form);
-          if (!merged) throw new ApiError(CHANGED_ELSEWHERE, 409);
-          outgoing = merged;
-          const draft = encounterDraft<EncounterForm>(scope);
-          if (draft) putEncounterDraft(scope, {
-            ...draft, server: theirs, form: mergeForms(known.form, draft.form, theirs.form) ?? draft.form,
-          });
-          if (screenScope.current === scope && isCurrent()) {
-            serverVersion.current = theirs;
-            setForm((current) => mergeForms(known.form, current, theirs.form) ?? current);
-          }
+          const server = versionOf(record);
+          const form = mergeForms(known.form, draft.form, server.form);
+          if (!form) throw new ApiError(CHANGED_ELSEWHERE, 409);
+          merged = { form, server };
+          outgoing = form;
+          putEncounterDraft(scope, { ...draft, ...merged });
         }
-        if (isCurrent()) unverified.current = false;
+        settleEncounterSave({ from: scope, merged });
       }
       const sent = JSON.stringify(outgoing);
       const payload: EncounterWrite = {
