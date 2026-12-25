@@ -1,11 +1,14 @@
 """Boundary tests use an isolated SQLite store and a deterministic auth authority."""
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session, sessionmaker
@@ -30,11 +33,27 @@ def jsonb_sqlite(_type, _compiler, **_kw):
 
 
 @pytest.fixture
-def engine():
-    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    Base.metadata.create_all(engine)
-    yield engine
-    engine.dispose()
+def engine(request):
+    if getattr(request, "param", None) != "postgresql":
+        engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+        Base.metadata.create_all(engine)
+        yield engine
+        engine.dispose()
+        return
+    url = request.getfixturevalue("disposable_postgres_url")
+    schema = f"invite_{uuid4().hex}"
+    admin = create_engine(url)
+    with admin.begin() as connection:
+        connection.execute(text(f"CREATE SCHEMA {schema}"))
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        Base.metadata.create_all(engine)
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        admin.dispose()
 
 
 def scoped(engine, tenant, user):
@@ -924,7 +943,8 @@ def test_clinic_transfer_unknown_outcome_keeps_source_read_only(bff, engine, mon
     with pytest.raises(HTTPException) as refused:
         auth.require_user(staff_request(bff, "POST"))
     assert refused.value.status_code == 503
-    repeated = bff.post("/auth-service/invites/accept", json={"token": "invite-secret"})
+    # Without a token this is not a submission: nothing is sent.
+    repeated = bff.post("/auth-service/invites/accept", json={})
     assert repeated.status_code == 503
     assert "ещё не подтверждено" in repeated.json()["detail"]
     assert state["calls"].count(("POST", "/invites/accept")) == 1
@@ -952,3 +972,218 @@ def test_clinic_transfer_unknown_outcome_needs_confirmed_source(bff, engine, mon
     monkeypatch.setattr(auth, "upstream", without_memberships)
     assert bff.get("/auth-service/me").status_code == 503
     assert_transfer_rows(engine, state, complete=False)
+
+
+def submit(bff, token="invite-secret"):
+    return bff.post("/auth-service/invites/accept", json={"token": token})
+
+
+def accept_count(state):
+    return state["calls"].count(("POST", "/invites/accept"))
+
+
+def pending(engine):
+    with Session(engine) as db:
+        return db.scalar(select(auth.ClinicInviteTransfer).where(auth.ClinicInviteTransfer.phase != "done"))
+
+
+def override_upstream(monkeypatch, path, handler):
+    stub = auth.upstream
+
+    def remote(method, requested, body=None, token=None):
+        if requested == path:
+            return handler(stub, method, requested, body, token)
+        return stub(method, requested, body, token)
+
+    monkeypatch.setattr(auth, "upstream", remote)
+    return stub
+
+
+def answer(state, status):
+    def handler(stub, method, path, body, token):
+        state["calls"].append((method, path))
+        return httpx.Response(status, json={"detail": "refused"})
+
+    return handler
+
+
+def leave_unknown(bff, monkeypatch, state, token="invite-secret"):
+    """Submit once with a lost response that the provider never applied."""
+    stub = fail_accept_transport(monkeypatch, state, httpx.ReadTimeout)
+    assert submit(bff, token).status_code == 503
+    monkeypatch.setattr(auth, "upstream", stub)
+
+
+@pytest.mark.parametrize("failure", [500, 503, httpx.ReadTimeout])
+@pytest.mark.parametrize("moment", ["before_accept", "after_401"])
+def test_clinic_transfer_refresh_failure_is_not_an_unknown_accept(
+        bff, engine, monkeypatch, clinic_transfer, moment, failure):
+    state = clinic_transfer
+    stub = auth.upstream
+
+    def expire_access():
+        with Session(engine) as db:
+            db.scalar(select(auth.BrowserSession)).access_expires = 0
+            db.commit()
+
+    def remote(method, path, body=None, token=None):
+        if path == "/auth/refresh":
+            if failure is httpx.ReadTimeout:
+                raise HTTPException(503, "offline") from httpx.ReadTimeout("offline")
+            return httpx.Response(failure, json={"detail": "offline"})
+        if path == "/invites/accept":
+            state["calls"].append((method, path))
+            return httpx.Response(401, json={"detail": "expired"})
+        result = stub(method, path, body, token)
+        if path == "/me/organizations" and moment == "before_accept":
+            expire_access()
+        return result
+
+    monkeypatch.setattr(auth, "upstream", remote)
+    assert submit(bff).status_code >= 500
+    assert accept_count(state) == (1 if moment == "after_401" else 0)
+    assert pending(engine) is None
+
+
+@pytest.mark.parametrize("token", ["invite-secret", "another-secret"])
+def test_clinic_transfer_explicit_resend_succeeds(bff, engine, monkeypatch, clinic_transfer, token):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    assert bff.get("/auth-service/me").status_code == 200
+    assert accept_count(state) == 1
+    assert submit(bff, token).status_code == 200
+    assert accept_count(state) == 2
+    assert_transfer_rows(engine, state, complete=True)
+    with Session(engine) as db:
+        row = db.scalar(select(auth.ClinicInviteTransfer))
+        assert row.invite_hash == hashlib.sha256(token.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 409, 422])
+def test_clinic_transfer_refused_resend_restores_the_source(bff, engine, monkeypatch, clinic_transfer, status):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    override_upstream(monkeypatch, "/invites/accept", answer(state, status))
+    assert submit(bff).status_code == status
+    assert pending(engine) is None
+    assert auth.require_user(staff_request(bff, "POST"))["organization"]["org_id"] == str(state["source"])
+
+
+def test_clinic_transfer_refused_resend_finishes_a_late_landing(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+
+    def already_used(stub, method, path, body, token):
+        state["accepted"] = True  # The first request lands while the second is in flight.
+        return answer(state, 409)(stub, method, path, body, token)
+
+    override_upstream(monkeypatch, "/invites/accept", already_used)
+    assert submit(bff).status_code == 200
+    assert_transfer_rows(engine, state, complete=True)
+
+
+def test_clinic_transfer_submission_after_late_landing_does_not_resend(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    state["accepted"] = True
+    assert submit(bff, "another-secret").status_code == 200
+    assert accept_count(state) == 1
+    assert_transfer_rows(engine, state, complete=True)
+
+
+def test_clinic_transfer_second_unknown_outcome_stays_resubmittable(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    leave_unknown(bff, monkeypatch, state, "another-secret")
+    assert pending(engine).invite_hash == hashlib.sha256(b"another-secret").hexdigest()
+    assert submit(bff, "another-secret").status_code == 200
+    assert accept_count(state) == 3
+    assert_transfer_rows(engine, state, complete=True)
+
+
+@pytest.mark.parametrize("outcome", [401, 429, httpx.ConnectError])
+def test_clinic_transfer_unprocessed_resend_keeps_the_earlier_attempt(
+        bff, engine, monkeypatch, clinic_transfer, outcome):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    if outcome is httpx.ConnectError:
+        fail_accept_transport(monkeypatch, state, outcome)
+    else:
+        override_upstream(monkeypatch, "/invites/accept", answer(state, outcome))
+    assert submit(bff).status_code == (503 if outcome is httpx.ConnectError else outcome)
+    assert pending(engine).phase == "accepting"
+
+
+def test_clinic_transfer_resend_still_requires_an_empty_clinic(bff, engine, monkeypatch, clinic_transfer):
+    from vetdietderm_api.owners.models import OwnerAccount
+
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    with Session(engine) as db:
+        db.add(OwnerAccount(name="Late owner", phone="1", tenant_id=state["source"]))
+        db.commit()
+    refused = submit(bff)
+    assert refused.status_code == 409 and refused.json()["detail"] == auth.EMPTY_CLINIC_REFUSAL
+    assert accept_count(state) == 1
+    assert pending(engine) is None
+
+
+def test_clinic_transfer_two_landed_invites_can_be_abandoned(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    state["accepted"] = True
+
+    def both(stub, method, path, body, token):
+        data = stub(method, path, body, token).json()
+        data["organizations"].append(dict(organization_id=str(state["other"]), status="active", org_role="member"))
+        return httpx.Response(200, json=data)
+
+    override_upstream(monkeypatch, "/me/organizations", both)
+    assert bff.get("/auth-service/me").status_code == 503
+    assert pending(engine) is not None
+    abandoned = submit(bff, "another-secret")
+    assert abandoned.status_code == 409 and "перенос отменён" in abandoned.json()["detail"]
+    assert accept_count(state) == 1
+    assert not any(method == "DELETE" for method, _path in state["calls"])
+    assert pending(engine) is None
+    assert bff.get("/auth-service/me").json()["organization"]["org_id"] == str(state["source"])
+
+
+@pytest.mark.parametrize("engine", ["postgresql"], indirect=True)
+def test_clinic_transfer_concurrent_resubmissions_send_once(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    sending, release = Event(), Event()
+
+    def slow_lost_response(stub, method, path, body, token):
+        state["calls"].append((method, path))
+        sending.set()
+        assert release.wait(20)
+        raise HTTPException(503, "offline") from httpx.ReadTimeout("offline")
+
+    override_upstream(monkeypatch, "/invites/accept", slow_lost_response)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(submit, bff)
+        try:
+            assert sending.wait(20)
+            second = pool.submit(submit, bff).result(timeout=20)
+        finally:
+            release.set()
+        assert first.result(timeout=20).status_code == 503
+    assert second.status_code == 409 and second.json()["detail"] == auth.clinic_transfer.TRANSFER_IN_PROGRESS
+    assert accept_count(state) == 2  # The original attempt and one resubmission.
+    assert pending(engine).phase == "accepting"
+    assert bff.get("/auth-service/me").status_code == 200
+
+
+def test_clinic_transfer_resend_of_a_previously_finished_invite(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    with Session(engine) as db:
+        db.add(auth.ClinicInviteTransfer(
+            user_id=state["user"], invite_hash=hashlib.sha256(b"old-secret").hexdigest(),
+            source_id=uuid4(), membership_ids=[], phase="done"))
+        db.commit()
+    leave_unknown(bff, monkeypatch, state)
+    override_upstream(monkeypatch, "/invites/accept", answer(state, 409))
+    assert submit(bff, "old-secret").status_code == 409
+    assert pending(engine) is None

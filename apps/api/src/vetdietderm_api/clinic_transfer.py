@@ -25,11 +25,22 @@ EMPTY_CLINIC_REFUSAL = (
 OWNER_REQUIRED = "Закрыть прежнюю клинику может только её владелец"
 TRANSFER_RETRY = "Перенос клиники не завершён. Повторите запрос после восстановления доступа к клинике приглашения"
 TRANSFER_UNCONFIRMED = (
-    "Принятие приглашения ещё не подтверждено. Прежняя клиника доступна только для просмотра. "
-    "Повторите запрос позже, чтобы проверить перенос"
+    "Принятие приглашения ещё не подтверждено. Прежняя клиника пока доступна только для просмотра. "
+    "Отправьте приглашение ещё раз: сначала проверим, состоите ли вы уже в новой клинике"
 )
-# The invite was not consumed: the provider refused, or the connection was never opened.
-REFUSED_STATUSES = {400, 401, 403, 404, 409, 422, 429}
+TRANSFER_AMBIGUOUS = (
+    "Найдено несколько новых клиник, перенос не выполнен. "
+    "Отправьте приглашение ещё раз, чтобы отменить незавершённый перенос и вернуться к прежней клинике"
+)
+TRANSFER_ABANDONED = (
+    "Найдено несколько новых клиник, поэтому перенос отменён. Прежняя клиника и её данные не изменены"
+)
+TRANSFER_IN_PROGRESS = "Приглашение уже обрабатывается. Подождите немного и отправьте его ещё раз"
+# The provider rejected this invite itself. After an earlier unknown outcome this can
+# also mean that the earlier accept has landed, so membership is checked once more.
+INVITE_REFUSALS = {400, 403, 404, 409, 422}
+# The request was not processed: the session or the rate limit stopped it.
+REFUSED_STATUSES = INVITE_REFUSALS | {401, 429}
 UNSENT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
@@ -76,6 +87,18 @@ def transfer_memberships(request: Request, authenticated_call: AuthenticatedCall
         raise HTTPException(503, TRANSFER_RETRY) from exc
 
 
+def check_may_close(db, memberships: dict[UUID, dict], source: UUID, user: UUID, profile: dict) -> None:
+    """Refuse an invite unless the source clinic is empty and this user may close it."""
+    check_empty_clinic(db, source, user)
+    if source not in memberships or (memberships[source]["org_role"] != "owner"
+                                      and profile.get("role") != "super_admin"):
+        raise HTTPException(409, OWNER_REQUIRED)
+
+
+def added_memberships(transfer: ClinicInviteTransfer, memberships: dict[UUID, dict]) -> set[UUID]:
+    return set(memberships) - {UUID(value) for value in transfer.membership_ids}
+
+
 def clinic_invite_transfer(
     request: Request,
     profile: dict,
@@ -102,6 +125,12 @@ def clinic_invite_transfer(
                 ClinicInviteTransfer.phase != "done",
             )) is None:
                 return None
+            # A submission that overlaps another one is turned away: waiting here would
+            # send the invite a second time if the first outcome stayed unknown.
+            if postgresql and fingerprint and not guard.scalar(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": f"vetapp:invite:{user}"}):
+                raise HTTPException(409, TRANSFER_IN_PROGRESS)
             if postgresql:
                 guard.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                               {"key": f"vetapp:clinic:{user}"})
@@ -118,6 +147,7 @@ def clinic_invite_transfer(
                             "org_role": transfer_memberships(request, authenticated_call).get(transfer.destination_id, {}).get("org_role")}
 
                 memberships = transfer_memberships(request, authenticated_call)
+                send = resend = False
                 if transfer is None:
                     if not fingerprint:
                         raise HTTPException(422, "Не указан токен приглашения")
@@ -133,38 +163,77 @@ def clinic_invite_transfer(
                         accepted = authenticated_call(request, "POST", "/invites/accept", {"token": token})
                         authenticated_call(request, "GET", "/me", force_refresh=True)
                         return accepted
-                    check_empty_clinic(db, source, user)
-                    if source not in memberships or (memberships[source]["org_role"] != "owner"
-                                                      and profile.get("role") != "super_admin"):
-                        raise HTTPException(409, OWNER_REQUIRED)
+                    check_may_close(db, memberships, source, user, profile)
                     transfer = ClinicInviteTransfer(user_id=user, invite_hash=fingerprint, source_id=source,
                                                    membership_ids=sorted(map(str, memberships)), phase="accepting")
                     db.add(transfer)
                     db.commit()  # Durable before the invite can be consumed.
+                    send = True
+                elif (fingerprint and transfer.phase == "accepting" and transfer.source_id in memberships
+                        and not added_memberships(transfer, memberships)):
+                    # Only an explicit submission repeats an accept with an unknown outcome.
+                    try:
+                        check_may_close(db, memberships, transfer.source_id, user, profile)
+                    except HTTPException:
+                        db.delete(transfer)  # Nothing is sent; the source clinic is usable again.
+                        db.commit()
+                        raise
+                    if transfer.invite_hash != fingerprint:
+                        finished = db.get(ClinicInviteTransfer, (user, fingerprint))
+                        if finished is not None:
+                            db.delete(finished)
+                            db.flush()
+                        transfer.invite_hash = fingerprint  # The source and baseline stay.
+                        db.commit()
+                    send = resend = True
+
+                if send:
                     try:
                         authenticated_call(request, "POST", "/invites/accept", {"token": token})
-                    except HTTPException as exc:
-                        if exc.status_code in REFUSED_STATUSES or isinstance(exc.__cause__, UNSENT_ERRORS):
+                    except Exception as exc:
+                        status = exc.status_code if isinstance(exc, HTTPException) else None
+                        unsent = (getattr(exc, "request_not_applied", False)
+                                  or isinstance(exc.__cause__, UNSENT_ERRORS))
+                        if not resend and (unsent or status in REFUSED_STATUSES):
                             # No membership was created, so the user may submit again.
                             db.delete(transfer)
                             db.commit()
                             raise
-                        raise HTTPException(503, TRANSFER_RETRY) from exc
-                    transfer.phase = "accepted"
-                    db.commit()
-                    memberships = transfer_memberships(request, authenticated_call)
+                        if resend and (unsent or status in {401, 429}):
+                            raise  # Says nothing about the earlier attempt: keep it.
+                        if not (resend and status in INVITE_REFUSALS):
+                            raise HTTPException(503, TRANSFER_UNCONFIRMED) from exc
+                        memberships = transfer_memberships(request, authenticated_call)
+                        if not added_memberships(transfer, memberships):
+                            if transfer.source_id not in memberships:
+                                raise HTTPException(503, TRANSFER_UNCONFIRMED) from exc
+                            db.delete(transfer)
+                            db.commit()
+                            raise
+                    else:
+                        transfer.phase = "accepted"
+                        db.commit()
+                        memberships = transfer_memberships(request, authenticated_call)
 
                 if transfer.destination_id is None:
-                    added = set(memberships) - {UUID(value) for value in transfer.membership_ids}
+                    added = added_memberships(transfer, memberships)
                     if (not added and transfer.phase == "accepting" and transfer.source_id in memberships):
-                        # The outcome is unknown: never resend. Until the provider shows a new
-                        # membership, the confirmed source clinic stays readable.
+                        # The outcome is unknown: never resend on other requests. Until the
+                        # provider shows a new membership, the source clinic stays readable.
                         org = profile.get("organization") or {}
                         if (body is None and request.method in {"GET", "HEAD", "OPTIONS"}
                                 and org.get("org_id") == str(transfer.source_id)):
                             return None
                         raise HTTPException(503, TRANSFER_UNCONFIRMED)
-                    if len(added) != 1:
+                    if len(added) > 1:
+                        # An old and a new invite can both land. The destination is never
+                        # guessed: the next submission drops the transfer and moves nothing.
+                        if fingerprint and not send:
+                            db.delete(transfer)
+                            db.commit()
+                            raise HTTPException(409, TRANSFER_ABANDONED)
+                        raise HTTPException(503, TRANSFER_AMBIGUOUS)
+                    if not added:
                         raise HTTPException(503, TRANSFER_RETRY)
                     transfer.destination_id = added.pop()
                     transfer.phase = "accepted"

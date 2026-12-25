@@ -4,6 +4,7 @@ import hashlib
 import secrets
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Protocol
 
 import httpx
@@ -67,6 +68,16 @@ def _drop_session(open_session: Callable[[], Session], request: Request) -> None
             db.commit()
 
 
+@contextmanager
+def _not_yet_applied():
+    """Mark a failure that left the protected request unsent, or answered only with 401."""
+    try:
+        yield
+    except Exception as exc:
+        exc.request_not_applied = True
+        raise
+
+
 def authenticated_call(
     request: Request,
     method: str,
@@ -80,7 +91,7 @@ def authenticated_call(
     # The row lock only covers token rotation. A fresh access token is copied
     # out and the connection is returned before the protected call, so parallel
     # product reads do not hold pool connections for the duration of /me.
-    with open_session() as db:
+    with _not_yet_applied(), open_session() as db:
         row = _session_row(db, request)
         refreshed = force_refresh or row.access_expires <= time.time() + 30
         if refreshed:
@@ -89,7 +100,7 @@ def authenticated_call(
         db.commit()
     result = upstream(method, path, body, token)
     if result.status_code == 401 and not refreshed:
-        with open_session() as db:
+        with _not_yet_applied(), open_session() as db:
             row = _session_row(db, request)
             _refresh(db, row, upstream)
             token = row.access_token
