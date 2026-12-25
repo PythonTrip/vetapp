@@ -9,16 +9,17 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from tests.postgres_auth_stub import CLINIC_ID, CSRF, sign_in_staff
 from vetdietderm_api.bot_builder_gateway import BuilderGateway
-from vetdietderm_api.db import get_session_factory
+from vetdietderm_api.db import get_engine, get_session_factory
 from vetdietderm_api.messaging.content import CONVERSATION_MAX_BYTES
 from vetdietderm_api.messaging.models import ConversationMessage
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_secret
 from vetdietderm_api.owners.models import ClinicBot
+from vetdietderm_api.telegram import worker
 from vetdietderm_api.settings import get_settings
 from vetdietderm_api.telegram.models import TelegramUpdate
 
@@ -211,6 +212,7 @@ def test_builder_resumes_in_the_same_app_after_lease_loss(api_app, postgres_admi
         wait_until(lambda: status() == "complete", "The pending update was not processed")
         assert client.get("/ready").status_code == 200
         assert app.state.workers is not old_workers
+        assert not app.state.queue_failing.is_set()
         assert not any(worker.done() for worker in app.state.workers)
         assert len(leases) == 2
     assert all(connection.closed for connection, _ in leases)
@@ -265,3 +267,54 @@ def test_builder_releases_a_lease_acquired_during_shutdown(api_app, postgres_adm
     assert app.state.workers is old_workers
     with postgres_admin.begin() as db:
         assert db.exec_driver_sql(f"SELECT pg_try_advisory_xact_lock({LEASE_KEY})").scalar_one()
+
+
+@pytest.mark.parametrize("broken_write", [
+    # Every queue update fails, also on an empty queue: recovery cannot pass.
+    "FOR EACH STATEMENT",
+    # The claim passes, then neither result write does.
+    "FOR EACH ROW WHEN (NEW.transport_status <> 'claimed')",
+])
+def test_builder_is_not_ready_while_queue_writes_fail(api_app, monkeypatch, broken_write):
+    from vetdietderm_bot_builder import main
+
+    leases = track_leases(monkeypatch, main)
+    monkeypatch.setattr(worker, "RETRY_DELAY_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "MAX_RETRY_DELAY_SECONDS", 0.05)
+    pending = TelegramUpdate(
+        uuid=uuid4(), clinic_id=uuid4(), integration_id=uuid4(),
+        bot_id=1, update_id=1, update_kind="message", payload={},
+    )
+    with get_session_factory().begin() as db:
+        db.add(pending)
+        db.flush()
+        db.execute(text(
+            "CREATE FUNCTION refuse_write() RETURNS trigger LANGUAGE plpgsql "
+            "AS $$ BEGIN RAISE EXCEPTION 'private detail'; END $$"
+        ))
+        db.execute(text(
+            f"CREATE TRIGGER refuse_write BEFORE UPDATE ON telegram_updates {broken_write} "
+            "EXECUTE FUNCTION refuse_write()"
+        ))
+
+    app = main.create_app()
+    with TestClient(app) as client:
+        workers = app.state.workers
+        wait_until(lambda: client.get("/ready").status_code == 503, "A failing queue stayed ready")
+        refused = client.get("/ready")
+        assert "private" not in refused.text and "telegram" not in refused.text.lower()
+        sleep(0.2)
+        assert client.get("/ready").status_code == 503
+        assert not any(task.done() for task in workers)
+
+        with get_engine().begin() as db:
+            db.execute(text("DROP TRIGGER refuse_write ON telegram_updates"))
+        wait_until(lambda: client.get("/ready").status_code == 200, "The queue did not become ready")
+
+        def status():
+            with get_session_factory()() as db:
+                return db.get(TelegramUpdate, pending.uuid).transport_status
+
+        wait_until(lambda: status() == "complete", "The pending update was not processed")
+        assert app.state.workers is workers
+        assert len(leases) == 1

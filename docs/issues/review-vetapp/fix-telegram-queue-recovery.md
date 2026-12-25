@@ -48,3 +48,12 @@ context: M
 - test_telegram_claim_retry и test_telegram_worker: 9 passed; test_bot_builder с обрывом соединения через pg_terminate_backend: 4 passed.
 - Не проверялись: полная остановка сервера PostgreSQL и контейнер Docker.
 - Замечание для ревью: /ready остаётся 200, пока запись в очередь повторяется при живой блокировке.
+
+## Review Findings
+
+Общее ревью 8ecf256..a265742, исправление разрешил оператор 2026-12-25 сверх обычного повтора.
+
+- **R3** · `apps/api/src/vetdietderm_api/telegram/worker.py:110`. Пока операции очереди непрерывно не удаются, `/ready` отвечает 503; после первой успешной операции снова 200. Обработка при этом продолжает повторы.
+- **R4** · `docs/architecture/telegram-bot-builder.md:74`. Описать автоматическое восстановление блокировки и поведение `/ready`.
+
+**Исправлено (R3, R4):** test_telegram_claim_retry и test_telegram_worker: 9 passed, test_bot_builder: 6 passed на 83a26b5 (dirty). Отказ записи воспроизведён триггером PostgreSQL. Заполненный диск, перезапуск сервера PostgreSQL и контейнер не проверялись. Встроенный режим API по-прежнему проверяет в /ready только БД.

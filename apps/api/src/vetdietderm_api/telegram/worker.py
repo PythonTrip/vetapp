@@ -93,23 +93,33 @@ async def _transaction[T](operation: Callable[..., T], *args: object) -> T:
         raise
 
 
-async def _retrying[T](stage: str, operation: Callable[..., T], *args: object) -> T:
-    """Run a queue transaction until it succeeds; cancellation ends the wait at once."""
+async def _retrying[T](failing: asyncio.Event, stage: str, operation: Callable[..., T], *args: object) -> T:
+    """Run a queue transaction until it succeeds; cancellation ends the wait at once.
+
+    `failing` is set from the first error until the operation goes through.
+    """
     delay = RETRY_DELAY_SECONDS
     while True:
         try:
-            return await _transaction(operation, *args)
+            result = await _transaction(operation, *args)
         except Exception as exc:
+            failing.set()
             logger.warning("Telegram queue {} failed ({}), retrying in {} seconds", stage, type(exc).__name__, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, MAX_RETRY_DELAY_SECONDS)
+        else:
+            failing.clear()
+            return result
 
 
 @logger.catch
-async def run_worker() -> None:
-    await _retrying("recovery", release_abandoned_claims)
+async def run_worker(failing: asyncio.Event | None = None) -> None:
+    """Process the queue; the caller reads `failing` to report readiness."""
+    if failing is None:
+        failing = asyncio.Event()
+    await _retrying(failing, "recovery", release_abandoned_claims)
     while True:
-        uuid = await _retrying("claim", claim_next)
+        uuid = await _retrying(failing, "claim", claim_next)
         if uuid is None:
             await asyncio.sleep(1)
             continue
@@ -120,5 +130,5 @@ async def run_worker() -> None:
             error = type(exc).__name__
             # Only a still claimed row counts: a commit whose reply was lost
             # must not spend a second attempt when this write is repeated.
-            attempts = await _retrying("failure record", record_transport_failure, uuid, ("claimed",))
+            attempts = await _retrying(failing, "failure record", record_transport_failure, uuid, ("claimed",))
             logger.warning("Telegram transport failed ({}) for update {} (attempt count {})", error, uuid, attempts)

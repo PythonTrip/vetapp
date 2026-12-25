@@ -45,8 +45,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await run_in_threadpool(repair_callback_subscriptions)
 
     def start_workers() -> None:
-        app.state.workers = [asyncio.create_task(run()) for run in (
-            run_worker, run_business_worker, run_delivery_worker, run_draft_file_sweeper,
+        # A new flag per set of workers: a stopped queue worker leaves nothing behind.
+        app.state.queue_failing = asyncio.Event()
+        app.state.workers = [asyncio.create_task(run) for run in (
+            run_worker(app.state.queue_failing), run_business_worker(), run_delivery_worker(),
+            run_draft_file_sweeper(),
         )]
 
     start_workers()
@@ -145,7 +148,12 @@ def create_app() -> FastAPI:
 
     @app.get("/ready", tags=["health"])
     async def ready(request: Request) -> dict[str, str]:
-        if not await request.app.state.check_lease() or any(worker.done() for worker in request.app.state.workers):
+        # One failed queue write is enough: Compose needs five failed checks, 15 s apart.
+        if (
+            not await request.app.state.check_lease()
+            or any(worker.done() for worker in request.app.state.workers)
+            or request.app.state.queue_failing.is_set()
+        ):
             raise HTTPException(503, "Bot worker unavailable")
         return {"status": "ok"}
 
