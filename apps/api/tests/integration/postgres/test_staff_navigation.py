@@ -2,6 +2,7 @@ import json
 import time
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from email import policy
 from email.parser import BytesParser
@@ -11,6 +12,7 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from tests.integration.postgres.test_conversation_intake import queue_update
 from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS
@@ -253,6 +255,161 @@ def test_staff_attachment_and_concurrent_claim(connected, monkeypatch):
     assert staff_telegram.deliver_notice(factory)
     assert sent[-1][:2] == (winner_chat, "Следующее сообщение")
     assert not staff_telegram.deliver_notice(factory)
+
+
+@pytest.fixture
+def pending_staff_notice(connected, monkeypatch):
+    factory, sent = connected
+    user = UUID(STAFF_IDS["owner@example.test"])
+    monkeypatch.setattr("vetdietderm_api.auth.clinic_members", lambda *_: [
+        {"user_id": str(user), "org_role": "member"},
+    ])
+    with factory.begin() as db:
+        db.add(StaffTelegram(
+            clinic_id=UUID(CLINIC_ID), user_id=user, bot_id=4321, chat_id=77,
+            linked_at=utc_now(), preferences={"new": True},
+        ))
+    receive(1, "Вопрос клиента")
+    return factory, sent
+
+
+@pytest.mark.parametrize("reassigned", [False, True])
+def test_staff_notice_recovers_after_preparation_failure(pending_staff_notice, monkeypatch, reassigned):
+    factory, sent = pending_staff_notice
+
+    def stop_during_preparation(*_):
+        raise RuntimeError("interrupted before transport")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(staff_telegram, "active_member", stop_during_preparation)
+        with pytest.raises(RuntimeError, match="interrupted before transport"):
+            staff_telegram.deliver_notice(factory)
+    with factory.begin() as db:
+        notice = db.scalar(select(StaffNotice))
+        assert notice.due_at is not None
+        assert notice.telegram_message_id is None
+        if reassigned:
+            db.scalar(select(ClinicConversation)).assignee_user_id = UUID(STAFF_IDS["editor@example.test"])
+    assert not sent
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        attempts = [executor.submit(staff_telegram.deliver_notice, factory) for _ in range(2)]
+        assert sorted(attempt.result(timeout=10) for attempt in attempts) == [False, True]
+    assert [entry[:2] for entry in sent] == ([] if reassigned else [(77, "Вопрос клиента")])
+    with factory() as db:
+        notice = db.scalar(select(StaffNotice))
+        assert notice.due_at is None
+        assert notice.telegram_message_id == (None if reassigned else 801)
+
+
+@pytest.mark.parametrize("stop_worker", [False, True])
+def test_staff_notice_is_not_retried_after_ambiguous_transport(pending_staff_notice, monkeypatch, stop_worker):
+    factory, _ = pending_staff_notice
+    requests = []
+
+    def accept_without_response(*args, **kwargs):
+        with factory() as db:
+            assert db.scalar(select(StaffNotice.due_at)) is None
+        requests.append(kwargs["json"]["chat_id"])
+        if stop_worker:
+            raise RuntimeError("worker stopped after Telegram accepted request")
+        raise httpx.ReadTimeout("response lost")
+
+    monkeypatch.setattr(telegram, "send_bot_message", REAL_SEND_BOT_MESSAGE)
+    monkeypatch.setattr(httpx, "post", accept_without_response)
+    if stop_worker:
+        with pytest.raises(RuntimeError, match="worker stopped after Telegram accepted request"):
+            staff_telegram.deliver_notice(factory)
+    else:
+        assert staff_telegram.deliver_notice(factory)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        attempts = [executor.submit(staff_telegram.deliver_notice, factory) for _ in range(2)]
+        assert not any(attempt.result(timeout=10) for attempt in attempts)
+    assert requests == [77]
+    with factory() as db:
+        notice = db.scalar(select(StaffNotice))
+        assert notice.due_at is None
+        assert notice.telegram_message_id is None
+
+
+def test_staff_notice_revalidates_assignee_after_durable_claim(pending_staff_notice):
+    factory, sent = pending_staff_notice
+    phase = 0
+
+    class ReassignAfterClaim:
+        @contextmanager
+        def begin(self):
+            nonlocal phase
+            phase += 1
+            with factory.begin() as db:
+                yield db
+            if phase == 1:
+                with factory.begin() as db:
+                    assert db.scalar(select(StaffNotice.due_at)) is None
+                    db.scalar(select(ClinicConversation)).assignee_user_id = UUID(STAFF_IDS["editor@example.test"])
+
+    assert staff_telegram.deliver_notice(ReassignAfterClaim())
+    assert phase == 2
+    assert not sent
+    with factory() as db:
+        notice = db.scalar(select(StaffNotice))
+        assert notice.due_at is None
+        assert notice.telegram_message_id is None
+
+
+def test_staff_notice_reschedules_if_database_recovers_before_transport(pending_staff_notice, monkeypatch):
+    factory, sent = pending_staff_notice
+    now = utc_now()
+    monkeypatch.setattr(staff_telegram, "utc_now", lambda: now)
+    route = staff_telegram._notice_route
+    checked = 0
+
+    def fail_final_check(*args):
+        nonlocal checked
+        checked += 1
+        if checked == 2:
+            raise OperationalError(None, None, RuntimeError("temporary database interruption"))
+        return route(*args)
+
+    monkeypatch.setattr(staff_telegram, "_notice_route", fail_final_check)
+    assert staff_telegram.deliver_notice(factory)
+    assert checked == 2
+    assert not sent
+    with factory() as db:
+        assert db.scalar(select(StaffNotice.due_at)) == now + timedelta(seconds=10)
+    now += timedelta(seconds=10)
+    assert staff_telegram.deliver_notice(factory)
+    assert [entry[:2] for entry in sent] == [(77, "Вопрос клиента")]
+
+
+@pytest.mark.parametrize(("retry_after", "elapsed", "expected_delay"), [
+    (33, timedelta(hours=1), 33),
+    (2, timedelta(hours=1), 10),
+    (33, timedelta(hours=24, seconds=-20), None),
+])
+def test_staff_notice_retry_respects_delay_and_deadline(
+    pending_staff_notice, monkeypatch, retry_after, elapsed, expected_delay,
+):
+    factory, sent = pending_staff_notice
+    with factory() as db:
+        created = db.scalar(select(StaffNotice.created_at))
+    now = created + elapsed
+    monkeypatch.setattr(staff_telegram, "utc_now", lambda: now)
+    with monkeypatch.context() as retry:
+        retry.setattr(telegram, "send_bot_message", lambda *_, **__: telegram.BotSendResult(
+            "retry", retry_after=retry_after,
+        ))
+        assert staff_telegram.deliver_notice(factory)
+    with factory() as db:
+        notice = db.scalar(select(StaffNotice))
+        assert notice.due_at == (now + timedelta(seconds=expected_delay) if expected_delay else None)
+        assert notice.telegram_message_id is None
+    assert not staff_telegram.deliver_notice(factory)
+    if expected_delay:
+        now += timedelta(seconds=expected_delay)
+        assert staff_telegram.deliver_notice(factory)
+        assert [entry[:2] for entry in sent] == [(77, "Вопрос клиента")]
+        with factory() as db:
+            assert db.scalar(select(StaffNotice.telegram_message_id)) == 801
 
 
 def test_only_current_assignee_can_reply_with_attachments(connected, monkeypatch):

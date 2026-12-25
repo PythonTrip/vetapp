@@ -1,7 +1,7 @@
 ---
 source: review of Telegram voice replies and staff delivery @ b3cae796ab45f0351b16c9cba9d464c5ff213f3e
 cycle_id: 2026-12-25-review-telegram-delivery
-status: Not Started
+status: Done
 complexity: M
 criticality: Blocker
 context: M
@@ -41,3 +41,7 @@ context: M
 ## Verification
 
 В тесте PostgreSQL прервать обработчик до транспорта, затем отдельно после приёма запроса имитатором Telegram без возврата результата. Перезапустить два обработчика и сравнить число HTTP-вызовов, due_at и сохранённые идентификаторы. Проверить явный retry_after.
+
+## Результат
+
+mega-implementer, попытка 0, без повторного запуска и переформатирования. На PostgreSQL прошёл 61 тест с имитатором Telegram, включая конкуренцию, ошибку БД и неподтверждённую отправку. Пропусков нет. После фиксации попытки аварийная остановка до HTTP ещё может оставить уведомление без повтора. Следующий шаг — ревью цикла.
