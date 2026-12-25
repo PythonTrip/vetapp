@@ -1,5 +1,6 @@
 """Personal links use the current staff session and the clinic's private bot."""
 from datetime import timedelta
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import PurePath
 from secrets import token_urlsafe
@@ -8,10 +9,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
+from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.engine import Connection, Engine, URL
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.pool import NullPool
+from sqlalchemy.sql.functions import Function
 
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
@@ -192,24 +196,29 @@ class StaffRosterMember(BaseModel):
     status: Literal["active", "deactivated", "suspended"] = "active"
     account_status: Literal["active", "blocked", "pending_verification"] = "active"
 
+    def can_receive_notices(self) -> bool:
+        return self.org_role != "viewer" and self.status == self.account_status == "active"
+
 
 def active_member(db: Session, clinic_id: UUID, user_id: UUID) -> dict | None:
     from vetdietderm_api.auth import clinic_members, staff_access_tokens
 
     members = clinic_members(clinic_id, staff_access_tokens(db))
-    by_id: dict[UUID, dict] = {}
+    seen: set[UUID] = set()
+    matched = None
     try:
         for member in members:
-            identity = StaffRosterMember.model_validate(member).user_id
-            if identity in by_id:
+            entry = StaffRosterMember.model_validate(member)
+            if entry.user_id in seen:
                 raise HTTPException(503, "Некорректный состав клиники")
-            by_id[identity] = member
+            seen.add(entry.user_id)
+            if entry.user_id == user_id and entry.can_receive_notices():
+                matched = member
     except ValidationError:
         raise HTTPException(503, "Некорректный состав клиники") from None
-    if not by_id:
+    if not seen:
         raise HTTPException(503, "Состав клиники недоступен")
-    member = by_id.get(user_id)
-    return member if eligible(member) else None
+    return matched
 
 
 def delivered_notice(db: Session, event: TelegramUpdate, chat_id: int, message_id: object) -> StaffNotice | None:
@@ -326,6 +335,10 @@ def consume_staff_reply(
     return True
 
 
+def _notice_lock_key(notice_id: UUID) -> Function[int]:
+    return func.hashtextextended(f"staff-notice:{notice_id}", 0)
+
+
 def claim_conversation(
     db: Session, event: TelegramUpdate, chat_id: int, message_id: object, key: str,
 ) -> None:
@@ -333,6 +346,9 @@ def claim_conversation(
         notice_id = UUID(hex=key)
     except ValueError:
         return
+    # The button can be clicked as soon as Telegram accepts the send. Wait for
+    # the delivery transaction to record the corresponding message identity.
+    db.execute(select(func.pg_advisory_xact_lock(_notice_lock_key(notice_id))))
     notice = db.get(StaffNotice, notice_id, with_for_update={"read": True})
     if (not notice or notice.clinic_id != event.clinic_id or notice.bot_id != event.bot_id
             or notice.telegram_chat_id != chat_id or notice.telegram_message_id is None
@@ -449,94 +465,99 @@ def _check_notice_member(db: Session, notice: StaffNotice, row: StaffTelegram) -
         member = active_member(db, notice.clinic_id, notice.user_id)
     except HTTPException:
         retry_at = utc_now() + timedelta(minutes=1)
-        if retry_at < notice.created_at + timedelta(hours=24):
-            notice.due_at = retry_at
+        notice.due_at = retry_at if retry_at < notice.created_at + timedelta(hours=24) else None
         return False
     if member is None:
         db.delete(row)
+        notice.due_at = None
         return False
+    return True
+
+
+def _next_notice(db: Session) -> StaffNotice | None:
+    now = utc_now()
+    notice_id = db.scalar(select(StaffNotice.uuid).where(StaffNotice.due_at <= now)
+                          .order_by(StaffNotice.due_at, StaffNotice.uuid).limit(1))
+    if notice_id is None:
+        return None
+    # Reserve the work in this transaction without locking the row needed by
+    # the independent transaction that will commit the delivery attempt.
+    if not db.scalar(select(func.pg_try_advisory_xact_lock(_notice_lock_key(notice_id)))):
+        return None
+    notice = db.get(StaffNotice, notice_id, populate_existing=True)
+    return notice if notice and notice.due_at is not None and notice.due_at <= now else None
+
+
+@lru_cache(maxsize=16)
+def _notice_claim_engine(url: URL) -> Engine:
+    # This connection must be available even when delivery workers fill the
+    # application pool with the transactions holding their routing locks.
+    return create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": 8})
+
+
+def _claim_notice_attempt(claim: Connection, notice: StaffNotice) -> bool:
+    with claim.begin():
+        pending = claim.scalar(select(StaffNotice.uuid).where(
+            StaffNotice.uuid == notice.uuid, StaffNotice.due_at == notice.due_at,
+        ).with_for_update(skip_locked=True))
+        if pending is None:
+            return False
+        claim.execute(update(StaffNotice).where(StaffNotice.uuid == pending).values(due_at=None))
+    # The ORM session must use the value committed by the independent connection
+    # as the baseline when it records a retry at the original scheduled time.
+    set_committed_value(notice, "due_at", None)
     return True
 
 
 def deliver_notice(factory: sessionmaker[Session]) -> bool:
     with factory.begin() as db:
-        now = utc_now()
-        notice = db.scalar(select(StaffNotice).where(StaffNotice.due_at <= now)
-                           .order_by(StaffNotice.due_at).limit(1).with_for_update(skip_locked=True))
-        if not notice:
+        notice = _next_notice(db)
+        if notice is None:
             return False
-        # Setting this in the preparation transaction clears stale notices on
-        # early returns. A preparation crash rolls it back and frees the lock.
-        notice.due_at = None
         expires_at = notice.created_at + timedelta(hours=24)
-        if now >= expires_at:
-            return True
-        route = _notice_route(db, notice)
+        route = _notice_route(db, notice) if utc_now() < expires_at else None
         if route is None:
+            notice.due_at = None
             return True
-        bot, _, row = route
-        if not _check_notice_member(db, notice, row):
-            return True
+        bot, thread, row = route
+        chat_id = row.chat_id
         config = get_settings()
         base = config.FRONTEND_URL.rstrip("/")
         token = decrypt_credential(bot.token, config.CLINIC_BOT_ENCRYPTION_KEY)
-        if not token or not base.startswith("https://"):
+        if chat_id is None or not token or not base.startswith("https://"):
+            notice.due_at = None
             return True
         source = _notice_source(db, notice)
-        source_id = notice.source_message_uuid
-        if source_id is not None and source is None:
+        if notice.source_message_uuid is not None and source is None:
+            notice.due_at = None
             return True
         payload = _notice_attachment(source)
-        storage_key = source.attachment_storage_key if source else None
-        bot_id, bot_token, chat_id = bot.bot_id, bot.token, row.chat_id
-        notice_id = notice.uuid
+        button = {"text": "Открыть в Vet Space", "url": f"{base}/messages?contact={thread.contact_uuid}"}
+        keyboard = [[button]]
+        if notice.kind != "assigned" and thread.assignee_user_id is None:
+            keyboard.insert(0, [{"text": "Взять обращение", "callback_data": f"{CLAIM_PREFIX}{notice.uuid.hex}"}])
 
-    # Commit after preparation and before transport so an uncertain send
-    # stays out of the queue. Take fresh routing locks after that commit.
-    final_checks_pending = True
-    try:
-        with factory.begin() as db:
-            notice = db.get(StaffNotice, notice_id, with_for_update=True)
-            if not notice or utc_now() >= expires_at:
+        # Open the second connection before the final membership check. The
+        # main transaction retains the route and source locks through transport.
+        with _notice_claim_engine(db.connection().engine.url).connect() as claim:
+            if not _check_notice_member(db, notice, row):
                 return True
-            route = _notice_route(db, notice)
-            if route is None:
+            if utc_now() >= expires_at:
+                notice.due_at = None
                 return True
-            bot, thread, row = route
-            if chat_id is None or bot.bot_id != bot_id or row.chat_id != chat_id or notice.source_message_uuid != source_id:
-                return True
-            source = _notice_source(db, notice)
-            if source_id is not None and source is None:
-                return True
-            final_checks_pending = False
-            if bot.token != bot_token or (source and source.attachment_storage_key != storage_key):
-                # A safe retry will prepare the new token or attachment.
-                notice.due_at = utc_now()
-                return True
-            button = {"text": "Открыть в Vet Space", "url": f"{base}/messages?contact={thread.contact_uuid}"}
-            keyboard = [[button]]
-            if notice.kind != "assigned" and thread.assignee_user_id is None:
-                keyboard.insert(0, [{"text": "Взять обращение", "callback_data": f"{CLAIM_PREFIX}{notice.uuid.hex}"}])
-            result = _send_notice(notice, source, payload, token, chat_id, keyboard)
-            if result.status == "retry":
-                now = utc_now()
-                delay = max(result.retry_after, 10)
-                if delay < (expires_at - now).total_seconds():
-                    notice.due_at = now + timedelta(seconds=delay)
-            elif result.status == "sent" and result.message_id is not None:
-                notice.bot_id = bot.bot_id
-                notice.telegram_chat_id = chat_id
-                notice.telegram_message_id = result.message_id
-    except (OperationalError, InterfaceError):
-        if not final_checks_pending:
-            raise
-        # A database error during final checks occurred before any send. The
-        # failed transaction has released its connection before rescheduling.
-        with factory.begin() as db:
-            notice = db.get(StaffNotice, notice_id, with_for_update=True)
-            retry_at = utc_now() + timedelta(seconds=10)
-            if notice and notice.due_at is None and notice.telegram_message_id is None and retry_at < expires_at:
-                notice.due_at = retry_at
+            if not _claim_notice_attempt(claim, notice):
+                return False
+
+        result = _send_notice(notice, source, payload, token, chat_id, keyboard)
+        if result.status == "retry":
+            now = utc_now()
+            delay = max(result.retry_after, 10)
+            if delay < (expires_at - now).total_seconds():
+                notice.due_at = now + timedelta(seconds=delay)
+        elif result.status == "sent" and result.message_id is not None:
+            notice.bot_id = bot.bot_id
+            notice.telegram_chat_id = chat_id
+            notice.telegram_message_id = result.message_id
     return True
 
 
