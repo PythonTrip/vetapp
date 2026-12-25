@@ -487,7 +487,7 @@ def clinic_transfer(bff, engine, monkeypatch):
         """Active memberships in module-auth order: oldest first."""
         found = list(state.get("rows_prefix", []))
         if not state.get("no_source") and not state["closed"] and not state["hide_source"]:
-            found.append(membership(source, "owner"))
+            found.append(membership(source, state.get("source_role", "owner")))
         if state["accepted"] and not state["missing"]:
             found.append(membership(other if state["changed"] else destination, "member"))
         return found + list(state["extra"])
@@ -1440,3 +1440,77 @@ def test_older_provider_without_clinic_selection_keeps_its_own(bff, engine, monk
     assert working_clinic(bff) == source
     assert refused == [source]
     assert created_clinics(state) == 0
+
+
+def as_super_admin(monkeypatch, state, *, source_role="member"):
+    state["source_role"] = source_role
+
+    def admin(stub, method, path, body, token):
+        data = stub(method, path, body, token).json()
+        return httpx.Response(200, json={**data, "role": "super_admin"})
+
+    override_upstream(monkeypatch, "/me", admin)
+
+
+def assert_source_untouched(engine, state):
+    from vetdietderm_api.encounter_templates.models import EncounterTemplate
+    from vetdietderm_api.owners.models import ClinicBot, ClinicLink
+
+    assert accept_count(state) == 0 and not state["closed"]
+    assert not any(method == "DELETE" for method, _path in state["calls"])
+    with Session(engine) as db:
+        assert db.scalar(select(auth.ClinicInviteTransfer)) is None
+        assert db.get(ClinicBot, state["source"]).token == "fixture-source"
+        assert db.get(ClinicLink, state["source"]) is not None
+        assert db.get(EncounterTemplate, state["ids"]["template"]).tenant_id == state["source"]
+
+
+@pytest.mark.parametrize("token_names_clinic", [False, True])
+def test_super_admin_never_closes_an_automatically_chosen_foreign_clinic(
+        bff, engine, monkeypatch, clinic_transfer, token_names_clinic):
+    state = clinic_transfer
+    as_super_admin(monkeypatch, state)
+    add_clinics(state, "member")
+    source = str(state["source"])  # Another owner's clinic, the oldest membership.
+    bff.cookies.clear()
+    assert bff.post("/auth-service/auth/login", json={}).status_code == 200
+    if token_names_clinic:
+        assert working_clinic(bff) == source  # select_clinic put it into the token.
+    refused = submit(bff)
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == auth.clinic_transfer.FOREIGN_CLINIC_REFUSAL
+    assert_source_untouched(engine, state)
+    assert working_clinic(bff) == source
+    writer = staff_request(bff, "POST")
+    assert auth.require_user(writer)["organization"]["org_id"] == source
+
+
+@pytest.mark.parametrize("source_role, others", [("owner", ("member",)), ("member", ())])
+def test_super_admin_still_closes_an_owned_or_only_clinic(
+        bff, engine, monkeypatch, clinic_transfer, source_role, others):
+    state = clinic_transfer
+    as_super_admin(monkeypatch, state, source_role=source_role)
+    add_clinics(state, *others)
+    assert working_clinic(bff) == str(state["source"])
+    assert submit(bff).status_code == 200
+    assert_transfer_rows(engine, state, complete=True)
+
+
+def test_pending_transfer_of_a_foreign_clinic_is_dropped_before_closing(
+        bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    as_super_admin(monkeypatch, state)
+    (other,) = add_clinics(state, "member")
+    state["accepted"] = True
+    with Session(engine) as db:
+        db.add(auth.ClinicInviteTransfer(
+            user_id=state["user"], invite_hash="a" * 64, source_id=state["source"],
+            membership_ids=[str(state["source"]), str(other)], phase="accepted"))
+        db.commit()
+    bff.cookies.clear()
+    assert bff.post("/auth-service/auth/login", json={}).status_code == 200
+    refused = bff.get("/auth-service/me")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == auth.clinic_transfer.FOREIGN_CLINIC_REFUSAL
+    assert_source_untouched(engine, state)
+    assert bff.get("/auth-service/me").status_code == 200

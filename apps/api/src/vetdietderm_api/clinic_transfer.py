@@ -24,6 +24,9 @@ EMPTY_CLINIC_REFUSAL = (
     "Приглашение нельзя принять, пока они остаются в этой клинике."
 )
 OWNER_REQUIRED = "Закрыть прежнюю клинику может только её владелец"
+FOREIGN_CLINIC_REFUSAL = (
+    "Приглашение не принято: если у вас несколько клиник, перенести и закрыть можно только ту, где вы владелец"
+)
 TRANSFER_RETRY = "Перенос клиники не завершён. Повторите запрос после восстановления доступа к клинике приглашения"
 TRANSFER_UNCONFIRMED = (
     "Принятие приглашения ещё не подтверждено. Прежняя клиника пока доступна только для просмотра. "
@@ -135,12 +138,28 @@ def select_clinic(request: Request, authenticated_call: AuthenticatedCall, clini
     return profile
 
 
+def close_refusal(role: str, profile: dict, held: int) -> str | None:
+    """Why this user may not close a clinic where they have `role`, or None.
+
+    `held` counts the memberships before the invite. A super_admin may close another
+    owner's clinic only when it is their single one: with several, the clinic may
+    have been picked for them, and the provider keeps no record of an explicit choice.
+    """
+    if role == "owner":
+        return None
+    if profile.get("role") != "super_admin":
+        return OWNER_REQUIRED
+    return None if held == 1 else FOREIGN_CLINIC_REFUSAL
+
+
 def check_may_close(db, memberships: dict[UUID, dict], source: UUID, user: UUID, profile: dict) -> None:
     """Refuse an invite unless the source clinic is empty and this user may close it."""
     check_empty_clinic(db, source, user)
-    if source not in memberships or (memberships[source]["org_role"] != "owner"
-                                      and profile.get("role") != "super_admin"):
+    if source not in memberships:
         raise HTTPException(409, OWNER_REQUIRED)
+    refusal = close_refusal(memberships[source]["org_role"], profile, len(memberships))
+    if refusal:
+        raise HTTPException(409, refusal)
 
 
 def added_memberships(transfer: ClinicInviteTransfer, memberships: dict[UUID, dict]) -> set[UUID]:
@@ -299,9 +318,13 @@ def clinic_invite_transfer(
                 if transfer.phase in {"accepted", "closing"}:
                     check_empty_clinic(db, transfer.source_id, user)
                     if transfer.source_id in memberships:
-                        if (memberships[transfer.source_id]["org_role"] != "owner"
-                                and profile.get("role") != "super_admin"):
-                            raise HTTPException(409, OWNER_REQUIRED)
+                        refusal = close_refusal(memberships[transfer.source_id]["org_role"], profile,
+                                                len(transfer.membership_ids))
+                        if refusal:
+                            if refusal == FOREIGN_CLINIC_REFUSAL:
+                                db.delete(transfer)  # Nothing moved yet; do not block the user.
+                                db.commit()
+                            raise HTTPException(409, refusal)
                         # module-auth hides a clinic from a token selected on another one.
                         selected = (profile.get("organization") or {}).get("org_id")
                         if selected and selected != str(transfer.source_id):
