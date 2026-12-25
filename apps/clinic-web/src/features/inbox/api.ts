@@ -80,8 +80,8 @@ export const inboxApi = {
     apiRequest<ConversationMessage>(`/messages/${messageId}`, { method: "DELETE" }, "Не удалось удалить сообщение"),
   addNote: (contactId: string, body: string, key: string) =>
     apiRequest<ConversationMessage>(`/contacts/${contactId}/notes`, {
-      method: "POST", headers: { "Idempotency-Key": key, "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
+      method: "POST", headers: { "Idempotency-Key": key },
+      body: { body },
     }, "Не удалось добавить заметку"),
   status: (contactId: string, status: keyof typeof requestStatuses) =>
     api.put<Schemas["ConversationStatus"]>(`/contacts/${contactId}/status`, { status }, "Не удалось изменить статус"),

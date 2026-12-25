@@ -238,7 +238,7 @@ it("writes an internal note through its own action and retains the Telegram draf
   fireEvent.click(screen.getByRole("button", { name: "Добавить заметку" }));
   await waitFor(() => expect(binaryApi.apiRequest).toHaveBeenCalledWith(
     `/contacts/${CONTACT}/notes`, expect.objectContaining({
-      method: "POST", body: JSON.stringify({ body: "Уточнить на следующей смене" }),
+      method: "POST", body: { body: "Уточнить на следующей смене" },
     }), "Не удалось добавить заметку",
   ));
   expect(binaryApi.apiUpload).not.toHaveBeenCalled();
