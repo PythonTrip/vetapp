@@ -160,7 +160,7 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
                     handled = True
             stored.opens_reply_request = not handled
             if not handled:
-                needs_reply(session, conversation, update)
+                needs_reply(session, conversation, update, source_message_uuid=stored.uuid)
     update.business_consumed_at = utc_now()
 
 

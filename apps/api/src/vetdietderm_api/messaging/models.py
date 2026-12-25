@@ -136,6 +136,9 @@ class ConversationMessage(Base):
     opens_reply_request: Mapped[bool] = mapped_column(server_default=false())
     edit_target_id: Mapped[int | None] = mapped_column(BigInteger)
     reply_telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    staff_reply_notice_uuid: Mapped[UUID | None] = mapped_column(
+        ForeignKey("staff_telegram_notices.uuid", name="fk_message_staff_reply_notice", use_alter=True),
+    )
     reply_source: Mapped[dict | None] = query_expression()
     body: Mapped[str | None] = mapped_column(Text)
     body_parse_mode: Mapped[str | None] = mapped_column(Text)
@@ -236,12 +239,21 @@ class StaffTelegram(Base):
 
 class StaffNotice(Base):
     __tablename__ = "staff_telegram_notices"
-    __table_args__ = (UniqueConstraint("clinic_id", "user_id", "event_key", name="uq_staff_notice"),)
+    __table_args__ = (
+        UniqueConstraint("clinic_id", "user_id", "event_key", name="uq_staff_notice"),
+        UniqueConstraint("bot_id", "telegram_chat_id", "telegram_message_id", name="uq_staff_notice_telegram"),
+    )
 
     uuid: Mapped[UUID] = mapped_column(primary_key=True, default=uuid6)
     clinic_id: Mapped[UUID]
     user_id: Mapped[UUID]
     conversation_uuid: Mapped[UUID] = mapped_column(ForeignKey("clinic_conversations.uuid", ondelete="CASCADE"))
+    source_message_uuid: Mapped[UUID | None] = mapped_column(
+        ForeignKey("conversation_messages.uuid", name="fk_staff_notice_source", ondelete="SET NULL"),
+    )
+    bot_id: Mapped[int | None] = mapped_column(BigInteger)
+    telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    telegram_message_id: Mapped[int | None] = mapped_column(BigInteger)
     event_key: Mapped[str] = mapped_column(String(100))
     kind: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

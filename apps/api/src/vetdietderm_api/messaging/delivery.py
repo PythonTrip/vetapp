@@ -4,6 +4,7 @@ import asyncio
 from datetime import timedelta
 from pathlib import PurePath
 
+from fastapi import HTTPException
 from loguru import logger
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, aliased, sessionmaker
@@ -12,8 +13,8 @@ from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
-from vetdietderm_api.messaging.staff_telegram import deliver_notice
-from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage, StaffTelegram
+from vetdietderm_api.messaging.staff_telegram import REPLY_DENIED, authorize_reply, deliver_notice, staff_reply_feedback
+from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage, StaffNotice, StaffTelegram
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
 from vetdietderm_api.owners.models import ClinicBot
@@ -136,6 +137,28 @@ def _prompt_is_current(db: Session, message: ConversationMessage) -> bool:
     )
 
 
+def _staff_reply_allowed(db: Session, message: ConversationMessage) -> bool:
+    # Reacquire the bot and assignment locks after the durable delivery claim.
+    bot = db.get(ClinicBot, message.clinic_id, with_for_update={"read": True}, populate_existing=True)
+    notice = db.get(StaffNotice, message.staff_reply_notice_uuid)
+    if (not bot or bot.bot_id != message.target_bot_id or not notice
+            or notice.clinic_id != message.clinic_id or notice.conversation_uuid != message.conversation_uuid
+            or notice.user_id != message.author_user_id):
+        _fail(message, REPLY_DENIED)
+        return False
+    try:
+        authorized = authorize_reply(db, notice, bot)
+    except HTTPException:
+        _fail(message, "Не удалось проверить право на ответ. Попробуйте ещё раз.")
+    else:
+        if authorized:
+            return True
+        _fail(message, REPLY_DENIED)
+    if notice.telegram_chat_id is not None and message.delivery_error:
+        staff_reply_feedback(bot, notice.telegram_chat_id, message.delivery_error)
+    return False
+
+
 def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
     if message.attachment_kind in INBOUND_ONLY_KINDS:
         _fail(message, INBOUND_ONLY_ERROR)
@@ -169,6 +192,8 @@ def _deliver(db: Session, message: ConversationMessage, bot: ClinicBot) -> None:
     message.next_attempt_at = None
     message.delivery_error = None
     db.commit()
+    if message.staff_reply_notice_uuid is not None and not _staff_reply_allowed(db, message):
+        return
     if message.author_user_id is None and (message.idempotency_key or "").startswith("intake:"):
         # The durable claim above survives uncertain sends. Hold the same conversation
         # lock as the staff endpoint from the final freshness check through transport.
