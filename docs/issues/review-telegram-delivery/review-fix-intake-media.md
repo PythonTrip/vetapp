@@ -1,7 +1,7 @@
 ---
 source: review of Telegram voice replies and staff delivery @ b3cae796ab45f0351b16c9cba9d464c5ff213f3e
 cycle_id: 2026-12-25-review-telegram-delivery
-status: Not Started
+status: Done
 complexity: M
 criticality: Medium
 context: S
@@ -38,3 +38,7 @@ context: S
 ## Verification
 
 Начать анкету на тестовой БД. На вопросе отправить voice дважды с одним update_id, затем фото с подписью. Сверить шаг, число сообщений, получателей и источник уведомлений. Отдельно продолжить текстом и проверить прерывание ответом врача.
+
+## Результат
+
+mega-implementer, попытка 0, без повторного запуска и переформатирования. Дефект воспроизведён до исправления. Прошли 23 теста PostgreSQL с имитатором Telegram, включая повтор события, выбор получателей, продолжение и прерывание анкеты. Пропусков нет. Следующий шаг — ревью цикла.

@@ -150,7 +150,7 @@ def _consume_update(session: Session, update: TelegramUpdate) -> None:
         _apply_attachment(session, update, stored, message)
         if not is_edit:
             bot = session.get(ClinicBot, update.clinic_id, with_for_update={"read": True})
-            handled = bool(session.scalar(select(IntakeRun.uuid).where(
+            handled = not has_file and bool(session.scalar(select(IntakeRun.uuid).where(
                 IntakeRun.conversation_uuid == conversation.uuid, IntakeRun.bot_id == update.bot_id, IntakeRun.active,
             )))
             if bot and isinstance(body, str) and not has_file:
