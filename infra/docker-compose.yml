@@ -5,6 +5,9 @@ services:
     build: &api-build
       context: ..
       dockerfile: infra/docker/api.Dockerfile
+      args:
+        # Set by infra/scripts/release_images.py; empty images fail its check.
+        VCS_REVISION: ${VCS_REVISION:-}
     container_name: vetapp-api
     restart: unless-stopped
 
@@ -89,6 +92,7 @@ services:
       context: ..
       dockerfile: infra/docker/clinic-web.Dockerfile
       args:
+        VCS_REVISION: ${VCS_REVISION:-}
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
         API_INTERNAL_URL: ${API_INTERNAL_URL:-http://vetapp-api:8000}
 

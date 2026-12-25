@@ -26,3 +26,7 @@ RUN uv sync --frozen --no-dev \
 USER app
 EXPOSE 8000
 CMD ["uvicorn", "vetdietderm_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# Declared last so that a new commit keeps every layer above cached.
+ARG VCS_REVISION=""
+LABEL org.opencontainers.image.revision="$VCS_REVISION"

@@ -119,6 +119,18 @@ server {
 }
 ```
 
+### Сборка релиза и проверка запущенных образов
+
+Скрипт `infra/scripts/release_images.py` собирает API, Bot Builder и frontend из одного коммита, записывает его в метку образа `org.opencontainers.image.revision` и сохраняет идентификаторы образов и хеши конфигурации запуска в `infra/.tmp/release-record.json` (путь меняется через `--record`). После `--` передайте те же параметры Compose, что и для запуска. Нужен чистый checkout.
+
+```bash
+python3 infra/scripts/release_images.py build -- --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml
+docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml up -d --no-build
+python3 infra/scripts/release_images.py verify --revision "$(git rev-parse HEAD)" -- --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml
+```
+
+`verify` завершается с ошибкой, если контейнер не запущен, образ, ревизия или конфигурация запуска отличаются от записи либо ревизия не указана. Выводятся только сервис, ревизия и идентификатор образа. Обычный `up --build` собирает образы без ревизии и не проходит проверку.
+
 ### Без Docker
 
 Стек: Next.js UI в `apps/clinic-web/`, FastAPI в `apps/api/`, PostgreSQL на `127.0.0.1:15432`. Нужны Node.js 22+, pnpm 11.25.0 и Python 3.13+ (`uv`).
@@ -210,7 +222,7 @@ API читает `apps/api/.env`; переменные процесса имею
 Старый корневой `.env` при миграции перенесён в `infra/.env`; настройки API перенесены в `apps/api/.env` с сохранением приоритета существующих значений приложения.
 Параметры web из старого корневого env перенесены в `apps/clinic-web/.env.local`, если такого файла ещё не было.
 Для других checkout перенесите значения вручную; старый корневой env больше не загружается.
-Публикация GitHub Release (включая prerelease) запускает [релизный CI](.github/workflows/ci.yml) на коммите опубликованного тега. Перед выкладкой дождитесь успешного завершения проверок этого релиза. Обычные push, pull request и создание тега сами по себе CI не запускают.
+[CI](.github/workflows/ci.yml) запускается при открытии и обновлении pull request (на коммите head ветки, без merge с базовой) и при публикации GitHub Release, включая prerelease (на коммите опубликованного тега). Перед выкладкой дождитесь успешного завершения проверок этого релиза. Push без pull request и создание тега сами по себе CI не запускают.
 
 Чтобы повторить проверки PostgreSQL локально, запустите `pnpm test:db up -d --wait`.
 В окружении терминала задайте `DATABASE_URL` и `VAT_QA_POSTGRES_DSN` равными

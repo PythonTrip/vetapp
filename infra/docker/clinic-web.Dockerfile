@@ -31,3 +31,7 @@ COPY --from=builder --chown=node:node /app/apps/clinic-web/public ./apps/clinic-
 USER node
 EXPOSE 3000
 CMD ["node", "apps/clinic-web/server.js"]
+
+# Declared last so that a new commit keeps every layer above cached.
+ARG VCS_REVISION=""
+LABEL org.opencontainers.image.revision="$VCS_REVISION"

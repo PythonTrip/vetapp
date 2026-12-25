@@ -88,6 +88,11 @@ origin с issuer `https://syndexid.syndex-ai.ru`. Для Shared и localhost о�
 `BFF_EMBEDDED_LOCAL` и при необходимости `BFF_LOCAL_MIGRATION` и `BFF_LOCAL_CLINIC`.
 Не печатайте итоговую конфигурацию с секретами в логах.
 
+Образы собирайте и проверяйте [скриптом релиза](../README.md#сборка-релиза-и-проверка-запущенных-образов).
+Из `infra` параметры `--env-file` и `-f` не нужны:
+`python3 scripts/release_images.py build`, затем `docker compose up -d --no-build`
+и `python3 scripts/release_images.py verify`.
+
 Для переноса одной клиники `BFF_LOCAL_CLINIC` принимает JSON в одинарных
 кавычках. Укажите `issuer`, `client_id`, `local_org` и `local_owner` из Local,
 прежние UUID `clinic_id` и `staff_id` из VetApp и подтверждённый `email`.

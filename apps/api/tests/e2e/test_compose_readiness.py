@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from secrets import token_hex
@@ -88,6 +89,7 @@ networks:
         )
         interpolation = tmp_path / "compose-interpolation.txt"
         interpolation.touch()
+        self.record = tmp_path / "release-record.json"
         self.compose_args = (
             "compose",
             "--env-file",
@@ -119,6 +121,33 @@ networks:
 
     def compose(self, *args, timeout=30):
         return self.docker(*self.compose_args, *args, timeout=timeout)
+
+    def release(self, action, expect=0, timeout=60):
+        """Run the release script against this stack and return its output."""
+        result = subprocess.run(
+            (
+                sys.executable,
+                str(REPO_ROOT / "infra" / "scripts" / "release_images.py"),
+                action,
+                "--allow-dirty",
+                "--record",
+                str(self.record),
+                "--",
+                *self.compose_args[1:],
+            ),
+            cwd=REPO_ROOT,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+        output = result.stdout + result.stderr
+        assert result.returncode == expect, f"release {action}: {output[-4000:]}"
+        assert self.password not in output
+        return output
 
     def state(self, service):
         container = self.compose("ps", "--all", "--quiet", service)
@@ -162,13 +191,63 @@ def compose_stack(postgres_qa_settings, tmp_path):
     stack.compose("config", "--quiet")
     stack.docker("info", "--format", "{{.ServerVersion}}")
     try:
-        stack.compose("build", "api", *DEPENDENT_SERVICES, timeout=900)
+        stack.release("build", timeout=900)
         stack.compose("up", "--detach", "postgres", timeout=180)
         yield stack
     finally:
         stack.compose(
             "down", "--volumes", "--remove-orphans", "--rmi", "local", timeout=120
         )
+
+
+def check_release_traceability(stack, record_testsuite_property):
+    record = json.loads(stack.record.read_text(encoding="utf-8"))
+    revision = record["revision"]
+    assert revision.removesuffix("-dirty") == subprocess.check_output(
+        ("git", "rev-parse", "HEAD"), cwd=REPO_ROOT, text=True
+    ).strip()
+    assert stack.password not in stack.record.read_text(encoding="utf-8")
+    record_testsuite_property("revision", revision)
+
+    output = stack.release("verify")
+    for service, built in record["services"].items():
+        assert f"{service}: OK revision={revision} image={built['image_id']}" in output
+        record_testsuite_property(f"{service}.image_id", built["image_id"])
+
+    # First the same revision label on a different image, then no revision at all.
+    image = f"{stack.project}-frontend"
+    original = record["services"]["frontend"]["image_id"]
+    original_tag = f"{image}:original"
+    recreate = ("up", "--detach", "--no-build", "--no-deps", "--force-recreate")
+    stack.docker("tag", original, original_tag)
+    try:
+        for label, declared in (
+            ("vetapp.qa.substituted=1", revision),
+            ('org.opencontainers.image.revision=""', "missing"),
+        ):
+            dockerfile = stack.record.with_name("substitute.Dockerfile")
+            dockerfile.write_text(
+                f"FROM {original_tag}\nLABEL {label}\n", encoding="utf-8"
+            )
+            stack.docker(
+                "build",
+                "--tag",
+                image,
+                "--file",
+                str(dockerfile),
+                str(dockerfile.parent),
+                timeout=180,
+            )
+            stack.compose(*recreate, "frontend", timeout=120)
+            output = stack.release("verify", expect=1)
+            assert f"frontend: MISMATCH image differs from recorded {original}" in output
+            assert f"revision={declared} image=" in output
+            assert "api: OK " in output and "bot-builder: OK " in output
+        stack.docker("tag", original_tag, image)
+        stack.compose(*recreate, "frontend", timeout=120)
+        stack.release("verify")
+    finally:
+        stack.docker("image", "rm", original_tag)
 
 
 def test_compose_waits_for_migrated_api(compose_stack, record_testsuite_property):
@@ -283,11 +362,8 @@ def test_compose_waits_for_migrated_api(compose_stack, record_testsuite_property
             60,
             "Bot Builder to acquire its database lease and start its workers",
         )
-        for service in ("api", *DEPENDENT_SERVICES):
-            container = stack.compose("ps", "--quiet", service)
-            image_id = stack.docker("inspect", "--format", "{{.Image}}", container)
-            record_testsuite_property(f"{service}.image_id", image_id)
         check_http_and_proxies(stack)
+        check_release_traceability(stack, record_testsuite_property)
         assert (
             health_during_migration["Status"] != "healthy" and not started_early
         ), (

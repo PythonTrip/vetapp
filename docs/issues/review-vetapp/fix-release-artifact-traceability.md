@@ -1,7 +1,7 @@
 ---
 source: review of VetApp project and deployment @ d05ecfe91379d07c785cdac404aab87b9eb1c783
 cycle_id: 2026-12-24-review-vetapp
-status: Not Started
+status: Done
 complexity: M
 criticality: Medium
 context: M
@@ -46,3 +46,11 @@ context: M
 ## Verification
 
 Проверить `docker compose --env-file infra/.env.example -f infra/docker-compose.yml config --quiet`. Запустить изолированный Compose E2E и сверить метку и идентификаторы запущенных образов.
+
+## Evidence
+
+- attempt 0, профиль mega-implementer, без повтора: DONE_WITH_CONCERNS, проверка limited на 79e2c4a (dirty).
+- compose config --quiet: passed; Compose E2E с подменой образа и пустой ревизией: 1 passed (78 с); api:check, check, web-тесты: passed.
+- Пропуски: GitHub Actions локально не запускается, actionlint не установлен, compose.vps.yml требует файлов сервера.
+- src/test/setup.ts добавлен в git: без него web-тесты не запускаются в чистом checkout.
+- Деплой должен перейти на сборку скриптом и up -d --no-build.
