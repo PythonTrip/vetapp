@@ -26,11 +26,12 @@ OWNER_REQUIRED = "Закрыть прежнюю клинику может тол
 TRANSFER_RETRY = "Перенос клиники не завершён. Повторите запрос после восстановления доступа к клинике приглашения"
 TRANSFER_UNCONFIRMED = (
     "Принятие приглашения ещё не подтверждено. Прежняя клиника пока доступна только для просмотра. "
-    "Отправьте приглашение ещё раз: сначала проверим, состоите ли вы уже в новой клинике"
+    "Откройте ссылку приглашения из письма и отправьте его ещё раз: "
+    "сначала проверим, состоите ли вы уже в новой клинике"
 )
-TRANSFER_AMBIGUOUS = (
-    "Найдено несколько новых клиник, перенос не выполнен. "
-    "Отправьте приглашение ещё раз, чтобы отменить незавершённый перенос и вернуться к прежней клинике"
+TRANSFER_SOURCE_LOST = (
+    "Перенос клиники остановлен: прежняя клиника не подтверждается, а новых найдено несколько. "
+    "Обратитесь к администратору клиники"
 )
 TRANSFER_ABANDONED = (
     "Найдено несколько новых клиник, поэтому перенос отменён. Прежняя клиника и её данные не изменены"
@@ -227,12 +228,16 @@ def clinic_invite_transfer(
                         raise HTTPException(503, TRANSFER_UNCONFIRMED)
                     if len(added) > 1:
                         # An old and a new invite can both land. The destination is never
-                        # guessed: the next submission drops the transfer and moves nothing.
-                        if fingerprint and not send:
-                            db.delete(transfer)
-                            db.commit()
-                            raise HTTPException(409, TRANSFER_ABANDONED)
-                        raise HTTPException(503, TRANSFER_AMBIGUOUS)
+                        # guessed: while the source is confirmed, the transfer is dropped at
+                        # once and nothing moves. Waiting for a submission would lock the user
+                        # out, because the web app needs /me before it can show the form.
+                        if transfer.source_id not in memberships:
+                            raise HTTPException(503, TRANSFER_SOURCE_LOST)
+                        db.delete(transfer)
+                        db.commit()
+                        if body is None:
+                            return None
+                        raise HTTPException(409, TRANSFER_ABANDONED)
                     if not added:
                         raise HTTPException(503, TRANSFER_RETRY)
                     transfer.destination_id = added.pop()

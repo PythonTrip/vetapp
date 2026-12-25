@@ -624,7 +624,7 @@ def test_clinic_transfer_requires_durable_progress_before_accept(bff, engine, mo
         assert db.scalar(select(auth.ClinicInviteTransfer)) is None
 
 
-def test_clinic_transfer_waits_for_unambiguous_acceptance_evidence(bff, engine, monkeypatch, clinic_transfer):
+def test_clinic_transfer_never_guesses_between_new_memberships(bff, engine, monkeypatch, clinic_transfer):
     state = clinic_transfer
     state["fault"] = "accept"
     assert bff.post("/auth-service/invites/accept", json={"token": "invite-secret"}).status_code == 503
@@ -639,12 +639,13 @@ def test_clinic_transfer_waits_for_unambiguous_acceptance_evidence(bff, engine, 
         return result
 
     monkeypatch.setattr(auth, "upstream", ambiguous)
-    assert bff.get("/auth-service/me").status_code == 503
-    assert not state["closed"]
-    assert_transfer_rows(engine, state, complete=False)
-    monkeypatch.setattr(auth, "upstream", original)
     assert bff.get("/auth-service/me").status_code == 200
-    assert_transfer_rows(engine, state, complete=True)
+    assert not state["closed"]
+    assert pending(engine) is None
+    monkeypatch.setattr(auth, "upstream", original)
+    # Dropped for good: a later single membership does not revive the transfer.
+    assert bff.get("/auth-service/me").status_code == 200
+    assert not state["closed"] and accept_count(state) == 1
 
 
 def test_clinic_transfer_requires_membership_api_before_mutation(bff, engine, monkeypatch, clinic_transfer):
@@ -1128,25 +1129,79 @@ def test_clinic_transfer_resend_still_requires_an_empty_clinic(bff, engine, monk
     assert pending(engine) is None
 
 
-def test_clinic_transfer_two_landed_invites_can_be_abandoned(bff, engine, monkeypatch, clinic_transfer):
-    state = clinic_transfer
+def land_two_invites(bff, monkeypatch, state, *, source_confirmed=True):
+    """Invite A's reply is lost, invite B's too, and the provider applies both."""
     leave_unknown(bff, monkeypatch, state)
+    leave_unknown(bff, monkeypatch, state, "another-secret")
     state["accepted"] = True
 
     def both(stub, method, path, body, token):
-        data = stub(method, path, body, token).json()
-        data["organizations"].append(dict(organization_id=str(state["other"]), status="active", org_role="member"))
-        return httpx.Response(200, json=data)
+        rows = stub(method, path, body, token).json()["organizations"]
+        rows.append(dict(organization_id=str(state["other"]), status="active", org_role="member"))
+        if not source_confirmed:
+            rows = [row for row in rows if row["organization_id"] != str(state["source"])]
+        return httpx.Response(200, json={"organizations": rows})
 
     override_upstream(monkeypatch, "/me/organizations", both)
-    assert bff.get("/auth-service/me").status_code == 503
-    assert pending(engine) is not None
+
+
+def fresh_login(bff):
+    bff.cookies.clear()
+    assert bff.post("/auth-service/auth/login", json={}).status_code == 200
+    return bff.get("/auth-service/me")
+
+
+def test_clinic_transfer_two_landed_invites_do_not_lock_out_a_new_session(
+        bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    land_two_invites(bff, monkeypatch, state)
+
+    profile = fresh_login(bff)
+    assert profile.status_code == 200, profile.text
+    assert profile.json()["organization"]["org_id"] == str(state["source"])
+    assert pending(engine) is None
+    assert accept_count(state) == 2  # Only the two explicit submissions.
+    assert not any(method == "DELETE" for method, _path in state["calls"])
+    writer = staff_request(bff, "POST")
+    auth.require_clinical_access(writer, auth.require_user(writer))
+    assert writer.state.tenant_id == str(state["source"])
+    from vetdietderm_api.encounter_templates.models import EncounterTemplate
+    with Session(engine) as db:
+        assert db.get(EncounterTemplate, state["ids"]["template"]).tenant_id == state["source"]
+
+
+def test_clinic_transfer_submission_that_finds_two_memberships_drops_it(
+        bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    land_two_invites(bff, monkeypatch, state)
     abandoned = submit(bff, "another-secret")
     assert abandoned.status_code == 409 and "перенос отменён" in abandoned.json()["detail"]
-    assert accept_count(state) == 1
-    assert not any(method == "DELETE" for method, _path in state["calls"])
+    assert accept_count(state) == 2
     assert pending(engine) is None
-    assert bff.get("/auth-service/me").json()["organization"]["org_id"] == str(state["source"])
+    assert bff.get("/auth-service/me").status_code == 200
+
+
+def test_clinic_transfer_two_landed_invites_without_the_source_grant_nothing(
+        bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    land_two_invites(bff, monkeypatch, state, source_confirmed=False)
+    refused = fresh_login(bff)
+    assert refused.status_code == 503 and "администратору" in refused.json()["detail"]
+    assert submit(bff).status_code == 503
+    assert pending(engine) is not None
+    assert accept_count(state) == 2
+    assert not any(method == "DELETE" for method, _path in state["calls"])
+
+
+def test_clinic_transfer_unknown_outcome_survives_a_new_session(bff, engine, monkeypatch, clinic_transfer):
+    state = clinic_transfer
+    leave_unknown(bff, monkeypatch, state)
+    profile = fresh_login(bff)
+    assert profile.status_code == 200
+    assert profile.json()["organization"]["org_id"] == str(state["source"])
+    assert accept_count(state) == 1
+    assert submit(bff).status_code == 200
+    assert_transfer_rows(engine, state, complete=True)
 
 
 @pytest.mark.parametrize("engine", ["postgresql"], indirect=True)
