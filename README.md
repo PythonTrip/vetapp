@@ -27,43 +27,19 @@
 
 Compose поднимает FastAPI (`vetapp-api`), Telegram Bot Builder (`bot-builder`) и Clinic UI (`vetapp-frontend`). API и Bot Builder используют существующий PostgreSQL. Сеть Docker `shared-backend` — внешняя (создаётся один раз).
 
-#### Команды запуска
+#### Локальный запуск в Docker
+
+**Для рабочего VPS** используйте [инструкцию релиза](#сборка-релиза-и-проверка-запущенных-образов). Если менялись только настройки входа, достаточно [пересоздать два сервиса](docs/oidc.md#развёртывание-на-vps).
+
+При первой локальной установке создайте сеть `docker network create shared-backend` и скопируйте `infra/.env.example` в `infra/.env`. Задайте параметры PostgreSQL и [входа сотрудников](docs/oidc.md). Из корня проекта выполните:
 
 ```bash
-# 1) Сеть (если ещё нет)
-docker network create shared-backend
-
-# 2) Env для Compose
-cp infra/.env.example infra/.env
-# Заполните DATABASE_ADDRESS, DATABASE_PORT, DATABASE_NAME,
-# DATABASE_USER, DATABASE_PASSWORD и MODULE_AUTH_URL в infra/.env.
-
-# 3) Сборка и запуск API, Bot Builder и Clinic UI
-docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml up -d --build
-
-# То же через pnpm-обёртку (нужны Node/pnpm в корне репозитория):
-# pnpm compose up -d --build
+pnpm compose up -d --build --wait
+pnpm compose ps
+pnpm compose logs -f
 ```
 
-> **На рабочем VPS эти команды не подходят.** Явный `-f infra/docker-compose.yml` отключает `COMPOSE_FILE` из `infra/.env`, поэтому `compose.vps.yml` не применяется и вход через Syndex ID перестаёт работать. Обёртка `pnpm compose` тоже не для VPS. Запускайте Compose из `infra` без `-f`:
->
-> ```bash
-> cd ~/apps/vetapp/infra
-> docker compose up -d --build
-> ```
->
-> Настройка сервера описана в [docs/oidc.md](docs/oidc.md#развёртывание-на-vps).
-
-Полезные команды:
-
-```bash
-docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml ps
-docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml logs -f
-docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml down
-# pnpm compose ps | logs -f | down
-```
-
-Том вложений сохраняется при `down`. После смены `NEXT_PUBLIC_API_URL` / `API_INTERNAL_URL` пересоберите с `--build`.
+Команда `pnpm compose` запускает Docker Compose из `infra`. Вложения сохраняются в томе Docker. После изменения `NEXT_PUBLIC_API_URL` или `API_INTERNAL_URL` пересоберите frontend.
 
 Для PostgreSQL на этом VPS задайте `DATABASE_ADDRESS=host.docker.internal` и опубликованный порт базы (в примере `15432`). Для удалённой базы укажите её DNS-имя/IP и порт (обычно `5432`). `127.0.0.1` внутри контейнера указывает на сам контейнер. PostgreSQL должен разрешать соединения из сети Docker. Если Postgres уже в `shared-backend` (например `pgsql`), укажите его hostname как `DATABASE_ADDRESS`.
 
@@ -113,22 +89,18 @@ server {
 
 ### Сборка релиза и проверка запущенных образов
 
-Скрипт `infra/scripts/release_images.py` собирает API, Bot Builder и frontend из одного коммита, записывает его в метку образа `org.opencontainers.image.revision` и сохраняет идентификаторы образов и хеши конфигурации запуска в `infra/.tmp/release-record.json` (путь меняется через `--record`). После `--` передайте те же параметры Compose, что и для запуска. Нужен чистый checkout.
+На VPS нужен чистый checkout и [настроенный вход сотрудников](docs/oidc.md#развёртывание-на-vps). Все команды запускайте из `infra`. Если указать только `-f docker-compose.yml`, Compose пропустит настройки входа из `compose.vps.yml`.
 
 ```bash
-python3 infra/scripts/release_images.py build -- --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml
-docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml up -d --no-build
-python3 infra/scripts/release_images.py verify --revision "$(git rev-parse HEAD)" -- --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml
+cd /root/apps/vetapp/infra &&
+python3 scripts/check_vps_auth.py &&
+python3 scripts/release_images.py build &&
+docker compose up -d --no-build --wait &&
+python3 scripts/release_images.py verify --revision "$(git rev-parse HEAD)" &&
+curl -fsS https://vetapp.syndex-ai.ru/api/auth-service/oidc/config
 ```
 
-На VPS выполняйте то же из `infra` без `--env-file` и `-f`, чтобы применился `compose.vps.yml`:
-
-```bash
-cd ~/apps/vetapp/infra
-python3 scripts/release_images.py build
-docker compose up -d --no-build
-python3 scripts/release_images.py verify --revision "$(git rev-parse HEAD)"
-```
+В ответе ожидаются `"enabled":true` и `"embedded":true`. Скрипт сборки помечает образы ревизией Git и сохраняет их ID и хеши конфигурации в `infra/.tmp/release-record.json`.
 
 `verify` завершается с ошибкой, если контейнер не запущен, образ, ревизия или конфигурация запуска отличаются от записи либо ревизия не указана. Выводятся только сервис, ревизия и идентификатор образа. Обычный `up --build` собирает образы без ревизии и не проходит проверку.
 

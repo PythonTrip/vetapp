@@ -20,7 +20,7 @@
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
     "db:migrate": "uv run --directory apps/api --cache-dir .tmp/uv-cache alembic upgrade head",
-    "compose": "docker compose --project-name vetapp --env-file infra/.env -f infra/docker-compose.yml",
+    "compose": "cd infra && docker compose",
     "test:db": "docker compose -f infra/docker-compose.test.yml"
   }
 }
