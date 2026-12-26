@@ -22,7 +22,7 @@ services:
 
       MODULE_AUTH_URL: ${MODULE_AUTH_URL:-http://127.0.0.1:8321}
       BFF_CLIENT_TYPE: ${BFF_CLIENT_TYPE:-confidential}
-      BFF_SCOPES: ${BFF_SCOPES:-openid email profile organizations offline_access}
+      BFF_SCOPES: ${BFF_SCOPES:-openid email organizations organization_members offline_access}
       BFF_EMBEDDED_LOCAL: ${BFF_EMBEDDED_LOCAL:-false}
       BFF_LOCAL_CLINIC: '${BFF_LOCAL_CLINIC:-null}'
       BFF_LOCAL_MIGRATION: '${BFF_LOCAL_MIGRATION:-null}'

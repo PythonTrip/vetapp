@@ -1,97 +1,56 @@
 # Вход сотрудников через Syndex ID
 
-Режим включается при наличии обеих переменных `OIDC_CLIENT_ID` и `OIDC_CLIENT_SECRET`
-у FastAPI. Если обе пусты, работает прежний вход через `MODULE_AUTH_URL`.
-Одна заполненная переменная считается ошибкой конфигурации. Для всех экземпляров API
-задайте одинаковые настройки и общую PostgreSQL.
-
-## Пароль в VetApp
-
-Вместо `OIDC_ISSUER`, `OIDC_CLIENT_ID` и `OIDC_CLIENT_SECRET` можно использовать
-`BFF_ISSUER`, `BFF_CLIENT_ID` и `BFF_CLIENT_SECRET`. Выберите один набор имён.
-В Compose задавайте их в окружении API через `infra/.env`. Для локального запуска
-FastAPI использует `apps/api/.env`. Секрет храните только на сервере.
-
-В Syndex ID откройте Applications → VetApp → Authentication, выберите Local
-и опубликуйте политику с методом password. В Edit settings на шаге 2 укажите
-callback и origin `https://vetapp.syndex-ai.ru`, на шаге 3 разрешите нужные scopes.
-Шаблон Copy .env на вкладке Overview может содержать только openid.
-
-На сервере Syndex ID добавьте client ID VetApp в `AUTH_EMBEDDED_LOCAL_CLIENTS`
-через запятую, сохранив существующие ID. Пустой элемент или некорректный ID
-отключает встроенный вход для всех приложений. Примените окружение на всех
-экземплярах провайдера. В консоли отдельного переключателя нет. После этого в VetApp
-установите `BFF_EMBEDDED_LOCAL=true`, `BFF_CLIENT_TYPE=confidential` и задайте
-`FRONTEND_URL=https://vetapp.syndex-ai.ru`. Поддерживается только указанный
-origin с issuer `https://syndexid.syndex-ai.ru`. Для Shared и localhost оставьте
-`BFF_EMBEDDED_LOCAL=false`.
-
-Проверьте, что discovery возвращает JSON без перенаправлений. В браузере
-проверьте POST на `/api/auth-service/oidc/embedded` без пароля и отправку
-формы прямо на `https://syndexid.syndex-ai.ru/oauth/embedded`. MFA и восстановление
-обрабатывает провайдер. VetApp начинает новую попытку при каждом нажатии
-«Войти». Попытка действует 10 минут. Для входа из встроенного браузера, который
-ограничивает навигацию или cookies, откройте VetApp в системном браузере.
-
-При `BFF_SCOPES=openid` подтверждается только личность. Клинические данные
-закрыты, доступен выход. Для работы с клиникой сначала разрешите клиенту
-`email` и `organizations`, затем задайте `BFF_SCOPES=openid email organizations`
-и войдите заново. Права для профиля и продления сессии добавляйте после согласования.
-
-## Подключение
-
-1. Зарегистрируйте confidential client с точным callback
-   `{FRONTEND_URL}/api/auth-service/oidc/callback`. Для стандартного локального
-   адреса это `http://127.0.0.1:3000/api/auth-service/oidc/callback`, для
-   основного сайта — `https://vetapp.syndex-ai.ru/api/auth-service/oidc/callback`.
-   Используйте адрес из регистрации и для открытия сайта в браузере.
-   HTTP на loopback подходит только при поддержке такой регистрации провайдером.
-2. Выдайте credential с `oauth:token`. Разрешите `openid email profile organizations offline_access`.
-   Обязательны `openid email organizations` и подтверждённый email. Для ротации
-   разрешите offline access с согласием. Без него сессия заканчивается вместе с access token.
-3. Задайте переменные в `apps/api/.env` или окружении API в Compose.
-   `OIDC_ISSUER` должен совпадать с issuer из discovery, по умолчанию
-   `https://syndexid.syndex-ai.ru`. Туннель на localhost:8000 позволяет проверить
-   discovery и JWKS. Для работы SDK серверу нужен доступ к самому issuer.
-   Если туннель занимает порт API, запустите FastAPI на другом порту и задайте
-   `API_INTERNAL_URL` для Next.js соответственно. Не передавайте секрет в Next.js.
-4. Из `apps/api` выполните `uv sync --locked`, затем `uv run alembic upgrade head`.
-   Перезапустите API и веб-приложение. Исключите query string callback из логов
-   прокси и сервера. Доступ к таблицам OIDC и резервным копиям ограничьте как к секретам.
-   Приватный Python SDK 0.1.0 подключён из `apps/api/vendor/syndex-id`
-   (module_auth, packages/python, d47af3a290e6cd595324b1b97825b50b00fc45fd).
-
-## Проверка в изолированном окружении
-
-- С прежней cookie откройте сайт. Ожидается кнопка входа через Syndex ID.
-  Регистрация и подтверждение почты проходят у провайдера. Затем снова начните вход на сайте.
-- После callback проверьте перенаправление на главную и HttpOnly cookie
-  `vetapp_session`. В ответе `/api/auth-service/me` должны быть только данные профиля и членства.
-- Без членства клинический доступ закрыт. При единственном активном членстве
-  провайдер выбирает его автоматически. Для нескольких клиник проверьте выбор
-  при входе и переключение в настройках. Проверьте ограничения наблюдателя.
-- Дождитесь истечения access token и откройте две страницы одновременно.
-  При разрешённом offline access обе должны открыться. Выход из Vet Space
-  завершает текущий grant, оставляя SSO. При недоступности провайдера удаляется
-  локальная сессия, отзыв grant у провайдера не гарантирован.
-- Автоматическая проверка с тестовыми RSA-ключами запускается из `apps/api`
-  командой `uv run pytest tests/secure/test_oidc.py`.
-
 ## Развёртывание на VPS
 
-В `infra/.env` на сервере задайте `COMPOSE_FILE=docker-compose.yml:compose.vps.yml`.
-Запускайте Compose из `infra` без явного `-f`. Для переопределений нужен Compose
-с поддержкой `!reset`. Проверьте командой `docker compose config --quiet`.
-Оба сервиса, API и bot-builder, проверяют одну сессию и используют один
-закрытый файл `/root/.config/vetapp/staff-login.env` с правами 0600.
-В нём задаются `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `BFF_SCOPES`,
-`BFF_EMBEDDED_LOCAL` и при необходимости `BFF_LOCAL_MIGRATION` и `BFF_LOCAL_CLINIC`.
-Не печатайте итоговую конфигурацию с секретами в логах.
+API и bot-builder используют общую PostgreSQL и один файл настроек входа. На сервере нужны Docker Compose с поддержкой `!reset` и два файла:
 
-Образы собирайте и проверяйте [скриптом релиза](../README.md#сборка-релиза-и-проверка-запущенных-образов).
-Из `infra` параметры `--env-file` и `-f` не нужны:
-`python3 scripts/release_images.py build`, затем `docker compose up -d --no-build`
-и `python3 scripts/release_images.py verify`.
+- В `infra/.env` задайте `COMPOSE_FILE=docker-compose.yml:compose.vps.yml` и `FRONTEND_URL=https://vetapp.syndex-ai.ru`.
+- В `/root/.config/vetapp/staff-login.env` (права `0600`) храните `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` и параметры ниже. Сохраните существующие привязки `BFF_LOCAL_CLINIC` и `BFF_LOCAL_MIGRATION`.
+
+```dotenv
+BFF_EMBEDDED_LOCAL=true
+BFF_SCOPES=openid email organizations organization_members offline_access
+```
+
+**После изменения настроек входа** пересоздайте оба сервиса на текущих образах. Обычный `restart` сохраняет старое окружение. При изменении кода следуйте [инструкции релиза](../README.md#сборка-релиза-и-проверка-запущенных-образов).
+
+```bash
+cd /root/apps/vetapp/infra &&
+python3 scripts/check_vps_auth.py &&
+docker compose up -d --no-build --no-deps --force-recreate --wait api bot-builder &&
+curl -fsS https://vetapp.syndex-ai.ru/api/auth-service/oidc/config
+```
+
+Проверьте `"enabled":true` и `"embedded":true`. После смены прав войдите заново. Скрипт проверяет итоговые настройки Compose до запуска. Не выводите полный `docker compose config`, в нём есть секреты.
+
+### Если появилась «Ошибка сервиса пользователей»
+
+| Симптом | Что проверить |
+| --- | --- |
+| Контейнеры healthy, но `enabled=false` и `/api/auth-service/oidc/start` отвечает 404 | При отсутствии обоих OIDC-параметров API переключается на старый вход. Убедитесь, что подключён `compose.vps.yml`. Повторите команды выше без одиночного `-f docker-compose.yml`. |
+| `enabled=true`, но `embedded=false` | Проверьте `BFF_EMBEDDED_LOCAL` и адрес сайта. |
+| Сессия завершается через 15 минут | Проверьте `offline_access` в запросе входа и согласие в Syndex ID. Новый grant требует повторного входа. |
+| Syndex ID возвращает 421 на локальную проверку | Проверьте заголовок `Host` в healthcheck провайдера. Для рабочего адреса используйте `syndexid.syndex-ai.ru`. |
+
+## Настройки Syndex ID
+
+В Management откройте `vetapp-oidc`. Через MCP используйте `applications_get`.
+
+- Клиент Local, confidential, credential с `oauth:token`. Метод password опубликован. В Overview & Credentials включён Embedded Login. Поля `embedded_login_enabled` и `embedded_login_available` равны true.
+- Issuer — `https://syndexid.syndex-ai.ru`, origin — `https://vetapp.syndex-ai.ru`, callback — `https://vetapp.syndex-ai.ru/api/auth-service/oidc/callback`.
+- В `scope_allowlist` включены все права из `BFF_SCOPES`. Для продления сессии нужны `offline_access_granted=true` и зарегистрированное согласие с датой `offline_consent_recorded_at`.
+
+Пароль отправляется браузером прямо в Syndex ID. Альтернативный вход через сайт провайдера, восстановление и MFA остаются доступны у провайдера. BFF хранит токены на сервере, браузер получает HttpOnly cookie `vetapp_session`. При наличии refresh token BFF обновляет сессию при первом запросе после истечения access token. Срок локальной сессии ограничен 30 днями с момента входа. Выход завершает текущий grant, сохраняя SSO.
+
+## Локальная проверка
+
+Для отдельного тестового клиента задайте в `apps/api/.env` значения `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` и `FRONTEND_URL`. Допустимы соответствующие имена `BFF_ISSUER`, `BFF_CLIENT_ID`, `BFF_CLIENT_SECRET`. Укажите точный callback `{FRONTEND_URL}/api/auth-service/oidc/callback`. Для localhost и Shared отключите встроенную форму (`BFF_EMBEDDED_LOCAL=false`). Секрет храните только на сервере. Одно заполненное поле из пары ID и secret вызывает ошибку запуска.
+
+Для клиники нужны подтверждённая почта и как минимум `openid email organizations`. При `openid` доступна только проверка личности. Подключайте `organization_members` и `offline_access` по разрешениям тестового клиента.
+
+После [локального запуска](../README.md#локальный-запуск) проверьте вход, выбор клиники, защищённую страницу и выход. Тесты с локальным провайдером запускаются из корня командой `uv run --directory apps/api pytest tests/secure/test_oidc.py`. Исключите query string callback из логов и ограничьте доступ к таблицам OIDC и резервным копиям.
+
+## Привязка одной клиники
 
 Для переноса одной клиники `BFF_LOCAL_CLINIC` принимает JSON в одинарных
 кавычках. Укажите `issuer`, `client_id`, `local_org` и `local_owner` из Local,

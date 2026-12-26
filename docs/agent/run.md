@@ -93,9 +93,9 @@ Rules for adding or changing a diagnostics command.
 - Compose files are `infra/docker-compose.yml`, `infra/compose.vps.yml` (VPS only),
   and `infra/docker-compose.test.yml` (test database). There are no Compose
   profiles, and Compose does not start PostgreSQL for the application.
-- On the VPS run Compose from `infra` without `-f`. An explicit `-f` drops
-  `compose.vps.yml` and breaks Syndex ID sign-in. `pnpm compose` passes `-f`, so
-  it is not for the VPS.
+- On the VPS run Compose from `infra` with `COMPOSE_FILE=docker-compose.yml:compose.vps.yml`.
+  Never specify only the base file. Check both services with
+  `python3 scripts/check_vps_auth.py` before recreating them. See [VPS](../oidc.md#развёртывание-на-vps).
 - Environment files: `apps/api/.env` for local API and Bot Builder,
   `apps/clinic-web/.env.local` for local web, `infra/.env` for Compose. Each has
   its own example file.

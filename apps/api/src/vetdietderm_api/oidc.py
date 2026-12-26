@@ -3,11 +3,10 @@
 import re
 import secrets
 import time
-from base64 import urlsafe_b64encode
 from collections.abc import Callable
 from functools import lru_cache
 from hashlib import sha256
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import UUID
 
 from fastapi import HTTPException, Request
@@ -77,25 +76,15 @@ def recovery_url() -> str:
 def begin_login(*, embedded: bool):
     if not enabled():
         raise HTTPException(404)
-    client()  # Validate configuration before redirecting the browser.
     cfg = get_settings()
+    login = client().create_authorization_request(scope=cfg.BFF_SCOPES)
     key = secrets.token_urlsafe(32)
     flow = OidcLogin(
         key_hash=digest(key),
-        state=secrets.token_urlsafe(32),
-        verifier=secrets.token_urlsafe(32),
-        nonce=secrets.token_urlsafe(32),
+        state=login.state,
+        verifier=login.code_verifier,
+        nonce=login.nonce,
         expires=time.time() + LOGIN_TTL,
-    )
-    fields = dict(
-        client_id=cfg.OIDC_CLIENT_ID,
-        redirect_uri=callback_url(),
-        response_type="code",
-        scope=cfg.BFF_SCOPES,
-        state=flow.state,
-        nonce=flow.nonce,
-        code_challenge_method="S256",
-        code_challenge=urlsafe_b64encode(sha256(flow.verifier.encode()).digest()).decode().rstrip("="),
     )
     with get_session_factory()() as db:
         db.execute(delete(OidcLogin).where(OidcLogin.expires <= time.time()))
@@ -105,12 +94,12 @@ def begin_login(*, embedded: bool):
     if embedded:
         response = JSONResponse({
             "action": issuer + "/oauth/embedded",
-            "fields": fields,
+            "fields": dict(parse_qsl(urlsplit(login.url).query)),
             "recovery": recovery_url(),
         }, headers=HEADERS)
     else:
-        response = RedirectResponse(issuer + "/oauth/authorize?" + urlencode(fields), 303, headers=HEADERS)
-    cookie(response, f"{FLOW}_{fields['state']}", key, LOGIN_TTL)
+        response = RedirectResponse(login.url, 303, headers=HEADERS)
+    cookie(response, f"{FLOW}_{login.state}", key, LOGIN_TTL)
     return response
 
 
@@ -118,7 +107,7 @@ def store(row: OidcSession, tokens: TokenSet):
     access = client().validate_access_token(tokens.access_token)
     requested = get_settings().BFF_SCOPES.split()
     scopes = access.scopes.intersection(tokens.scope.split(), requested)
-    if access.sub != row.subject or not REQUIRED.intersection(requested) <= scopes:
+    if access.sub != row.subject or not (REQUIRED | {ROSTER_SCOPE}).intersection(requested) <= scopes:
         raise TokenRejected("grant")
     row.access_token = tokens.access_token
     row.access_expires = access.exp
@@ -160,16 +149,21 @@ def callback(request: Request):
         ):
             logger.info("OIDC callback rejected: invalid or expired browser transaction")
             return failure
-        verifier, nonce = flow.verifier, flow.nonce
+        verifier, nonce, state = flow.verifier, flow.nonce, flow.state
         db.delete(flow)
         db.commit()
         failure.delete_cookie(flow_cookie)
-        if "error" in query or len(query.getlist("code")) != 1 or not query["code"]:
-            logger.info("OIDC callback rejected: authorization did not return a code")
+        try:
+            code = client().authorization_code(request.url.query, expected_state=state)
+        except SyndexIdError:
+            logger.info("OIDC callback rejected: invalid authorization response")
+            return failure
+        if code is None:
+            failure.headers["location"] = home + "?login=cancelled"
             return failure
         key = secrets.token_urlsafe(32)
         try:
-            tokens = client().exchange_code(code=query["code"], code_verifier=verifier)
+            tokens = client().exchange_code(code=code, code_verifier=verifier)
             claims = client().validate_id_token(tokens.id_token or "", nonce=nonce)
             row = OidcSession(
                 key_hash=digest(key), subject=str(UUID(claims.sub)), expires=time.time() + 30 * 86400
