@@ -12,7 +12,7 @@ from vetdietderm_api.messaging.attachment_kind import AttachmentKind
 from vetdietderm_api.messaging.models import ConversationMessage
 from vetdietderm_api.owners.bot_crypto import decrypt_credential
 from vetdietderm_api.owners.models import ClinicBot
-from vetdietderm_api.owners.telegram import download_bot_file
+from vetdietderm_api.owners.telegram import BotFileTooLargeError, download_bot_file
 from vetdietderm_api.settings import get_settings
 from vetdietderm_api.telegram.models import TelegramUpdate
 
@@ -21,6 +21,9 @@ TELEGRAM_TEXT_LIMIT = 4096
 _TELEGRAM_CAPTION_LIMIT = 1024
 _TYPE_ERROR = "Допустимы изображения, PDF, OGG, OPUS, MP3, M4A, документы Word и Excel, TXT, CSV, MP4 и WebM"
 _COMMAND_TYPE_ERROR = "Допустимы изображения JPEG, PNG, WebP и GIF, PDF, документы Word и Excel, TXT, CSV, MP4 и WebM"
+_TELEGRAM_FILE_SIZE_ERROR = "Файл больше 20 МБ. Ответ не отправлен."
+_TELEGRAM_FILE_FORMAT_ERROR = "Формат или содержимое вложения не поддерживается. Ответ не отправлен."
+_TELEGRAM_FILE_DOWNLOAD_ERROR = "Не удалось загрузить вложение из Telegram. Попробуйте отправить его ещё раз."
 
 _OUTBOUND_FORMATS: dict[str, tuple[AttachmentKind, str]] = {
     ".jpg": ("image", "image/jpeg"),
@@ -56,6 +59,10 @@ class MessageFile:
     extension: str
     file_name: str | None
     payload: bytes
+
+
+class TelegramAttachmentError(Exception):
+    """A safe message suitable for staff feedback."""
 
 
 def store_message_file(message: ConversationMessage, attachment: MessageFile) -> str:
@@ -191,43 +198,57 @@ def _telegram_formats(
 
 
 def load_telegram_file(session: Session, update: TelegramUpdate, message: dict) -> MessageFile | None:
+    try:
+        return read_telegram_file(session, update, message)
+    except TelegramAttachmentError:
+        return None
+
+
+def read_telegram_file(session: Session, update: TelegramUpdate, message: dict) -> MessageFile:
     # Telegram may include both animation and document for the same GIF.
     if any(message.get(field) is not None for field in _UNSUPPORTED_TELEGRAM_FIELDS):
-        return None
+        raise TelegramAttachmentError(_TELEGRAM_FILE_FORMAT_ERROR)
     field = next((field for field in _TELEGRAM_MEDIA_FIELDS if message.get(field) is not None), None)
     if field is None:
-        return None
+        raise TelegramAttachmentError(_TELEGRAM_FILE_FORMAT_ERROR)
     file = message[field]
     if field == "photo" and isinstance(file, list):
+        sizes = [
+            size for size in file if isinstance(size, dict)
+            and type(size.get("file_size")) is int and size["file_size"] > 0
+            and isinstance(size.get("file_id"), str) and size["file_id"]
+        ]
         file = max(
-            (size for size in file if isinstance(size, dict)
-             and type(size.get("file_size")) is int
-             and 0 < size["file_size"] <= CONVERSATION_MAX_BYTES
-             and isinstance(size.get("file_id"), str) and size["file_id"]),
-            key=lambda size: size["file_size"], default={},
+            (size for size in sizes if size["file_size"] <= CONVERSATION_MAX_BYTES),
+            key=lambda size: size["file_size"], default=None,
         )
+        if file is None and sizes:
+            raise TelegramAttachmentError(_TELEGRAM_FILE_SIZE_ERROR)
     if not isinstance(file, dict):
-        return None
+        raise TelegramAttachmentError(_TELEGRAM_FILE_FORMAT_ERROR)
     size = file.get("file_size")
     if type(size) is int and size > CONVERSATION_MAX_BYTES:
-        return None
+        raise TelegramAttachmentError(_TELEGRAM_FILE_SIZE_ERROR)
     file_id = file.get("file_id")
     if not isinstance(file_id, str) or not file_id:
-        return None
+        raise TelegramAttachmentError(_TELEGRAM_FILE_FORMAT_ERROR)
     file_name = _file_name(file.get("file_name"))
     formats = _telegram_formats(field, file, file_name)
     if not formats:
-        return None
+        raise TelegramAttachmentError(_TELEGRAM_FILE_FORMAT_ERROR)
     ciphertext = session.scalar(
         select(ClinicBot.token).where(ClinicBot.clinic_id == update.clinic_id, ClinicBot.bot_id == update.bot_id)
     )
     token = decrypt_credential(ciphertext, get_settings().CLINIC_BOT_ENCRYPTION_KEY)
     if token is None:
-        return None
-    payload = download_bot_file(token, file_id, max_bytes=CONVERSATION_MAX_BYTES)
-    if payload is None or len(payload) > CONVERSATION_MAX_BYTES:
-        return None
+        raise TelegramAttachmentError(_TELEGRAM_FILE_DOWNLOAD_ERROR)
+    try:
+        payload = download_bot_file(token, file_id, max_bytes=CONVERSATION_MAX_BYTES)
+    except BotFileTooLargeError:
+        raise TelegramAttachmentError(_TELEGRAM_FILE_SIZE_ERROR) from None
+    if payload is None:
+        raise TelegramAttachmentError(_TELEGRAM_FILE_DOWNLOAD_ERROR)
     for extension, kind, content_type in formats:
         if _matches_signature(extension, content_type, payload):
             return MessageFile(kind, content_type, extension, file_name, payload)
-    return None
+    raise TelegramAttachmentError(_TELEGRAM_FILE_FORMAT_ERROR)

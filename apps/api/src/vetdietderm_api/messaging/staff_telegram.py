@@ -1,23 +1,29 @@
 """Personal links use the current staff session and the clinic's private bot."""
 from datetime import timedelta
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import PurePath
 from secrets import token_urlsafe
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
-from sqlalchemy import select
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Connection, Engine, URL
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.pool import NullPool
+from sqlalchemy.sql.functions import Function
 
 from vetdietderm_api.attachments.storage import resolve_file
 from vetdietderm_api.clock import utc_now
 from vetdietderm_api.db import get_session
-from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_KINDS
+from vetdietderm_api.messaging.attachment_kind import INBOUND_ONLY_ERROR, INBOUND_ONLY_KINDS
 from vetdietderm_api.messaging.content import (
-    CONVERSATION_MAX_BYTES, compose_staff_message, has_telegram_file, load_telegram_file, store_message_file,
+    CONVERSATION_MAX_BYTES, TelegramAttachmentError, compose_staff_message, has_telegram_file, read_telegram_file,
+    store_message_file,
 )
 from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage, StaffNotice, StaffTelegram
 from vetdietderm_api.messaging.read_state import advance_read_cursor
@@ -33,6 +39,11 @@ LABELS = {"new": "Новое обращение", "assigned": "Вам назна
 CLAIM_PREFIX = "staff-claim:"
 REPLY_DENIED = "Ответ не отправлен. Отвечать может только текущий ответственный с подключённым Telegram."
 REPLY_GUIDANCE = "Нажмите «Ответить» на сообщении клиента, которое прислал бот."
+ASSIGNED_REPLY_GUIDANCE = (
+    "Откройте переписку кнопкой «Открыть в Vet Space» в уведомлении о назначении "
+    "или нажмите «Ответить» на сообщении клиента, которое прислал бот."
+)
+REPLY_PERMISSION_UNAVAILABLE = "Не удалось проверить право на ответ. Попробуйте ещё раз."
 
 
 class TelegramPreferences(BaseModel):
@@ -179,11 +190,35 @@ def eligible(member: object) -> bool:
             and member.get("account_status", "active") == member.get("status", "active") == "active")
 
 
+class StaffRosterMember(BaseModel):
+    user_id: UUID
+    org_role: Literal["owner", "admin", "member", "viewer"]
+    status: Literal["active", "deactivated", "suspended"] = "active"
+    account_status: Literal["active", "blocked", "pending_verification"] = "active"
+
+    def can_receive_notices(self) -> bool:
+        return self.org_role != "viewer" and self.status == self.account_status == "active"
+
+
 def active_member(db: Session, clinic_id: UUID, user_id: UUID) -> dict | None:
     from vetdietderm_api.auth import clinic_members, staff_access_tokens
 
     members = clinic_members(clinic_id, staff_access_tokens(db))
-    return next((member for member in members if eligible(member) and str(member.get("user_id")) == str(user_id)), None)
+    seen: set[UUID] = set()
+    matched = None
+    try:
+        for member in members:
+            entry = StaffRosterMember.model_validate(member)
+            if entry.user_id in seen:
+                raise HTTPException(503, "Некорректный состав клиники")
+            seen.add(entry.user_id)
+            if entry.user_id == user_id and entry.can_receive_notices():
+                matched = member
+    except ValidationError:
+        raise HTTPException(503, "Некорректный состав клиники") from None
+    if not seen:
+        raise HTTPException(503, "Состав клиники недоступен")
+    return matched
 
 
 def delivered_notice(db: Session, event: TelegramUpdate, chat_id: int, message_id: object) -> StaffNotice | None:
@@ -203,12 +238,20 @@ def authorize_reply(
     thread = db.get(ClinicConversation, notice.conversation_uuid, with_for_update=True, populate_existing=True)
     if not thread or thread.clinic_id != notice.clinic_id or thread.assignee_user_id != notice.user_id:
         return None
-    row = db.get(StaffTelegram, (notice.clinic_id, notice.user_id), with_for_update={"read": True})
-    if (not row or row.chat_id != notice.telegram_chat_id or row.bot_id != bot.bot_id
-            or not row.linked_at or row.linked_at > notice.created_at):
+    if current_notice_chat(db, notice) is None:
         return None
     member = active_member(db, notice.clinic_id, notice.user_id)
     return (thread, member) if member else None
+
+
+def current_notice_chat(db: Session, notice: StaffNotice) -> int | None:
+    row = db.get(
+        StaffTelegram, (notice.clinic_id, notice.user_id), with_for_update={"read": True}, populate_existing=True,
+    )
+    if (row and row.chat_id == notice.telegram_chat_id and row.bot_id == notice.bot_id
+            and row.linked_at and row.linked_at <= notice.created_at):
+        return row.chat_id
+    return None
 
 
 def staff_reply_feedback(bot: ClinicBot, chat_id: int, label: str) -> None:
@@ -230,13 +273,21 @@ def consume_staff_reply(
     bot = db.get(ClinicBot, event.clinic_id, with_for_update={"read": True})
     if not bot or bot.bot_id != event.bot_id or bot.status != "connected":
         return True
+    if notice and db.scalar(select(ConversationMessage.uuid).where(
+        ConversationMessage.conversation_uuid == notice.conversation_uuid,
+        ConversationMessage.source_update_id == event.update_id,
+        ConversationMessage.target_bot_id == event.bot_id,
+        ConversationMessage.staff_reply_notice_uuid == notice.uuid,
+    )):
+        return True
     if not notice or not notice.source_message_uuid:
-        staff_reply_feedback(bot, chat_id, REPLY_GUIDANCE)
+        guidance = ASSIGNED_REPLY_GUIDANCE if notice and notice.kind == "assigned" else REPLY_GUIDANCE
+        staff_reply_feedback(bot, chat_id, guidance)
         return True
     try:
         authorized = authorize_reply(db, notice, bot)
     except HTTPException:
-        staff_reply_feedback(bot, chat_id, "Не удалось проверить право на ответ. Попробуйте ещё раз.")
+        staff_reply_feedback(bot, chat_id, REPLY_PERMISSION_UNAVAILABLE)
         return True
     if not authorized:
         staff_reply_feedback(bot, chat_id, REPLY_DENIED)
@@ -248,16 +299,14 @@ def consume_staff_reply(
             or source.deleted_at is not None or source.telegram_chat_id is None or source.telegram_message_id is None):
         staff_reply_feedback(bot, chat_id, "Исходное сообщение недоступно для ответа.")
         return True
-    if db.scalar(select(ConversationMessage.uuid).where(
-        ConversationMessage.conversation_uuid == thread.uuid, ConversationMessage.source_update_id == event.update_id,
-        ConversationMessage.target_bot_id == event.bot_id,
-        ConversationMessage.staff_reply_notice_uuid.is_not(None),
-    )):
-        return True
     has_file = has_telegram_file(message)
-    attachment = load_telegram_file(db, event, message) if has_file else None
-    if has_file and (attachment is None or attachment.kind in INBOUND_ONLY_KINDS):
-        staff_reply_feedback(bot, chat_id, "Формат или размер вложения не поддерживается. Ответ не отправлен.")
+    try:
+        attachment = read_telegram_file(db, event, message) if has_file else None
+    except TelegramAttachmentError as exc:
+        staff_reply_feedback(bot, chat_id, str(exc))
+        return True
+    if attachment is not None and attachment.kind in INBOUND_ONLY_KINDS:
+        staff_reply_feedback(bot, chat_id, INBOUND_ONLY_ERROR)
         return True
     text = message.get("caption" if has_file else "text")
     try:
@@ -286,6 +335,10 @@ def consume_staff_reply(
     return True
 
 
+def _notice_lock_key(notice_id: UUID) -> Function[int]:
+    return func.hashtextextended(f"staff-notice:{notice_id}", 0)
+
+
 def claim_conversation(
     db: Session, event: TelegramUpdate, chat_id: int, message_id: object, key: str,
 ) -> None:
@@ -293,6 +346,9 @@ def claim_conversation(
         notice_id = UUID(hex=key)
     except ValueError:
         return
+    # The button can be clicked as soon as Telegram accepts the send. Wait for
+    # the delivery transaction to record the corresponding message identity.
+    db.execute(select(func.pg_advisory_xact_lock(_notice_lock_key(notice_id))))
     notice = db.get(StaffNotice, notice_id, with_for_update={"read": True})
     if (not notice or notice.clinic_id != event.clinic_id or notice.bot_id != event.bot_id
             or notice.telegram_chat_id != chat_id or notice.telegram_message_id is None
@@ -310,7 +366,8 @@ def claim_conversation(
         try:
             member = active_member(db, notice.clinic_id, row.user_id)
         except HTTPException:
-            member = None
+            staff_reply_feedback(bot, chat_id, "Проверка прав временно недоступна. Попробуйте взять обращение позже.")
+            return
         if member is None:
             label = "Не удалось подтвердить право взять обращение."
         elif thread.status == "closed":
@@ -358,94 +415,168 @@ def needs_reply(
             source_message_uuid=source_message_uuid)
 
 
+def _notice_route(db: Session, notice: StaffNotice) -> tuple[ClinicBot, ClinicConversation, StaffTelegram] | None:
+    clinic, user = notice.clinic_id, notice.user_id
+    bot = db.get(ClinicBot, clinic, with_for_update={"read": True})
+    thread = db.get(ClinicConversation, notice.conversation_uuid, with_for_update={"read": True})
+    row = db.get(StaffTelegram, (clinic, user), with_for_update=True)
+    if (not row or not row.linked_at or row.linked_at > notice.created_at or not row.preferences.get(notice.kind)
+            or row.chat_id is None or not bot or bot.status != "connected"
+            or bot.bot_id != row.bot_id or (notice.bot_id is not None and notice.bot_id != bot.bot_id)
+            or not thread or thread.clinic_id != clinic
+            or thread.status == "closed" or thread.assignee_user_id not in (None, user)
+            or (notice.kind == "assigned" and thread.assignee_user_id != user)):
+        return None
+    if not notice.source_message_uuid and notice.kind != "assigned" and (thread.status == "waiting" or db.scalar(select(
+        ConversationMessage.uuid,
+    ).where(
+        ConversationMessage.clinic_id == clinic, ConversationMessage.conversation_uuid == thread.uuid,
+        ConversationMessage.author_user_id.is_not(None), ConversationMessage.delivery_status == "sent",
+        ConversationMessage.deleted_at.is_(None), ConversationMessage.created_at >= notice.created_at,
+    ).limit(1))):
+        return None
+    return bot, thread, row
+
+
+def _notice_source(db: Session, notice: StaffNotice) -> ConversationMessage | None:
+    if notice.source_message_uuid is None:
+        return None
+    source = db.get(ConversationMessage, notice.source_message_uuid, with_for_update={"read": True})
+    if (not source or source.clinic_id != notice.clinic_id or source.conversation_uuid != notice.conversation_uuid
+            or source.direction != "inbound" or source.is_internal_note or source.deleted_at is not None
+            or source.bot_id != notice.bot_id):
+        return None
+    return source
+
+
+def _notice_attachment(source: ConversationMessage | None) -> bytes:
+    if not source or not source.has_attachment or not source.attachment_content_type:
+        return b""
+    try:
+        with resolve_file(source.attachment_storage_key).open("rb") as file:
+            payload = file.read(CONVERSATION_MAX_BYTES + 1)
+    except OSError:
+        return b""
+    return payload if len(payload) <= CONVERSATION_MAX_BYTES else b""
+
+
+def _check_notice_member(db: Session, notice: StaffNotice, row: StaffTelegram) -> bool:
+    try:
+        member = active_member(db, notice.clinic_id, notice.user_id)
+    except HTTPException:
+        retry_at = utc_now() + timedelta(minutes=1)
+        notice.due_at = retry_at if retry_at < notice.created_at + timedelta(hours=24) else None
+        return False
+    if member is None:
+        db.delete(row)
+        notice.due_at = None
+        return False
+    return True
+
+
+def _next_notice(db: Session) -> StaffNotice | None:
+    now = utc_now()
+    notice_id = db.scalar(select(StaffNotice.uuid).where(StaffNotice.due_at <= now)
+                          .order_by(StaffNotice.due_at, StaffNotice.uuid).limit(1))
+    if notice_id is None:
+        return None
+    # Reserve the work in this transaction without locking the row needed by
+    # the independent transaction that will commit the delivery attempt.
+    if not db.scalar(select(func.pg_try_advisory_xact_lock(_notice_lock_key(notice_id)))):
+        return None
+    notice = db.get(StaffNotice, notice_id, populate_existing=True)
+    return notice if notice and notice.due_at is not None and notice.due_at <= now else None
+
+
+@lru_cache(maxsize=16)
+def _notice_claim_engine(url: URL) -> Engine:
+    # This connection must be available even when delivery workers fill the
+    # application pool with the transactions holding their routing locks.
+    return create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": 8})
+
+
+def _claim_notice_attempt(claim: Connection, notice: StaffNotice) -> bool:
+    with claim.begin():
+        pending = claim.scalar(select(StaffNotice.uuid).where(
+            StaffNotice.uuid == notice.uuid, StaffNotice.due_at == notice.due_at,
+        ).with_for_update(skip_locked=True))
+        if pending is None:
+            return False
+        claim.execute(update(StaffNotice).where(StaffNotice.uuid == pending).values(due_at=None))
+    # The ORM session must use the value committed by the independent connection
+    # as the baseline when it records a retry at the original scheduled time.
+    set_committed_value(notice, "due_at", None)
+    return True
+
+
 def deliver_notice(factory: sessionmaker[Session]) -> bool:
     with factory.begin() as db:
-        now = utc_now()
-        notice = db.scalar(select(StaffNotice).where(StaffNotice.due_at <= now)
-                           .order_by(StaffNotice.due_at).limit(1).with_for_update(skip_locked=True))
-        if not notice:
+        notice = _next_notice(db)
+        if notice is None:
             return False
-        notice.due_at = None
-        notice_id = notice.uuid
-
-    # A durable claim prevents repeats after an ambiguous send. Hold the routing
-    # locks from the final checks through transport and recording its identity.
-    with factory.begin() as db:
-        notice = db.get(StaffNotice, notice_id, with_for_update=True)
-        if not notice:
+        expires_at = notice.created_at + timedelta(hours=24)
+        route = _notice_route(db, notice) if utc_now() < expires_at else None
+        if route is None:
+            notice.due_at = None
             return True
-        clinic, user = notice.clinic_id, notice.user_id
-        bot = db.get(ClinicBot, clinic, with_for_update={"read": True})
-        thread = db.get(ClinicConversation, notice.conversation_uuid, with_for_update={"read": True})
-        row = db.get(StaffTelegram, (clinic, user), with_for_update=True)
-        if (not row or not row.linked_at or row.linked_at > notice.created_at or not row.preferences.get(notice.kind)
-                or not bot or bot.bot_id != row.bot_id or (notice.bot_id is not None and notice.bot_id != bot.bot_id)
-                or not thread or thread.clinic_id != clinic
-                or thread.status == "closed" or thread.assignee_user_id not in (None, user)
-                or (notice.kind == "assigned" and thread.assignee_user_id != user)):
-            return True
-        if not notice.source_message_uuid and notice.kind != "assigned" and (thread.status == "waiting" or db.scalar(select(ConversationMessage.uuid).where(
-            ConversationMessage.clinic_id == clinic, ConversationMessage.conversation_uuid == thread.uuid,
-            ConversationMessage.author_user_id.is_not(None), ConversationMessage.delivery_status == "sent",
-            ConversationMessage.deleted_at.is_(None), ConversationMessage.created_at >= notice.created_at,
-        ).limit(1))):
-            return True
+        bot, thread, row = route
+        chat_id = row.chat_id
         config = get_settings()
         base = config.FRONTEND_URL.rstrip("/")
-        try:
-            member = active_member(db, clinic, user)
-        except HTTPException:
-            if now - notice.created_at < timedelta(hours=24):
-                notice.due_at = now + timedelta(minutes=1)
-            return True
-        if member is None:
-            db.delete(row)
-            return True
         token = decrypt_credential(bot.token, config.CLINIC_BOT_ENCRYPTION_KEY)
-        if not token or bot.status != "connected" or not base.startswith("https://"):
+        if chat_id is None or not token or not base.startswith("https://"):
+            notice.due_at = None
             return True
-        if row.chat_id is None:
+        source = _notice_source(db, notice)
+        if notice.source_message_uuid is not None and source is None:
+            notice.due_at = None
             return True
+        payload = _notice_attachment(source)
         button = {"text": "Открыть в Vet Space", "url": f"{base}/messages?contact={thread.contact_uuid}"}
         keyboard = [[button]]
         if notice.kind != "assigned" and thread.assignee_user_id is None:
             keyboard.insert(0, [{"text": "Взять обращение", "callback_data": f"{CLAIM_PREFIX}{notice.uuid.hex}"}])
-        result = send_notice(db, notice, token, row.chat_id, keyboard)
-        if result.status == "retry" and now - notice.created_at < timedelta(hours=24):
-            notice.due_at = utc_now() + timedelta(seconds=max(result.retry_after, 10))
+
+        # Open the second connection before the final membership check. The
+        # main transaction retains the route and source locks through transport.
+        with _notice_claim_engine(db.connection().engine.url).connect() as claim:
+            if not _check_notice_member(db, notice, row):
+                return True
+            if utc_now() >= expires_at:
+                notice.due_at = None
+                return True
+            if not _claim_notice_attempt(claim, notice):
+                return False
+
+        result = _send_notice(notice, source, payload, token, chat_id, keyboard)
+        if result.status == "retry":
+            now = utc_now()
+            delay = max(result.retry_after, 10)
+            if delay < (expires_at - now).total_seconds():
+                notice.due_at = now + timedelta(seconds=delay)
         elif result.status == "sent" and result.message_id is not None:
             notice.bot_id = bot.bot_id
-            notice.telegram_chat_id = row.chat_id
+            notice.telegram_chat_id = chat_id
             notice.telegram_message_id = result.message_id
     return True
 
 
-def send_notice(
-    db: Session, notice: StaffNotice, token: str, chat_id: int, keyboard: list,
+def _send_notice(
+    notice: StaffNotice, source: ConversationMessage | None, payload: bytes,
+    token: str, chat_id: int, keyboard: list,
 ) -> telegram.BotSendResult:
-    source = db.get(ConversationMessage, notice.source_message_uuid) if notice.source_message_uuid else None
     markup = {"inline_keyboard": keyboard}
     if source is None:
         return telegram.send_bot_message(token, None, chat_id, LABELS[notice.kind], None, reply_markup=markup)
-    if (source.clinic_id != notice.clinic_id or source.conversation_uuid != notice.conversation_uuid
-            or source.direction != "inbound" or source.is_internal_note or source.deleted_at is not None
-            or source.bot_id != notice.bot_id):
-        return telegram.BotSendResult("failed")
-    if source.has_attachment and source.attachment_content_type:
-        try:
-            with resolve_file(source.attachment_storage_key).open("rb") as file:
-                payload = file.read(CONVERSATION_MAX_BYTES + 1)
-        except OSError:
-            payload = b""
-        if 0 < len(payload) <= CONVERSATION_MAX_BYTES:
-            file_name = source.attachment_file_name or f"attachment{PurePath(source.attachment_storage_key).suffix}"
-            kind = source.attachment_kind
-            if kind in INBOUND_ONLY_KINDS or kind == "image":
-                kind = "document"
-            result = telegram.send_bot_message(token, None, chat_id, source.body,
-                (source.attachment_content_type, payload), kind, file_name, reply_markup=markup)
-            if result.status != "failed":
-                return result
+    if payload and source.attachment_storage_key and source.attachment_content_type:
+        file_name = source.attachment_file_name or f"attachment{PurePath(source.attachment_storage_key).suffix}"
+        kind = source.attachment_kind
+        if kind in INBOUND_ONLY_KINDS or kind == "image":
+            kind = "document"
+        result = telegram.send_bot_message(token, None, chat_id, source.body,
+            (source.attachment_content_type, payload), kind, file_name, reply_markup=markup)
+        if result.status != "failed":
+            return result
     if source.unsupported_attachment or source.has_attachment:
         fallback = "Вложение недоступно в Telegram. Откройте переписку в Vet Space."
         body = f"{source.body}\n\n{fallback}" if source.body else fallback

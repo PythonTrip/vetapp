@@ -8,16 +8,18 @@ from uuid import UUID, uuid4
 import httpx
 from sqlalchemy import func, select
 
-from tests.postgres_auth_stub import CLINIC_ID, response_for
+from tests.integration.postgres.test_conversation_intake import queue_update
+from tests.postgres_auth_stub import CLINIC_ID, STAFF_IDS, response_for
 from vetdietderm_api import auth
 from vetdietderm_api import main
 from vetdietderm_api.appointments.models import Appointment
-from vetdietderm_api.messaging import delivery
+from vetdietderm_api.clock import utc_now
+from vetdietderm_api.messaging import delivery, intake, staff_telegram
 from vetdietderm_api.owners import telegram
 from vetdietderm_api.visits.models import VisitRequest
 from vetdietderm_api.db import get_session_factory
 from vetdietderm_api.messaging.intake import _consume_update
-from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage
+from vetdietderm_api.messaging.models import ClinicConversation, ConversationMessage, StaffNotice, StaffTelegram
 from vetdietderm_api.owners.models import ClinicBot
 from vetdietderm_api.telegram.models import TelegramUpdate
 from vetdietderm_bot_builder.models import IntakeDraft, IntakeRun, IntakeVersion
@@ -299,6 +301,114 @@ def test_menu_handoff_retry_and_staff_interruption(api_app, staff_client, monkey
         receive(71, text="/start")
         receive(71, callback=button(71, "Связаться"))
         assert any(m["author_label"] == "Запрос клиента" for m in staff.get(paths[71]).json())
+
+
+def test_intake_routes_attachments_to_staff_without_advancing(api_app, staff_client, monkeypatch):
+    async def idle():
+        await asyncio.Event().wait()
+
+    for worker in ("run_business_worker", "run_delivery_worker", "run_worker"):
+        monkeypatch.setattr(main, worker, idle)
+    factory = get_session_factory()
+    clinic = UUID(CLINIC_ID)
+    owner, doctor = [UUID(STAFF_IDS[f"{role}@example.test"]) for role in ("owner", "editor")]
+    integration = uuid4()
+    with factory.begin() as db:
+        db.add(ClinicBot(clinic_id=clinic, bot_id=4321, integration_id=integration, status="connected",
+                         token="test"))
+        for user, chat, subscribed in ((owner, 77, True), (doctor, 78, True), (uuid4(), 79, False)):
+            db.add(StaffTelegram(clinic_id=clinic, user_id=user, bot_id=4321, chat_id=chat,
+                                 linked_at=utc_now(), preferences={"new": subscribed, "reply": subscribed}))
+
+    files = {"voice": b"OggSvoice", "photo": b"\xff\xd8\xffphoto"}
+    config = staff_telegram.get_settings().model_copy(update={"FRONTEND_URL": "https://vet.example"})
+    monkeypatch.setattr(staff_telegram, "get_settings", lambda: config)
+    monkeypatch.setattr("vetdietderm_api.messaging.content.decrypt_credential", lambda *_: "test")
+    monkeypatch.setattr("vetdietderm_api.messaging.content.download_bot_file",
+                        lambda _token, file_id, **_: files[file_id])
+    monkeypatch.setattr(staff_telegram, "decrypt_credential", lambda *_: "test")
+    monkeypatch.setattr(staff_telegram, "active_member", lambda *_: {"org_role": "member"})
+    sent = []
+
+    def send(_token, _secret, chat, body, attachment, *args, **kwargs):
+        sent.append((chat, body, attachment))
+        return telegram.BotSendResult("sent", message_id=1000 + len(sent))
+
+    monkeypatch.setattr(telegram, "send_bot_message", send)
+
+    with staff_client(api_app) as staff:
+        flow = staff.get(PATH).json()["template"]
+        flow["entry"] = "help"
+        assert staff.post(PATH + "/publish", json={"revision": 0, "draft": flow}).status_code == 200
+        queue_update(1, 1, "/help")
+        assert intake.process_next_business_update()
+        with factory.begin() as db:
+            run = db.scalar(select(IntakeRun))
+            db.add(TelegramUpdate(
+                clinic_id=clinic, bot_id=4321, integration_id=integration, update_id=2,
+                update_kind="callback_query", transport_status="complete",
+                payload={"callback_query": {
+                    "id": "2", "from": {"id": 42}, "data": f"intake:{run.cursor}:option-0",
+                    "message": {"chat": {"id": 42, "type": "private"}, "message_id": 101},
+                }},
+            ))
+        assert intake.process_next_business_update()
+        with factory() as db:
+            run = db.scalar(select(IntakeRun))
+            before = (run.revision, run.cursor, run.state)
+            assert run.active and run.state["path"][-1]["step"] == "visit"
+
+        voice_id = queue_update(3, 3, None, voice={"file_id": "voice", "file_size": len(files["voice"])})
+        assert intake.process_next_business_update()
+        with factory.begin() as db:
+            db.get_one(TelegramUpdate, voice_id).business_consumed_at = None
+        assert intake.process_next_business_update()
+        assert staff_telegram.deliver_notice(factory)
+        assert staff_telegram.deliver_notice(factory)
+        assert not staff_telegram.deliver_notice(factory)
+        assert sorted(sent) == [
+            (77, None, ("audio/ogg", files["voice"])),
+            (78, None, ("audio/ogg", files["voice"])),
+        ]
+
+        with factory.begin() as db:
+            thread = db.scalar(select(ClinicConversation))
+            thread.assignee_user_id = doctor
+            contact_id = thread.contact_uuid
+        queue_update(
+            4, 4, None, caption="Фото пациента", photo=[{"file_id": "photo", "file_size": len(files["photo"])}],
+        )
+        assert intake.process_next_business_update()
+        assert staff_telegram.deliver_notice(factory)
+        assert not staff_telegram.deliver_notice(factory)
+        assert sent[2:] == [(78, "Фото пациента", ("image/jpeg", files["photo"]))]
+        with factory() as db:
+            run = db.scalar(select(IntakeRun))
+            assert run.active and (run.revision, run.cursor, run.state) == before
+            notices = db.execute(
+                select(StaffNotice.user_id, ConversationMessage.telegram_message_id,
+                       ConversationMessage.opens_reply_request)
+                .join(ConversationMessage, ConversationMessage.uuid == StaffNotice.source_message_uuid)
+            ).all()
+            assert set(notices) == {(owner, 3, True), (doctor, 3, True), (doctor, 4, True)}
+
+        path = f"/contacts/{contact_id}/messages"
+        messages = [m for m in staff.get(path).json() if m["has_attachment"]]
+        assert {(m["attachment_kind"], m["body"]) for m in messages} == {("voice", None), ("image", "Фото пациента")}
+        assert len(messages) == 2
+        assert staff.get("/inbox/conversations").json()[0]["requires_reply"]
+        queue_update(5, 5, "Причина визита")
+        assert intake.process_next_business_update()
+        with factory() as db:
+            run = db.scalar(select(IntakeRun))
+            assert run.active and run.revision == before[0] and run.cursor != before[1]
+            visit, = [step for step in run.state["path"] if step["step"] == "visit"]
+            assert visit["answer"]["value"] == "Причина визита"
+        reply = staff.post(path, headers={"Idempotency-Key": str(uuid4())}, data={"text": "Ответ клиники"})
+        assert reply.status_code == 201, reply.text
+        with factory() as db:
+            run = db.scalar(select(IntakeRun))
+            assert not run.active and run.state["status"] == "cancelled"
 
 
 def test_entry_preview_tracks_published_question_when_draft_is_rebound(api_app, staff_client):
