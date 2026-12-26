@@ -17,10 +17,10 @@ FastAPI использует `apps/api/.env`. Секрет храните тол
 callback и origin `https://vetapp.syndex-ai.ru`, на шаге 3 разрешите нужные scopes.
 Шаблон Copy .env на вкладке Overview может содержать только openid.
 
-На сервере Syndex ID добавьте client ID VetApp в `AUTH_EMBEDDED_LOCAL_CLIENTS`
-через запятую, сохранив существующие ID. Пустой элемент или некорректный ID
-отключает встроенный вход для всех приложений. Примените окружение на всех
-экземплярах провайдера. В консоли отдельного переключателя нет. После этого в VetApp
+В Syndex ID Management для `vetapp-oidc` включите Embedded Login на вкладке
+Overview & Credentials. Через MCP проверьте приложение командой `applications_get`.
+Поля `embedded_login_enabled` и `embedded_login_available` должны быть true.
+После этого в VetApp
 установите `BFF_EMBEDDED_LOCAL=true`, `BFF_CLIENT_TYPE=confidential` и задайте
 `FRONTEND_URL=https://vetapp.syndex-ai.ru`. Поддерживается только указанный
 origin с issuer `https://syndexid.syndex-ai.ru`. Для Shared и localhost оставьте
@@ -46,9 +46,20 @@ origin с issuer `https://syndexid.syndex-ai.ru`. Для Shared и localhost о�
    основного сайта — `https://vetapp.syndex-ai.ru/api/auth-service/oidc/callback`.
    Используйте адрес из регистрации и для открытия сайта в браузере.
    HTTP на loopback подходит только при поддержке такой регистрации провайдером.
-2. Выдайте credential с `oauth:token`. Разрешите `openid email profile organizations offline_access`.
-   Обязательны `openid email organizations` и подтверждённый email. Для ротации
-   разрешите offline access с согласием. Без него сессия заканчивается вместе с access token.
+2. Используйте credential с `oauth:token`. Настройка по умолчанию для VetApp —
+   `BFF_SCOPES=openid email organizations organization_members offline_access`. Если значение задано
+   явно, синхронизируйте его на API и bot-builder. Нужен подтверждённый email.
+   Если запрошено право на список сотрудников, провайдер должен его выдать при входе
+   и обновлении токена. Для клиента без этого права используйте `openid email organizations`.
+   Для ротации в Syndex ID нужны разрешение `offline_access` и зарегистрированное
+   согласие. Проверьте через MCP `applications_get` список `scope_allowlist`,
+   флаг `offline_access_granted` и дату `offline_consent_recorded_at`.
+   На VPS обновите явное значение в `staff-login.env` и пересоздайте API и bot-builder.
+   Проверьте наличие `offline_access` в параметре `scope` при переходе с
+   `/api/auth-service/oidc/start`. Для получения refresh token войдите заново.
+   Без него сессия завершается при истечении access token (для VetApp через 15 минут).
+   С ним BFF обновляет токены при следующем запросе после истечения access token.
+   Локальная сессия ограничена 30 днями с момента входа и может завершиться раньше.
 3. Задайте переменные в `apps/api/.env` или окружении API в Compose.
    `OIDC_ISSUER` должен совпадать с issuer из discovery, по умолчанию
    `https://syndexid.syndex-ai.ru`. Туннель на localhost:8000 позволяет проверить

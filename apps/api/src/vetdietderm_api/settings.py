@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     BFF_EMBEDDED_LOCAL: bool = False
     BFF_LOCAL_CLINIC: LocalClinicBinding | None = Field(None, repr=False)
     BFF_LOCAL_MIGRATION: LocalMigration | None = Field(None, repr=False)
-    BFF_SCOPES: str = "openid email profile organizations offline_access"
+    BFF_SCOPES: str = "openid email organizations organization_members offline_access"
 
     @field_validator("BFF_SCOPES")
     @classmethod

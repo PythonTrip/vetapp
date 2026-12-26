@@ -28,6 +28,7 @@ from vetdietderm_api.settings import LocalClinicBinding, LocalMigration, Setting
 ISSUER = "https://identity.test"
 CLIENT = "sid_" + "a" * 32
 BASE = "/auth-service"
+CODE = "a" * 43
 CSRF = {"X-Vetapp-CSRF": "1"}
 
 
@@ -46,6 +47,7 @@ def hosted(monkeypatch, tmp_path):
         OIDC_ISSUER=ISSUER,
         OIDC_CLIENT_ID=CLIENT,
         OIDC_CLIENT_SECRET="test-only",
+        BFF_SCOPES="openid email organizations offline_access",
     )
     for module in (oidc, auth):
         monkeypatch.setattr(module, "get_settings", lambda: settings)
@@ -93,6 +95,8 @@ def hosted(monkeypatch, tmp_path):
                 )
             else:
                 data["refresh"].append(fields["refresh_token"])
+                if data.get("reject_refresh"):
+                    return HttpResponse(400, {}, b'{"error":"invalid_grant"}')
             now = int(time.time())
             claims = dict(iss=ISSUER, aud=CLIENT, sub=sub, iat=now, exp=now + 240)
             identity = jwt.encode(
@@ -110,6 +114,8 @@ def hosted(monkeypatch, tmp_path):
                 scope=data["scope"],
                 refresh_token="rotate-" + str(len(data["refresh"])),
             )
+            if data.get("omit_refresh"):
+                result.pop("refresh_token")
         elif path == "/userinfo":
             assert bearer
             if data["scope"] == "openid":
@@ -154,7 +160,7 @@ def hosted(monkeypatch, tmp_path):
         assert query["code_challenge_method"] == ["S256"]
         assert query["redirect_uri"] == ["https://clinic.test/api/auth-service/oidc/callback"]
         data.update(nonce=query["nonce"][0], challenge=query["code_challenge"][0])
-        yield browser, data, BASE + "/oidc/callback?code=test&state=" + query["state"][0]
+        yield browser, data, BASE + f"/oidc/callback?code={CODE}&state=" + query["state"][0]
     oidc.client.cache_clear()
     engine.dispose()
 
@@ -212,11 +218,62 @@ def test_local_owner_mapping_requires_live_ownership(hosted):
     assert browser.get("/records").status_code == 403
 
 
-def test_without_offline_access(hosted):
+@pytest.mark.parametrize("roster_granted", [True, False])
+def test_vetapp_default_scopes(hosted, roster_granted):
+    browser, data, _ = hosted
+    cfg = oidc.get_settings()
+    cfg.BFF_SCOPES = Settings.model_fields["BFF_SCOPES"].default
+    start = browser.get(BASE + "/oidc/start")
+    query = parse_qs(urlsplit(start.headers["location"]).query)
+    assert query["scope"] == ["openid email organizations organization_members offline_access"]
+    data.update(nonce=query["nonce"][0], challenge=query["code_challenge"][0])
+    data["scope"] = cfg.BFF_SCOPES if roster_granted else "openid email organizations"
+    response = browser.get(BASE + f"/oidc/callback?code={CODE}&state=" + query["state"][0])
+    if not roster_granted:
+        assert "failed" in response.headers["location"]
+        assert browser.get(BASE + "/me").status_code == 401
+        return
+    assert browser.get(BASE + "/me").is_success
+    key = oidc.digest(browser.cookies[auth.COOKIE])
+    for index in range(2):
+        with oidc.get_session_factory()() as db:
+            row = db.get(OidcSession, key)
+            assert row.refresh_token == f"rotate-{index}"
+            assert row.expires > row.access_expires
+            row.access_expires = time.time() - 1
+            db.commit()
+        profile = browser.get(BASE + "/me")
+        assert profile.is_success and "rotate-" not in profile.text
+        assert browser.get(BASE + "/me").is_success
+        assert len(data["refresh"]) == index + 1
+    assert data["refresh"] == ["rotate-0", "rotate-1"]
+    assert browser.post(BASE + "/auth/logout", headers=CSRF).is_success
+    assert browser.get(BASE + "/me").status_code == 401
+
+
+def test_rejected_refresh_ends_session_without_replay(hosted):
     browser, data, callback = hosted
-    data["scope"] = "openid email organizations"
+    browser.get(callback)
+    key = oidc.digest(browser.cookies[auth.COOKIE])
+    data["reject_refresh"] = True
+    assert browser.post(BASE + "/auth/refresh", headers=CSRF).status_code == 401
+    assert browser.get(BASE + "/me").status_code == 401
+    assert data["refresh"] == ["rotate-0"]
+    with oidc.get_session_factory()() as db:
+        assert db.get(OidcSession, key) is None
+
+
+@pytest.mark.parametrize("omit_refresh", [True, False])
+def test_without_offline_access_or_refresh_token(hosted, omit_refresh):
+    browser, data, callback = hosted
+    data["omit_refresh"] = omit_refresh
+    if not omit_refresh:
+        data["scope"] = "openid email organizations"
     browser.get(callback)
     assert browser.get(BASE + "/me").is_success
+    with oidc.get_session_factory()() as db:
+        row = db.get(OidcSession, oidc.digest(browser.cookies[auth.COOKIE]))
+        assert row.refresh_token is None and row.expires == row.access_expires
     assert browser.post(BASE + "/auth/refresh", headers=CSRF).status_code == 401
     assert data["refresh"] == []
 
@@ -245,7 +302,7 @@ def test_migrated_roster_uses_local_ids_at_provider_and_original_ids_in_vetapp(h
     }
     query = parse_qs(urlsplit(browser.get(BASE + "/oidc/start").headers["location"]).query)
     data.update(nonce=query["nonce"][0], challenge=query["code_challenge"][0])
-    browser.get(BASE + "/oidc/callback?code=test&state=" + query["state"][0])
+    browser.get(BASE + f"/oidc/callback?code={CODE}&state=" + query["state"][0])
     profile = browser.get(BASE + "/me").json()
     assert profile["organization"]["org_id"] == shared_clinic
     assert profile["user_id"] == shared_staff and profile["role"] == "user"
@@ -290,7 +347,7 @@ def test_embedded_identity_only(hosted):
     assert fields["scope"] == "openid" and fields["code_challenge_method"] == "S256"
     assert not {"code_verifier", "client_secret", "provider"}.intersection(fields)
     data.update(nonce=fields["nonce"], challenge=fields["code_challenge"])
-    callback = BASE + "/oidc/callback?code=test&state=" + fields["state"]
+    callback = BASE + f"/oidc/callback?code={CODE}&state=" + fields["state"]
     assert browser.get(callback).headers["location"] == origin + "/"
     assert browser.get(BASE + "/oidc/config").json()["identity_only"]
     assert browser.get(BASE + "/me").status_code == 401
@@ -300,9 +357,17 @@ def test_embedded_identity_only(hosted):
     assert data["logout"] and not data["refresh"]
 
 
+@pytest.mark.parametrize("response", ["code=short", f"code={CODE}&error=access_denied", f"code={CODE}&code={CODE}"])
+def test_invalid_callback_consumes_flow(hosted, response):
+    browser, data, callback = hosted
+    assert "failed" in browser.get(callback.replace(f"code={CODE}", response)).headers["location"]
+    assert "failed" in browser.get(callback).headers["location"]
+    assert not data["exchanges"]
+
+
 def test_cancel_consumes_flow(hosted):
     browser, data, callback = hosted
-    assert "failed" in browser.get(callback.replace("code=test", "error=access_denied")).headers["location"]
+    assert "cancelled" in browser.get(callback.replace(f"code={CODE}", "error=access_denied")).headers["location"]
     assert "failed" in browser.get(callback).headers["location"]
     assert not data["exchanges"]
 

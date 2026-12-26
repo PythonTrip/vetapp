@@ -16,6 +16,21 @@ function mount(children: React.ReactNode) {
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); sessionStorage.clear(); });
 describe("clinic settings", () => {
+  it("offers a fresh hosted login after cancellation without showing an error", async () => {
+    window.history.replaceState(null, "", "/?login=cancelled");
+    try {
+      vi.stubGlobal("fetch", vi.fn(async (input) => String(input).endsWith("/me")
+        ? new Response("{}", { status: 401 }) : json({ enabled: true })));
+      mount(<h1>Пациенты</h1>);
+      expect(await screen.findByText(/Вход отменён/)).toHaveAttribute("role", "status");
+      expect(screen.queryByRole("alert")).toBeNull();
+      const form = screen.getByRole("button", { name: "Войти через Syndex ID" }).closest("form");
+      expect(form).toHaveAttribute("action", "/api/auth-service/oidc/start");
+      expect(form).toHaveAttribute("target", "_top");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
   it("posts the Local password directly to Syndex ID and offers hosted sign-in", async () => {
     const action = "https://syndexid.syndex-ai.ru/oauth/embedded";
     const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => {});
