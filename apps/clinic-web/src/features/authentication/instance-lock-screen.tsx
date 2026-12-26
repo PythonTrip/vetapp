@@ -104,6 +104,7 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
     finally { setBusy(false); }
   }
   if (status === "unauthenticated" && hosted !== false) {
+    const outcome = new URLSearchParams(window.location.search).get("login");
     return <main className="grid min-h-dvh place-items-center p-4">
       <section className="w-full max-w-md space-y-5 rounded-xl border bg-card p-8">
         <PawPrint className="size-8 text-primary" />
@@ -126,9 +127,11 @@ export function InstanceLockScreen({ children }: { children: React.ReactNode }) 
               <Button type="submit" className="w-full" disabled={busy}>Войти</Button>
               {recovery && <a className="block text-sm underline" href={recovery}>Забыли пароль?</a>}
             </form> : <p className="text-sm text-muted-foreground">Вход, регистрация и восстановление доступа для сотрудников клиники проходят на сайте Syndex ID.</p>}
-            {(error || authError || new URLSearchParams(window.location.search).get("login") === "failed") &&
+            {outcome === "cancelled" && !error && !authError &&
+              <p role="status">Вход отменён. Вы можете начать заново.</p>}
+            {(error || authError || outcome === "failed") &&
               <p role="alert">{error || authError || "Не удалось завершить вход. Повторите попытку. Если ошибка остаётся, выберите «Войти через Syndex ID»."}</p>}
-            <form method="get" action="/api/auth-service/oidc/start">
+            <form method="get" action="/api/auth-service/oidc/start" target="_top">
               <Button type="submit" variant={hosted === true ? "default" : "outline"} className="w-full">Войти через Syndex ID</Button>
             </form>
           </>}
