@@ -29,11 +29,12 @@ class ReleaseError(Exception):
     pass
 
 
-def run(command, *, env=None, stream=False):
+def run(command, *, env=None, stream=False, stdin=None):
     # stderr is dropped: Compose errors can quote configuration values.
     result = subprocess.run(
         command,
         env=env,
+        input=stdin,
         stdout=None if stream else subprocess.PIPE,
         stderr=None if stream else subprocess.DEVNULL,
         text=True,
@@ -81,10 +82,18 @@ def build(compose, record_path, allow_dirty):
     if source_revision(allow_dirty) != revision:
         raise ReleaseError("The checkout changed during the build")
 
-    config = json.loads(run([*compose, "config", "--format", "json"], env=env))
+    # Compose 2.40 config --hash skips service env_file values that up uses.
+    # Hash the resolved model via stdin, without interpolating secrets again.
+    resolved = run([*compose, "config", "--format", "json"], env=env)
+    config = json.loads(resolved)
+    service_hashes = run(
+        ["docker", "compose", "-f", "-", "config", "--no-interpolate", "--hash", "*"],
+        env=env,
+        stdin=resolved,
+    )
     hashes = dict(
         line.split()
-        for line in run([*compose, "config", "--hash", "*"], env=env).splitlines()
+        for line in service_hashes.splitlines()
     )
     services = {}
     for service in SERVICES:
